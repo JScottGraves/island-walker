@@ -100,9 +100,14 @@ public struct FloraMaterial: Sendable {
     public var tint: RGB
     /// Share of sunlight transmitted through to the far side.
     public var transmission: Double
+    /// Depth of the bark's furrows on a thick trunk (metres), for the parallax near the
+    /// camera; thin branches get less (FloraShaders: barkSurface). 0: flat.
+    public var relief: Double
 
-    public init(_ name: String, card: Bool, layer: Int, tint: RGB = RGB(1, 1, 1), transmission: Double = 0) {
+    public init(_ name: String, card: Bool, layer: Int, tint: RGB = RGB(1, 1, 1), transmission: Double = 0,
+                relief: Double = 0) {
         self.name = name; self.card = card; self.layer = layer; self.tint = tint; self.transmission = transmission
+        self.relief = relief
     }
 
     /// Card texture layers, in texture-array order (Assets/<name>.png).
@@ -120,13 +125,13 @@ public struct FloraMaterial: Sendable {
 
     /// Indexed by `ID`.
     public static let table: [FloraMaterial] = [
-        FloraMaterial("ohia bark", card: false, layer: 0),
-        FloraMaterial("koa bark", card: false, layer: 1),
-        FloraMaterial("loulu trunk", card: false, layer: 2),
-        FloraMaterial("hapuu trunk", card: false, layer: 3),
+        FloraMaterial("ohia bark", card: false, layer: 0, relief: 0.035),
+        FloraMaterial("koa bark", card: false, layer: 1, relief: 0.04),
+        FloraMaterial("loulu trunk", card: false, layer: 2, relief: 0.01),
+        FloraMaterial("hapuu trunk", card: false, layer: 3, relief: 0.02),
         // Golden pulu wool on the hāpuʻu crown and fiddleheads.
         FloraMaterial("pulu", card: false, layer: 3, tint: RGB(2.6, 2.0, 1.2)),
-        FloraMaterial("aalii bark", card: false, layer: 4),
+        FloraMaterial("aalii bark", card: false, layer: 4, relief: 0.012),
         // Young naupaka stems are pale green.
         FloraMaterial("naupaka stem", card: false, layer: 1, tint: RGB(0.9, 1.25, 0.8)),
         FloraMaterial("ohia leaves", card: true, layer: 0, transmission: 0.25),
@@ -140,17 +145,19 @@ public struct FloraMaterial: Sendable {
         FloraMaterial("figure", card: false, layer: 2, tint: RGB(0.55, 0.62, 0.9)),
     ]
 
-    /// The table as Metal constants: per material, (tint rgb, transmission) and
-    /// (layer, card 0/1).
+    /// The table as Metal constants: per material, (tint rgb, transmission), (layer, card 0/1)
+    /// and the relief's depth (m).
     public static var metalTable: String {
         let tints = table.map { m in
             String(format: "float4(%.4f, %.4f, %.4f, %.3f)", m.tint.r, m.tint.g, m.tint.b, m.transmission)
         }
         let layers = table.map { "int2(\($0.layer), \($0.card ? 1 : 0))" }
+        let reliefs = table.map { String(format: "%.4f", $0.relief) }
         return """
         constant int kFloraMaterials = \(table.count);
         constant float4 kFloraTint[\(table.count)] = { \(tints.joined(separator: ", ")) };
         constant int2 kFloraLayer[\(table.count)] = { \(layers.joined(separator: ", ")) };
+        constant float kFloraRelief[\(table.count)] = { \(reliefs.joined(separator: ", ")) };
 
         """
     }

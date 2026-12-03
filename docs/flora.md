@@ -814,3 +814,26 @@ community weights and occlusion pyramid.
   - Typical views pay 0.3–0.6 ms. The strands, which have the densest cover in the widest
     open view, pay 1.6–2.0 ms, within the 2 ms limit.
   - The worst frame is seed 42's summit at 07:00 at 22.72 ms, within the 25 ms budget.
+
+## 13. Bark relief on near trunks
+
+Trunks and branches within 15 m of the camera get parallax occlusion through a bark height
+map, with bumped normals, darker furrow floors and furrow self-shadow
+(`FloraShaders.swift`: `barkSurface`).
+
+- **Height.** The bark photos have no height or normal map. `BarkRelief` (`Sources/Flora`)
+  makes one at load, in the bark textures' alpha: the photo's luminance without its broad
+  stains, mixed with drawn furrows running up the trunk (ʻōhiʻa 55%, koa 70%, ʻaʻaliʻi 40%;
+  loulu and hāpuʻu use the photo alone). `FloraMaterial.relief` is the depth in metres,
+  capped at 12% of the branch's radius. Branches under 2.5 cm radius get none.
+- **Texture axes** come from per-pixel derivatives of the camera-relative position and the
+  UVs, so no tangents are stored and the UV wrap shows no seam.
+- **Fade.** One continuous factor over distance (full to 6 m, none at 15 m) scales every
+  effect; there is no dither. Silhouettes, depth, cast shadows and impostors are unchanged.
+- **Switches.** `--bark-parallax off`; `--parallax off` and P turn it off with the ground's.
+  `ISLAND_BARK_PARALLAX="depth=1,end=15,steps=16,shadow=1"` tunes it.
+- **Cost.** 2560×1440, the 40 standard views (seed 42 and Oʻahu), medians of 3, first frame
+  after launch dropped: mean 18.61 → 18.77 ms (+0.15), worst frame 23.49 → 22.98 ms (the
+  difference is noise; run-to-run spread is 0.5 ms median, 3.1 ms at most). The largest
+  per-view difference is +1.12 ms, on Oʻahu's ridge at 17:30, where near trunks fill about
+  half the frame.

@@ -17,6 +17,7 @@ import Walker
 /// of ray-traced shadows. `--size 2560x1440` sets the resolution (default 1280x720).
 /// `--detail off` draws only the bundle's own grid, without the generated fine detail;
 /// `--pitch DEG` looks that far below the horizon from every viewpoint (ground close-ups).
+/// `--parallax off` draws the ground textures and the bark flat, `--bark-parallax off` only the bark.
 /// `--flora off` draws no trees (for A/B timing); `--cover off` no grasses and sedges,
 /// `--cover-range M` and `--cover-density X` tune them. `--eye H` stands the camera H metres
 /// above the ground instead of 1.7 (over the canopy, for distant views). `--camera X,Y,YAW,PITCH` (metres,
@@ -188,6 +189,7 @@ enum Snapshots {
             renderer.jitterSign = option("--jitter-sign").flatMap(Float.init) ?? 1
             renderer.walkSpeed = option("--walk").flatMap(Double.init) ?? 0
             if option("--parallax") == "off" { renderer.parallax.x = 0 }
+            if option("--bark-parallax") == "off" { renderer.barkParallax.x = 0 }
             print("shadows: \(renderer.shadows.rawValue); antialiasing: \(renderer.antialiasing)")
             // Viewpoints are picked on the overview; the camera then stands on the full-detail ground.
             let height = try tiles.grid(level: tiles.overviewLevel())
