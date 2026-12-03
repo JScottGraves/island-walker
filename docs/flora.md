@@ -420,6 +420,7 @@ obvious.
     at once, so pops happen off screen.
   - Snapshots step the fades 1/60 s per frame, as the app does at 60 fps.
 - **Impostors that match the mesh**:
+  - (Superseded by "Impostors from above" below: views now cover the upper hemisphere.)
   - Each variant's LOD0 is baked from 8 sides (256² each, 224 layers).
   - The impostor shows the two views nearest the direction it's seen from, in the
     plant's own frame (its yaw included), blending colour, normal and coverage.
@@ -837,3 +838,23 @@ map, with bumped normals, darker furrow floors and furrow self-shadow
   difference is noise; run-to-run spread is 0.5 ms median, 3.1 ms at most). The largest
   per-view difference is +1.12 ms, on Oʻahu's ridge at 17:30, where near trunks fill about
   half the frame.
+
+## Impostors from above (2026-12-03)
+
+Seen from high up, the old impostors were side views on cards turned only about z, so
+they shrank to slivers. Now:
+
+- Each variant (and each stand patch) is baked from 7 × 7 directions on a hemi-octahedral
+  grid over the upper hemisphere (24 round the horizon 15° apart, one straight down),
+  128² each, in one layered pass per object. Startup bake 175 → 236 ms; impostor
+  textures 227 → 379 MB.
+- The card faces the camera across the bounding sphere (trimmed to the plant's cylinder),
+  pushed towards the camera by radius × sin(elevation) and tilted back towards upright
+  (`impostorTilt`), so from above it lies over the crowns, clear of slopes.
+- Each pixel blends the three nearest views (barycentric on the grid), weighted by
+  coverage; clear texels are discarded in shading (fixed black hatching far off).
+- Steep views leave out bark in the lower 60% of a tree (`impostorBarkCut`) so trunks
+  don't lie over neighbouring crowns.
+- Casters use the view nearest the sun on a sun-facing card.
+- Cost at 2560×1440: 40 standard views 17.91 → 17.99 ms mean, worst view 25.52 → 25.60;
+  straight down over wet forest 13.9 → 18.5, 45° down 15.7 → 18.5.
