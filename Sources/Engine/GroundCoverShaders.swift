@@ -80,6 +80,13 @@ struct CoverSeed {
     float4 b;               // facing x, y, width factor, species + rank
 };
 
+// Where tufts switch from LOD0 (4 leaves, 5 segments) to LOD1 (2 leaves, 3 segments), and
+// where LOD0 starts morphing into LOD1's shape (coverVertex), so the switch changes nothing.
+constant float kCoverLod0Distance = \(GroundCover.lod0Distance);
+constant float kCoverMorphStart = \(GroundCover.lod0Distance * 0.5);
+// The share of rank over which a thinned-out blade grows in (coverCull).
+constant float kCoverGrowBand = 0.3;
+
 // A blade drawn this frame.
 struct CoverBlade {
     float4 root;            // world position (sunk a little), height (m)
@@ -319,8 +326,13 @@ kernel void coverCull(constant Uniforms &u [[buffer(0)]],
     float horizontal = length(rel);
     float far = smoothstep(cp.range.x, end * 0.94, horizontal);
     keep *= 1.0 - far;
-    if (rank >= keep) return;
-    float height = mix(sa.x, sa.y, saturate(s.a.z - 0.5)) * s.a.z * mix(1.0, 0.65, far);
+    // Thinning without popping: a blade doesn't appear or vanish at full size when the
+    // threshold crosses its rank, it grows from nothing over kCoverGrowBand of rank (a few
+    // metres of walking), so the band's edge is a gradient of ever smaller tufts.
+    float threshold = keep * (1.0 + kCoverGrowBand);
+    if (rank >= threshold) return;
+    float grow = max(smoothstep(0.0, 1.0, (threshold - rank) / kCoverGrowBand), 0.01);
+    float height = mix(sa.x, sa.y, saturate(s.a.z - 0.5)) * s.a.z * mix(1.0, 0.65, far) * grow;
     float rough = levelHeight(t, pages, tiles, min(2, t.levels - 1), s.a.xy);
     float3 centre = float3(s.a.xy, rough + 0.5 * height) - u.cameraPosition;
     float radius = height + 0.5;
@@ -335,8 +347,8 @@ kernel void coverCull(constant Uniforms &u [[buffer(0)]],
     float dist = distance(root, u.cameraPosition);
     // Thinner blades stay at least a pixel wide; thinned ones widen to keep the coverage.
     float pixel = dist * 1.1547 / cp.lods.y;
-    float width = max(sa.z * s.b.z * mix(1.0, 1.8, far), pixel);
-    int lod = dist < cp.lods.x ? 0 : 1;
+    float width = max(sa.z * s.b.z * mix(1.0, 1.8, far) * sqrt(grow), pixel * grow);
+    int lod = dist < kCoverLod0Distance ? 0 : 1;
     uint drawCapacity = uint(cp.counts.z);
     uint index = atomic_fetch_add_explicit(&drawCounts[lod], 1u, memory_order_relaxed);
     if (index >= drawCapacity) return;
@@ -384,6 +396,10 @@ struct CoverOut {
     float mown [[flat]];
 };
 
+float3 coverBezier(float3 p0, float3 p1, float3 p2, float t) {
+    return (1.0 - t) * (1.0 - t) * p0 + 2.0 * t * (1.0 - t) * p1 + t * t * p2;
+}
+
 // A blade as a quadratic Bézier from its root, built from the vertex id (a triangle strip,
 // two vertices per segment, both at the tip for the last), leaning with the ground's normal
 // and pushed by the gusts.
@@ -393,16 +409,27 @@ vertex CoverOut coverVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                             constant uint &segments [[buffer(3)]]) {
     // One instance per leaf of a tuft: the leaves fan out round the blade's facing from
     // roots a few centimetres apart, the outer ones shorter.
-    uint leaves = segments == 5u ? kCoverLeaves0 : kCoverLeaves1;
+    // Leaves 0 and 1 are the inner pair, drawn at both LODs with the same fan and size;
+    // LOD0 adds the outer pair (2, 3), which shrink away and hand their width to the inner
+    // pair as the tuft nears the LOD switch, while its 5-segment curve morphs into LOD1's
+    // 3 segments. At the switch LOD0 is LOD1, so nothing pops.
+    bool near = segments == 5u;
+    uint leaves = near ? kCoverLeaves0 : kCoverLeaves1;
     uint leaf = iid % leaves;
     CoverBlade b = blades[iid / leaves];
     int species = int(b.ground.w) % kCoverSpecies;
     bool mown = int(b.ground.w) >= kCoverSpecies;
     float r = fract(b.ground.w * 13.7 + float(leaf) * 0.618);
-    float fan = (float(leaf) - 0.5 * float(leaves - 1u)) * 0.7 + (r - 0.5) * 0.5;
+    const float kFanSlot[4] = { -0.5, 0.5, -1.5, 1.5 };
+    float fan = kFanSlot[leaf] * 0.7 + (r - 0.5) * 0.5;
     b.facing.xy = float2(b.facing.x * cos(fan) - b.facing.y * sin(fan), b.facing.x * sin(fan) + b.facing.y * cos(fan));
     b.root.xy += b.facing.xy * (0.04 * r);
+    float morph = near ? smoothstep(kCoverMorphStart, kCoverLod0Distance, distance(b.root.xyz, u.cameraPosition)) : 1.0;
     float height = b.root.w * (leaf == 0u ? 1.0 : 0.7 + 0.3 * r);
+    // (Never quite zero: a zero-length blade has no tangent.)
+    if (leaf >= 2u) height *= max(1.0 - morph, 0.01);
+    // The inner pair carries the tuft's coverage once the outer pair is gone.
+    else b.facing.z *= 1.0 + 0.35 * morph;
     float3 n = b.ground.xyz;
     float3 up = normalize(float3(0.0, 0.0, 1.0) + n * 0.5);
     float3 facing = normalize(float3(b.facing.xy, 0.0) - up * dot(float3(b.facing.xy, 0.0), up));
@@ -419,8 +446,20 @@ vertex CoverOut coverVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     uint seg = min(vid / 2u, segments);
     float t = float(seg) / float(segments);
     float side = (vid & 1u) == 0u ? -1.0 : 1.0;
-    float3 pos = (1.0 - t) * (1.0 - t) * p0 + 2.0 * t * (1.0 - t) * p1 + t * t * p2;
+    float3 pos = coverBezier(p0, p1, p2, t);
     float3 tangent = normalize(2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1));
+    if (near && morph > 0.0) {
+        // Towards LOD1's polyline: the point at t on its three straight segments.
+        float j = min(floor(t * 3.0), 2.0);
+        float3 a = coverBezier(p0, p1, p2, j / 3.0), c = coverBezier(p0, p1, p2, (j + 1.0) / 3.0);
+        float k = t * 3.0 - j;
+        pos = mix(pos, mix(a, c, k), morph);
+        // And the tangent LOD1's vertices have, interpolated as its shading interpolates them.
+        float ta = j / 3.0, tc = (j + 1.0) / 3.0;
+        float3 da = 2.0 * (1.0 - ta) * (p1 - p0) + 2.0 * ta * (p2 - p1);
+        float3 dc = 2.0 * (1.0 - tc) * (p1 - p0) + 2.0 * tc * (p2 - p1);
+        tangent = normalize(mix(tangent, normalize(mix(normalize(da), normalize(dc), k)), morph));
+    }
     float3 across;
     if (kCoverRound[species] != 0) {
         across = normalize(cross(tangent, normalize(u.cameraPosition - pos)));
