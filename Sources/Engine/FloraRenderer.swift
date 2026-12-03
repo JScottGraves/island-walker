@@ -74,10 +74,13 @@ final class FloraRenderer {
     /// Instances per bucket.
     static let capacity = 4096
     /// Side of an impostor's baked view, texels.
-    static let impostorSize = 256
-    /// Views baked per variant, evenly round it: the impostor shows the two nearest the
-    /// direction it is seen from, in the plant's own frame, so it keeps the mesh's shape.
-    static let impostorViews = 8
+    static let impostorSize = 128
+    /// Views baked per variant over the upper hemisphere, on a hemi-octahedral grid of
+    /// `impostorGrid` × `impostorGrid` directions (24 round the horizon, 15° apart, one
+    /// straight down): the impostor blends the three nearest the direction it is seen from,
+    /// in the plant's own frame, so it keeps the mesh's shape from the side and from above.
+    static let impostorGrid = 7
+    static let impostorViews = impostorGrid * impostorGrid
 
     /// LOD0 out to `lod0Distance`, LOD1 to `lod1Distance` (both pushed out for tall plants),
     /// then impostors to the layer's range. A plant crossing one fades between the two over
@@ -139,6 +142,10 @@ final class FloraRenderer {
     /// trees, out to `patchRange`, showing a patch of its community baked in the impostors'
     /// views. Per community: half-width, crown cover, height (m) in `patchExtents`.
     static let patchCell = 12.0
+    /// A patch's card reaches this fraction of its height below the ground, so slopes show
+    /// no daylight under it; its bounding sphere's centre is `patchCentre` × height up.
+    static let patchFoot: Float = 0.15
+    static let patchCentre: Float = 0.5 * (1 - patchFoot)
     static let patchCapacity = 32768
     var patchRange: Float = 2500
     let patchAlbedo: MTLTexture
@@ -275,7 +282,14 @@ final class FloraRenderer {
                             r = Swift.max(r, (v.x * v.x + v.y * v.y).squareRoot())
                             top = Swift.max(top, v.z)
                         }
-                        extents.append(SIMD4(r, 0, top, 0))
+                        // The bounding sphere about the middle of its height: every baked
+                        // view, from the side or from above, spans its diameter.
+                        var sphere: Float = 0.1
+                        for v in mesh.vertices {
+                            let dz = v.z - 0.5 * top
+                            sphere = Swift.max(sphere, (v.x * v.x + v.y * v.y + dz * dz).squareRoot())
+                        }
+                        extents.append(SIMD4(r, 0, top, sphere * 1.02))
                     }
                     tris.append(mesh.triangleCount)
                     allVertices += mesh.vertices
@@ -373,77 +387,29 @@ final class FloraRenderer {
                        maps: maps, counts: counts, instances: instances, drawArguments: drawArguments)
     }
 
-    /// Draws every variant's LOD0 mesh from `impostorViews` sides into the impostor arrays
-    /// (layer: variant × views + view; view k looks from azimuth k × 2π / views − π/2 in the
-    /// plant's frame), then gives them mip chains (coverage-preserving for the albedo's alpha).
+    /// Draws every variant's LOD0 mesh from `impostorViews` directions into the impostor
+    /// arrays (layer: variant × views + view; view k = i + grid × j looks from the
+    /// hemi-octahedral grid point (i, j), floraImpostorDirection, in the plant's frame), then
+    /// gives them mip chains (coverage-preserving for the albedo's alpha).
     static func bakeImpostors(device: MTLDevice, library: MTLLibrary, vertices: MTLBuffer, indices: MTLBuffer,
                               meshes: [Mesh], extents: [SIMD4<Float>], cards: MTLTexture,
                               bark: MTLTexture) throws -> (MTLTexture, MTLTexture) {
-        let n = impostorSize
-        func array(_ format: MTLPixelFormat) throws -> MTLTexture {
-            let d = MTLTextureDescriptor()
-            d.textureType = .type2DArray
-            d.pixelFormat = format
-            d.width = n
-            d.height = n
-            d.arrayLength = meshes.count * impostorViews
-            d.mipmapLevelCount = Int(log2(Double(n))) + 1
-            d.usage = [.renderTarget, .shaderRead]
-            d.storageMode = .shared
-            guard let t = device.makeTexture(descriptor: d) else { throw RendererError.setup("impostor textures") }
-            return t
-        }
-        let albedo = try array(.rgba8Unorm_srgb), normal = try array(.rgba8Unorm)
-        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: n, height: n, mipmapped: false)
-        depthDesc.usage = [.renderTarget]
-        depthDesc.storageMode = .private
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = library.makeFunction(name: "floraBakeVertex")
-        desc.fragmentFunction = library.makeFunction(name: "floraBakeFragment")
-        desc.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
-        desc.colorAttachments[1].pixelFormat = .rgba8Unorm
-        desc.depthAttachmentPixelFormat = .depth32Float
-        let depthStateDesc = MTLDepthStencilDescriptor()
-        depthStateDesc.depthCompareFunction = .less
-        depthStateDesc.isDepthWriteEnabled = true
-        guard let depth = device.makeTexture(descriptor: depthDesc),
-              let depthState = device.makeDepthStencilState(descriptor: depthStateDesc),
-              let queue = device.makeCommandQueue(), let cmd = queue.makeCommandBuffer()
-        else { throw RendererError.setup("impostor bake") }
-        let pipeline = try device.makeRenderPipelineState(descriptor: desc)
         let views = impostorViews
+        let (albedo, normal) = try viewArrays(device: device, layers: meshes.count * views, label: "impostor textures")
+        let bake = try ViewBake(device: device, library: library, vertexFunction: "floraBakeVertex")
+        guard let queue = device.makeCommandQueue(), let cmd = queue.makeCommandBuffer()
+        else { throw RendererError.setup("impostor bake") }
         for (variant, mesh) in meshes.enumerated() {
-          for view in 0..<views {
-            let layer = variant * views + view
-            let pass = MTLRenderPassDescriptor()
-            pass.colorAttachments[0].texture = albedo
-            pass.colorAttachments[0].slice = layer
-            pass.colorAttachments[0].loadAction = .clear
-            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-            pass.colorAttachments[0].storeAction = .store
-            pass.colorAttachments[1].texture = normal
-            pass.colorAttachments[1].slice = layer
-            pass.colorAttachments[1].loadAction = .clear
-            pass.colorAttachments[1].clearColor = MTLClearColor(red: 0.5, green: 0.5, blue: 1, alpha: 0)
-            pass.colorAttachments[1].storeAction = .store
-            pass.depthAttachment.texture = depth
-            pass.depthAttachment.loadAction = .clear
-            pass.depthAttachment.clearDepth = 1
-            pass.depthAttachment.storeAction = .dontCare
-            guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { throw RendererError.setup("impostor bake pass") }
-            enc.setRenderPipelineState(pipeline)
-            enc.setDepthStencilState(depthState)
-            enc.setCullMode(.none)
-            var e = extents[variant]
-            e.w = Float(view) * 2 * .pi / Float(views)
+            let enc = try bake.begin(cmd, albedo: albedo, normal: normal, first: variant * views)
+            // Bounding sphere radius, its centre's height.
+            var frame = SIMD4<Float>(extents[variant].w, 0.5 * extents[variant].z, 0, 0)
             enc.setVertexBuffer(vertices, offset: Int(mesh.baseVertex) * MemoryLayout<FloraVertex>.stride, index: 2)
-            enc.setVertexBytes(&e, length: 16, index: 4)
+            enc.setVertexBytes(&frame, length: 16, index: 4)
             enc.setFragmentTexture(cards, index: 6)
             enc.setFragmentTexture(bark, index: 7)
             enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(mesh.indexCount), indexType: .uint32,
-                                      indexBuffer: indices, indexBufferOffset: Int(mesh.indexStart) * 4)
+                                      indexBuffer: indices, indexBufferOffset: Int(mesh.indexStart) * 4, instanceCount: views)
             enc.endEncoding()
-          }
         }
         cmd.commit()
         cmd.waitUntilCompleted()
@@ -451,13 +417,94 @@ final class FloraRenderer {
         return (albedo, normal)
     }
 
+    /// The albedo and normal arrays baked views go in, mipmapped.
+    static func viewArrays(device: MTLDevice, layers: Int, label: String) throws -> (MTLTexture, MTLTexture) {
+        let n = impostorSize
+        func array(_ format: MTLPixelFormat) throws -> MTLTexture {
+            let d = MTLTextureDescriptor()
+            d.textureType = .type2DArray
+            d.pixelFormat = format
+            d.width = n
+            d.height = n
+            d.arrayLength = layers
+            d.mipmapLevelCount = Int(log2(Double(n))) + 1
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .shared
+            guard let t = device.makeTexture(descriptor: d) else { throw RendererError.setup(label) }
+            return t
+        }
+        return (try array(.rgba8Unorm_srgb), try array(.rgba8Unorm))
+    }
+
+    /// One layered pass per baked object: every instance of a draw goes to the layer
+    /// (instance mod views) of the object's run of `impostorViews` layers.
+    struct ViewBake {
+        let pipeline: MTLRenderPipelineState
+        let depthState: MTLDepthStencilState
+        let depth: MTLTexture
+
+        init(device: MTLDevice, library: MTLLibrary, vertexFunction: String) throws {
+            let n = impostorSize
+            let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: n, height: n, mipmapped: false)
+            depthDesc.textureType = .type2DArray
+            depthDesc.arrayLength = impostorViews
+            depthDesc.usage = [.renderTarget]
+            depthDesc.storageMode = .private
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = library.makeFunction(name: vertexFunction)
+            desc.fragmentFunction = library.makeFunction(name: "floraBakeFragment")
+            desc.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
+            desc.colorAttachments[1].pixelFormat = .rgba8Unorm
+            desc.depthAttachmentPixelFormat = .depth32Float
+            desc.inputPrimitiveTopology = .triangle
+            let depthStateDesc = MTLDepthStencilDescriptor()
+            depthStateDesc.depthCompareFunction = .less
+            depthStateDesc.isDepthWriteEnabled = true
+            guard let d = device.makeTexture(descriptor: depthDesc),
+                  let ds = device.makeDepthStencilState(descriptor: depthStateDesc)
+            else { throw RendererError.setup("view bake") }
+            depth = d
+            depthState = ds
+            pipeline = try device.makeRenderPipelineState(descriptor: desc)
+        }
+
+        func begin(_ cmd: MTLCommandBuffer, albedo: MTLTexture, normal: MTLTexture, first: Int) throws -> MTLRenderCommandEncoder {
+            let views = impostorViews
+            guard let a = albedo.makeTextureView(pixelFormat: albedo.pixelFormat, textureType: .type2DArray,
+                                                 levels: 0..<1, slices: first..<(first + views)),
+                  let nm = normal.makeTextureView(pixelFormat: normal.pixelFormat, textureType: .type2DArray,
+                                                  levels: 0..<1, slices: first..<(first + views))
+            else { throw RendererError.setup("view bake targets") }
+            let pass = MTLRenderPassDescriptor()
+            pass.renderTargetArrayLength = views
+            pass.colorAttachments[0].texture = a
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[1].texture = nm
+            pass.colorAttachments[1].loadAction = .clear
+            pass.colorAttachments[1].clearColor = MTLClearColor(red: 0.5, green: 0.5, blue: 1, alpha: 0)
+            pass.colorAttachments[1].storeAction = .store
+            pass.depthAttachment.texture = depth
+            pass.depthAttachment.loadAction = .clear
+            pass.depthAttachment.clearDepth = 1
+            pass.depthAttachment.storeAction = .dontCare
+            guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { throw RendererError.setup("view bake pass") }
+            enc.setRenderPipelineState(pipeline)
+            enc.setDepthStencilState(depthState)
+            enc.setCullMode(.none)
+            return enc
+        }
+    }
+
     /// Bakes one 12 m patch (two to six trees) of each community's stand (Communities.table, at a middling site)
     /// from LOD0 trees in the impostors' `impostorViews` views (layer: community × views +
-    /// view), with coverage-preserving mips, and returns each patch's half-width and height.
+    /// view), with coverage-preserving mips, and returns each patch's half-width, cover,
+    /// height and bounding-sphere radius.
     static func bakePatches(device: MTLDevice, library: MTLLibrary, vertices: MTLBuffer, indices: MTLBuffer,
                             meshes: [Mesh], extents: [SIMD4<Float>], cards: MTLTexture,
                             bark: MTLTexture) throws -> (albedo: MTLTexture, normal: MTLTexture, extents: [SIMD4<Float>]) {
-        let n = impostorSize, views = impostorViews
+        let views = impostorViews
         let half = Float(patchCell / 2)
         // Each community's trees, as instances around the patch centre.
         var trees: [[(instance: Instance, mesh: Int)]] = []
@@ -500,79 +547,36 @@ final class FloraRenderer {
                 }
             }
             trees.append(list)
-            patchExtents.append(SIMD4(reach, Float(cover), list.isEmpty ? 0 : top * 1.02, 0))
+            let height = list.isEmpty ? 0 : top * 1.02
+            // The patch spans 0.15 × height below the ground (for slopes) to its height; its
+            // bounding sphere sits about the middle of that.
+            let span = 0.5 * (1 + patchFoot) * Swift.max(height, 1)
+            patchExtents.append(SIMD4(reach, Float(cover), height, (reach * reach + span * span).squareRoot()))
         }
         let all = trees.flatMap { $0 }.map(\.instance)
-        func array(_ format: MTLPixelFormat) throws -> MTLTexture {
-            let d = MTLTextureDescriptor()
-            d.textureType = .type2DArray
-            d.pixelFormat = format
-            d.width = n
-            d.height = n
-            d.arrayLength = trees.count * views
-            d.mipmapLevelCount = Int(log2(Double(n))) + 1
-            d.usage = [.renderTarget, .shaderRead]
-            d.storageMode = .shared
-            guard let t = device.makeTexture(descriptor: d) else { throw RendererError.setup("patch textures") }
-            return t
-        }
-        let albedo = try array(.rgba8Unorm_srgb), normal = try array(.rgba8Unorm)
-        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: n, height: n, mipmapped: false)
-        depthDesc.usage = [.renderTarget]
-        depthDesc.storageMode = .private
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = library.makeFunction(name: "floraPatchBakeVertex")
-        desc.fragmentFunction = library.makeFunction(name: "floraBakeFragment")
-        desc.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
-        desc.colorAttachments[1].pixelFormat = .rgba8Unorm
-        desc.depthAttachmentPixelFormat = .depth32Float
-        let depthStateDesc = MTLDepthStencilDescriptor()
-        depthStateDesc.depthCompareFunction = .less
-        depthStateDesc.isDepthWriteEnabled = true
-        guard let depth = device.makeTexture(descriptor: depthDesc),
-              let depthState = device.makeDepthStencilState(descriptor: depthStateDesc),
-              let instanceBuffer = device.makeBuffer(bytes: all.isEmpty ? [Instance(x: 0, y: 0, z: 0, scale: 1, cosYaw: 1, sinYaw: 0, leanX: 0, leanY: 0, fade: 0, tint: 1, phase: 0, height: 1)] : all,
+        let (albedo, normal) = try viewArrays(device: device, layers: trees.count * views, label: "patch textures")
+        let bake = try ViewBake(device: device, library: library, vertexFunction: "floraPatchBakeVertex")
+        guard let instanceBuffer = device.makeBuffer(bytes: all.isEmpty ? [Instance(x: 0, y: 0, z: 0, scale: 1, cosYaw: 1, sinYaw: 0, leanX: 0, leanY: 0, fade: 0, tint: 1, phase: 0, height: 1)] : all,
                                                      length: Swift.max(all.count, 1) * MemoryLayout<Instance>.stride, options: .storageModeShared),
               let queue = device.makeCommandQueue(), let cmd = queue.makeCommandBuffer()
         else { throw RendererError.setup("patch bake") }
-        let pipeline = try device.makeRenderPipelineState(descriptor: desc)
         var first = 0
         for (k, list) in trees.enumerated() {
-            for view in 0..<views {
-                let pass = MTLRenderPassDescriptor()
-                pass.colorAttachments[0].texture = albedo
-                pass.colorAttachments[0].slice = k * views + view
-                pass.colorAttachments[0].loadAction = .clear
-                pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-                pass.colorAttachments[0].storeAction = .store
-                pass.colorAttachments[1].texture = normal
-                pass.colorAttachments[1].slice = k * views + view
-                pass.colorAttachments[1].loadAction = .clear
-                pass.colorAttachments[1].clearColor = MTLClearColor(red: 0.5, green: 0.5, blue: 1, alpha: 0)
-                pass.colorAttachments[1].storeAction = .store
-                pass.depthAttachment.texture = depth
-                pass.depthAttachment.loadAction = .clear
-                pass.depthAttachment.clearDepth = 1
-                pass.depthAttachment.storeAction = .dontCare
-                guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { throw RendererError.setup("patch bake pass") }
-                enc.setRenderPipelineState(pipeline)
-                enc.setDepthStencilState(depthState)
-                enc.setCullMode(.none)
-                var frame = SIMD4(Swift.max(patchExtents[k].x, 1), Swift.max(patchExtents[k].z, 1),
-                                  Float(view) * 2 * .pi / Float(views), 0)
-                enc.setVertexBuffer(vertices, offset: 0, index: 2)
-                enc.setVertexBuffer(instanceBuffer, offset: 0, index: 3)
-                enc.setVertexBytes(&frame, length: 16, index: 4)
-                enc.setFragmentTexture(cards, index: 6)
-                enc.setFragmentTexture(bark, index: 7)
-                for (t, tree) in list.enumerated() {
-                    let m = meshes[tree.mesh]
-                    enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(m.indexCount), indexType: .uint32,
-                                              indexBuffer: indices, indexBufferOffset: Int(m.indexStart) * 4, instanceCount: 1,
-                                              baseVertex: Int(m.baseVertex), baseInstance: first + t)
-                }
-                enc.endEncoding()
+            let enc = try bake.begin(cmd, albedo: albedo, normal: normal, first: k * views)
+            var frame = SIMD4<Float>(patchExtents[k].w, patchCentre * Swift.max(patchExtents[k].z, 1), Float(views), 0)
+            enc.setVertexBuffer(vertices, offset: 0, index: 2)
+            enc.setVertexBuffer(instanceBuffer, offset: 0, index: 3)
+            enc.setVertexBytes(&frame, length: 16, index: 4)
+            enc.setFragmentTexture(cards, index: 6)
+            enc.setFragmentTexture(bark, index: 7)
+            // Instance (tree × views + view): each tree into every view's layer.
+            for (t, tree) in list.enumerated() {
+                let m = meshes[tree.mesh]
+                enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(m.indexCount), indexType: .uint32,
+                                          indexBuffer: indices, indexBufferOffset: Int(m.indexStart) * 4, instanceCount: views,
+                                          baseVertex: Int(m.baseVertex), baseInstance: (first + t) * views)
             }
+            enc.endEncoding()
             first += list.count
         }
         cmd.commit()
