@@ -164,6 +164,18 @@ enum Snapshots {
 
     /// `--aa off` draws without antialiasing; `--aa taa` (the default) with our temporal
     /// antialiasing; `--scale X` at X of the output size, upscaled by MetalFX.
+    /// Most pixels a frame is drawn at before it is upscaled to the output: `--pixel-budget 2560x1440`
+    /// (or a pixel count), or `--pixel-budget off` for the output's own size.
+    static func pixelBudget(default fallback: Int?) -> Int? {
+        guard let value = option("--pixel-budget") else { return fallback }
+        if value == "off" { return nil }
+        let dims = value.split(separator: "x").compactMap { Int($0) }
+        if dims.count == 2 { return dims[0] * dims[1] }
+        if let count = Int(value) { return count }
+        print("ignoring --pixel-budget \(value): expected WxH, a pixel count or off")
+        return fallback
+    }
+
     static func antialiasing() -> TerrainRenderer.Antialiasing {
         if let scale = option("--scale").flatMap(Double.init) { return .upscaled(Swift.min(Swift.max(scale, 0.5), 1)) }
         return option("--aa") == "off" ? .off : .temporal
@@ -187,6 +199,8 @@ enum Snapshots {
                                            structures: IslandSource.structures(),
                                            structureUpkeep: Snapshots.option("--upkeep").flatMap(Float.init) ?? 0)
             renderer.jitterSign = option("--jitter-sign").flatMap(Float.init) ?? 1
+            // Snapshots draw at --size unless a budget is given, to time the upscaled path.
+            renderer.maxDrawnPixels = pixelBudget(default: nil)
             renderer.walkSpeed = option("--walk").flatMap(Double.init) ?? 0
             if option("--parallax") == "off" { renderer.parallax.x = 0 }
             if option("--bark-parallax") == "off" { renderer.barkParallax.x = 0 }

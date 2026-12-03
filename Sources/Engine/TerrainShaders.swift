@@ -2256,15 +2256,6 @@ float3 toSrgb(float3 c) {
 float3 fromSrgb(float3 c) {
     return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
 }
-fragment float4 presentFragment(SkyOut in [[stage_in]], texture2d<float, access::read> frame [[texture(0)]]) {
-    float3 c = max(frame.read(uint2(in.position.xy)).rgb, 0.0);
-    // Triangular noise (−1…1 steps) from two interleaved-gradient patterns.
-    float2 p = in.position.xy;
-    float a = fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715))));
-    float b = fract(52.9829189 * fract(dot(p + float2(47.0, 17.0), float2(0.06711056, 0.00583715))));
-    float3 srgb = saturate(toSrgb(c) + (a + b - 1.0) / 255.0);
-    return float4(fromSrgb(srgb), 1.0);
-}
 // Temporal antialiasing at the output size (TerrainRenderer.Antialiasing.temporal): the
 // jittered frame blended into the history at the place each pixel's motion says it was.
 // The history is first clipped to this frame's neighbourhood (mean ± 1.25 σ in YCoCg), so
@@ -2300,6 +2291,22 @@ float3 historyCatmullRom(texture2d<float> tex, float2 uv, float2 size) {
              + tex.sample(s, float2(t12.x, t3.y)).rgb * (w12.x * w3.y)
              + tex.sample(s, float2(t3.x, t3.y)).rgb * (w3.x * w3.y);
     return max(r, 0.0);
+}
+// The finished frame copied into the drawable with sRGB dither. Drawn smaller than the drawable
+// (a Retina screen past TerrainRenderer.maxDrawnPixels), it is upscaled with Catmull-Rom.
+fragment float4 presentFragment(SkyOut in [[stage_in]], texture2d<float> frame [[texture(0)]],
+                                constant float2 &outputSize [[buffer(0)]]) {
+    float2 size = float2(frame.get_width(), frame.get_height());
+    float3 c = all(size == outputSize)
+        ? frame.read(uint2(in.position.xy)).rgb
+        : historyCatmullRom(frame, in.position.xy / outputSize, size);
+    c = max(c, 0.0);
+    // Triangular noise (−1…1 steps) from two interleaved-gradient patterns.
+    float2 p = in.position.xy;
+    float a = fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715))));
+    float b = fract(52.9829189 * fract(dot(p + float2(47.0, 17.0), float2(0.06711056, 0.00583715))));
+    float3 srgb = saturate(toSrgb(c) + (a + b - 1.0) / 255.0);
+    return float4(fromSrgb(srgb), 1.0);
 }
 
 // Share of this frame in the blend: about the last ten frames count when still; more of
