@@ -89,6 +89,8 @@ public enum GroundCover {
     public static let tileSize = 8.0
     public static let tileGrid = 64
     public static var tileCandidates: Int { tileGrid * tileGrid }
+    /// Where tufts drop from LOD0 to LOD1 (m); LOD0 morphs into LOD1's shape from half of it.
+    public static let lod0Distance = 12.0
 
     /// The app's and snapshots' flags: `--cover off`, `--cover-range M` (where blades end;
     /// full density to half of it), `--cover-density X` (scales every community's).

@@ -27,6 +27,7 @@ import Walker
 /// `--warm S` runs the sea for S seconds before each frame (the whitecaps' foam builds up and
 /// fades as in the running app). `--sequence N,STEP` renders N frames STEP seconds apart from
 /// each time, history kept as the app keeps it (app-NAME-HHMM-fNNN.png; for motion and flicker).
+/// `--walk V` walks the camera along its view at V m/s through a sequence (for popping).
 /// Each view's GPU frame time is printed and written to timings.csv.
 enum Snapshots {
     static func option(_ name: String) -> String? {
@@ -185,6 +186,7 @@ enum Snapshots {
                                            structures: IslandSource.structures(),
                                            structureUpkeep: Snapshots.option("--upkeep").flatMap(Float.init) ?? 0)
             renderer.jitterSign = option("--jitter-sign").flatMap(Float.init) ?? 1
+            renderer.walkSpeed = option("--walk").flatMap(Double.init) ?? 0
             if option("--parallax") == "off" { renderer.parallax.x = 0 }
             print("shadows: \(renderer.shadows.rawValue); antialiasing: \(renderer.antialiasing)")
             // Viewpoints are picked on the overview; the camera then stands on the full-detail ground.

@@ -772,6 +772,7 @@ public final class TerrainRenderer {
         historyValid = false
         ocean.resetHistory()
         let start = clock
+        walkStart = start
         // Load every tile the view needs first: snapshots don't stream.
         if let cmd = queue.makeCommandBuffer() {
             encode([cmd], color: color, eye: eye, forward: forward, synchronousStreaming: true)
@@ -785,13 +786,30 @@ public final class TerrainRenderer {
             try runUp(to: target, seconds: Double(between) / 60, color: color, eye: eye, forward: forward)
             clock = target
             guard let cmd = queue.makeCommandBuffer() else { throw RendererError.setup("snapshot frame") }
-            encode([cmd], color: color, eye: eye, forward: forward)
+            encode([cmd], color: color, eye: walked(eye, forward: forward), forward: forward)
             cmd.commit()
             cmd.waitUntilCompleted()
             if ProcessInfo.processInfo.environment["ISLAND_LIP_DEBUG"] != nil { print(ocean.lip.debugSummary()) }
             frames.append(rgb(color))
         }
+        walkStart = nil
         return frames
+    }
+
+    /// `snapshotSequence` walks the camera this fast (m/s) along `forward` on the level,
+    /// at its height above the ground, for checking popping in motion (Snapshots --walk).
+    public var walkSpeed: Double = 0
+    private var walkStart: Double?
+
+    /// Where a walking sequence's camera is at the current clock.
+    private func walked(_ eye: SIMD3<Double>, forward: SIMD3<Float>) -> SIMD3<Double> {
+        guard let start = walkStart, walkSpeed != 0 else { return eye }
+        let level = SIMD2(Double(forward.x), Double(forward.y))
+        let length = (level.x * level.x + level.y * level.y).squareRoot()
+        guard length > 1e-6 else { return eye }
+        let moved = SIMD2(eye.x, eye.y) + level / length * (walkSpeed * (clock - start))
+        let above = eye.z - groundHeight(x: eye.x, y: eye.y)
+        return SIMD3(moved.x, moved.y, groundHeight(x: moved.x, y: moved.y) + above)
     }
 
     private func snapshotTarget(width: Int, height: Int, colorFormat: MTLPixelFormat) throws -> MTLTexture {
@@ -811,7 +829,7 @@ public final class TerrainRenderer {
             guard let cmd = queue.makeCommandBuffer() else { throw RendererError.setup("snapshot warm-up") }
             for _ in 0..<Swift.min(8, frames - k) {
                 clock = end - Double(frames - k) / 60
-                encode([cmd], color: color, eye: eye, forward: forward)
+                encode([cmd], color: color, eye: walked(eye, forward: forward), forward: forward)
                 k += 1
             }
             cmd.commit()

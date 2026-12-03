@@ -149,7 +149,7 @@ final class GroundCoverRenderer {
         }
         params.append(SIMD4(0.5 * settings.range, settings.range, settings.density, Float(eye.z - groundHeight)))
         params.append(SIMD4(Float(n), Float(slotCapacity), Float(GroundCoverRenderer.drawCapacity), Float(generate.count)))
-        params.append(SIMD4(12, Float(renderHeight), 0, 0))
+        params.append(SIMD4(Float(GroundCover.lod0Distance), Float(renderHeight), 0, 0))
 
         guard let blit = cmd.makeBlitCommandEncoder() else { return }
         blit.label = "cover clear"

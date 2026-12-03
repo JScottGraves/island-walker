@@ -196,7 +196,11 @@ replaces PR #34's ray-traced proxies, whose icosahedra and prisms (traced per 8Ã
     the sun: no tree top is higher above what it shades.
   - Drawn with `floraVertex` (wind and all) and the prepass's alpha test.
   - LOD by the tree's distance, never finer than its cascade's: LOD0 within 20 m in the
-    near cascade, LOD1 to 60 m, beyond that and in the far cascade the impostor. A far
+    near cascade, LOD1 to 60 m, beyond that and in the far cascade the impostor, with a
+    dithered cross-fade over Â±25% of each distance (both LODs drawn; a hard switch made
+    shrubs' shadows visibly change shape in one frame). The dither sits on the world's
+    texel grid (`ditherOffset`), or it would reshuffle each time the map moves a texel, and
+    the cards are sampled before its branch (their mip needs derivatives taken outside it). A far
     tree casting into a near cascade (at low sun, shadows reach the camera from 100 m away)
     stands high above what it shades, so its penumbra is wide and LOD0 detail would be lost.
     The casters' cost is in their vertices, not their fill (timed in a command buffer of
