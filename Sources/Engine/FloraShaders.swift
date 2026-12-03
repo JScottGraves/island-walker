@@ -512,6 +512,7 @@ struct FloraOut {
     // Invariant: the prepass and the shading pass must produce identical depths.
     float4 position [[position, invariant]];
     float3 world;
+    float3 relative;        // world − camera: fine enough for derivatives, which `world` isn't far from the origin
     float3 normal;
     float2 uv;
     float ao;
@@ -548,6 +549,7 @@ vertex FloraOut floraVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float3 world = float3(inst.position) + p;
     o.position = u.viewProjection * float4(world - u.cameraPosition, 1.0);
     o.world = world;
+    o.relative = world - u.cameraPosition;
     o.normal = n;
     o.uv = float2(v.uv.x, 1.0 - v.uv.y);
     o.ao = v.ao;
@@ -591,12 +593,116 @@ fragment void floraCasterDepth(FloraOut in [[stage_in]], constant float2 &dither
     if (!floraVisible(in, cards)) discard_fragment();
 }
 
+// ---- Bark relief (docs/flora.md §13) ----
+// Parallax occlusion through the bark textures' height (BarkRelief, in their alpha) on
+// trunks and branches near the camera, like the ground's (TerrainShaders: parallaxShift).
+// Everything it changes, the furrows' depth, normals, shade and shadow, is scaled by one
+// fade over distance, so at `end` bark is exactly as without it and no line shows.
+
+// 1 near the camera, falling smoothly to 0 at `end` metres.
+float barkFade(float dist, float end) { return 1.0 - smoothstep(0.4 * end, end, dist); }
+
+// Twigs' furrows are too shallow to see, so they skip the search: none up to 2.5 cm
+// radius, all from 7 cm.
+float barkThickness(float radius) { return smoothstep(0.025, 0.07, radius); }
+
+// How the texture lies on the surface: the world-space gradients of u and v (per metre),
+// in the plane across the smooth normal, and the branch's radius (u goes once round it).
+struct BarkFrame {
+    float3 u, v;
+    float radius;
+};
+
+// From the pixel's derivatives of position (dx, dy) and texture coordinates (ux, uy), so it
+// holds for any trunk's scale, taper and lean, and across the wrap (u there runs to 1 in
+// one triangle and starts from 0 in the next).
+BarkFrame barkFrame(float3 n, float3 dx, float3 dy, float2 ux, float2 uy) {
+    float3 facet = cross(dx, dy);
+    float scale = 1.0 / max(dot(facet, facet), 1e-24);
+    float3 a = cross(dy, facet) * scale, b = cross(facet, dx) * scale;
+    BarkFrame f;
+    f.u = a * ux.x + b * uy.x;
+    f.v = a * ux.y + b * uy.y;
+    f.radius = 1.0 / (2.0 * M_PI_F * max(length(f.u), 1e-3));
+    f.u -= n * dot(n, f.u);
+    f.v -= n * dot(n, f.v);
+    return f;
+}
+
+// Longest shift per metre of depth: past it the flat-surface search would smear the bark
+// along the trunk's edges, which curve away from the ray.
+constant float kBarkReach = 2.5;
+
+float2 barkDirection(BarkFrame f, float3 w, float3 n) {
+    float wn = max(abs(dot(w, n)), 1e-3);
+    float3 t = (w - n * dot(w, n)) / wn;
+    t *= kBarkReach / sqrt(kBarkReach * kBarkReach + dot(t, t));
+    return float2(dot(t, f.u), dot(t, f.v));
+}
+
+struct BarkPoint {
+    float2 uv;              // where the view ray meets the bark
+    float height;           // there, 0…1
+    float3 normal;
+    float sun;              // sun let through by the furrows' walls
+};
+
+BarkPoint barkSurface(texture2d_array<float> bark, uint layer, BarkFrame f, float2 uv, float2 ux, float2 uy,
+                      float3 n, float3 v, float3 l, float relief, float fade, constant ParallaxParams &px, float jitter) {
+    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
+    gradient2d g(ux, uy);
+    // Thin branches have shallow furrows.
+    float depth = min(relief, 0.12 * f.radius) * px.depthScale * fade;
+    float2 dir = barkDirection(f, v, n) * depth;
+    // About a step per 1.5 pixels of shift, so fewer far off or looking straight at the
+    // bark. The count varies smoothly (not in whole steps), so no line shows where it changes.
+    float shiftPixels = length(dir) / max(max(length(ux), length(uy)), 1e-6);
+    float dt = 1.0 / clamp(shiftPixels / 1.5, 3.0, px.steps);
+    float t = dt * jitter, prevT = 0.0, prevGap = 0.0, gap = 1.0;
+    for (int i = 0; i < 32; i++) {
+        gap = (1.0 - bark.sample(s, uv + dir * t, layer, g).a) - t;
+        if (gap <= 0.0 || t >= 1.0) break;
+        prevT = t; prevGap = gap;
+        t += dt;
+    }
+    if (gap <= 0.0) t = prevGap > 0.0 ? mix(prevT, t, prevGap / max(prevGap - gap, 1e-4)) : t;
+    t = min(t, 1.0);
+
+    BarkPoint o;
+    o.uv = uv + dir * t;
+    // The slope from the height's differences over a texel or a pixel, whichever is wider.
+    float e = max(1.5 / float(bark.get_width()), 0.7 * max(length(ux), length(uy)));
+    o.height = bark.sample(s, o.uv, layer, g).a;
+    float2 slope = float2(bark.sample(s, o.uv + float2(e, 0.0), layer, g).a,
+                          bark.sample(s, o.uv + float2(0.0, e), layer, g).a) - o.height;
+    float3 tilt = (f.u * slope.x + f.v * slope.y) * (depth / e);
+    // Steep walls eased off, so furrows don't turn to black lines.
+    tilt *= 1.0 / sqrt(1.0 + dot(tilt, tilt) / 1.5);
+    o.normal = normalize(n - tilt);
+
+    o.sun = 1.0;
+    float ln = dot(l, n);
+    if (px.shadow > 0.0 && ln > 0.0 && o.height < 0.98) {
+        float2 toSun = barkDirection(f, l, n) * depth;
+        float block = 0.0;
+        for (int i = 0; i < 4; i++) {
+            float k = (float(i) + 0.2 + 0.8 * jitter) * 0.25;
+            float rise = (1.0 - o.height) * k;
+            float h = bark.sample(s, o.uv + toSun * rise, layer, g).a;
+            block = max(block, (h - o.height - rise) * 4.0 * (1.0 - 0.6 * k));
+        }
+        o.sun = 1.0 - px.shadow * fade * saturate(block);
+    }
+    return o;
+}
+
 // Shading pass: depth `equal` against the prepass, with the test before the shader runs.
 // Only the fragment that wrote a pixel's depth matches it (positions are invariant), so
 // texels the prepass discarded (alpha test, cross-fade) fail here without testing again,
 // and every visible tree pixel is shaded exactly once.
 [[early_fragment_tests]]
 fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[buffer(1)]],
+                              constant ParallaxParams &relief [[buffer(5)]],
                               texture2d<float> skyView [[texture(0)]],
                               texture2d<float> clouds [[texture(2)]],
                               texture2d<float> cloudDistance [[texture(3)]],
@@ -610,11 +716,36 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
     float4 tint = kFloraTint[in.material];
     bool card = layer.y != 0;
     constexpr sampler s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
-    float3 albedo = (card ? cards.sample(s, in.uv, uint(layer.x)).rgb : bark.sample(s, in.uv, uint(layer.x)).rgb)
-        * tint.rgb * in.tint;
-
     float3 n = normalize(in.normal);
     float3 l = normalize(u.sunDirection);
+    float3 dx = dfdx(in.relative), dy = dfdy(in.relative);
+    float2 ux = dfdx(in.uv), uy = dfdy(in.uv);
+    float2 uv = in.uv;
+    float ao = in.ao, furrowSun = 1.0;
+    float3 shade = 1.0;
+    float depth = kFloraRelief[in.material] * relief.depthScale;
+    if (depth > 0.0) {
+        float dist = length(in.relative);
+        float fade = barkFade(dist, relief.end);
+        BarkFrame frame = barkFrame(n, dx, dy, ux, uy);
+        fade *= barkThickness(frame.radius);
+        if (fade > 0.0) {
+            // Interleaved gradient noise, stepped by the frame, as the ground's search has it.
+            float2 q = in.position.xy + 5.588238 * fmod(u.frame.z, 64.0);
+            float jitter = fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
+            BarkPoint b = barkSurface(bark, uint(layer.x), frame, uv, ux, uy, n,
+                                      in.relative / dist, l, kFloraRelief[in.material], fade, relief, jitter);
+            uv = b.uv;
+            n = b.normal;
+            furrowSun = b.sun;
+            // Little sky reaches the furrows' floors, and they hold the darker, damp bark.
+            ao *= mix(1.0, saturate(0.4 + 0.8 * b.height), fade);
+            shade = mix(1.0, 0.65 + 0.5 * b.height, fade);
+        }
+    }
+    float3 albedo = (card ? cards.sample(s, uv, uint(layer.x)).rgb
+                          : bark.sample(s, uv, uint(layer.x), gradient2d(ux, uy)).rgb) * tint.rgb * in.tint * shade;
+
     float3 toEye = u.cameraPosition - in.world;
     // Cards: wrapped diffuse, so a crown's shadowed side isn't flat black; bark: Lambert.
     float nDotL = card ? saturate((dot(n, l) + 0.6) / 1.6) : saturate(dot(n, l));
@@ -632,10 +763,10 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
             sunVisibility = smoothstep(0.0, 1.0, saturate((margin + 0.01) / 0.02));
         }
     }
-    sunVisibility *= cloudSun;
+    sunVisibility *= cloudSun * furrowSun;
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
-    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, in.ao, cloudSun);
+    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, ao, cloudSun);
     if (card) {
         // Sun through the leaves when looking towards it.
         float back = saturate(dot(normalize(-toEye), l));

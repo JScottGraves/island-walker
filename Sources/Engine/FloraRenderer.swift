@@ -1057,7 +1057,11 @@ final class FloraRenderer {
     /// Trees in the shading pass, after the terrain: the terrain's fragment textures stay
     /// bound (sky view, clouds, cloud shadows, traced sun); these add the plant textures
     /// and the ground's sky visibility and horizon map.
-    func drawShading(_ enc: MTLRenderCommandEncoder, skyVisibility: MTLTexture, horizons: MTLTexture) {
+    /// `barkRelief`: the near bark's parallax (ParallaxParams).
+    func drawShading(_ enc: MTLRenderCommandEncoder, skyVisibility: MTLTexture, horizons: MTLTexture,
+                     barkRelief: SIMD4<Float>) {
+        var relief = barkRelief
+        enc.setFragmentBytes(&relief, length: 16, index: 5)
         enc.setRenderPipelineState(shadePipeline)
         enc.setDepthStencilState(shadeDepthState)
         enc.setFragmentTexture(bark, index: 7)

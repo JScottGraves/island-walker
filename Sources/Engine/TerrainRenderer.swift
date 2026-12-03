@@ -214,9 +214,14 @@ public final class TerrainRenderer {
     /// overrides for tuning: "depth=1.5,end=30,steps=16,shadow=1".
     public var parallax: SIMD4<Float> = TerrainRenderer.parallaxDefaults()
 
-    static func parallaxDefaults() -> SIMD4<Float> {
-        var p = SIMD4<Float>(1, 25, 16, 1)
-        for pair in (ProcessInfo.processInfo.environment["ISLAND_PARALLAX"] ?? "").split(separator: ",") {
+    /// The same for the bark of near trunks (FloraShaders: barkSurface); ISLAND_BARK_PARALLAX
+    /// overrides. Off with the ground's too.
+    public var barkParallax: SIMD4<Float> = TerrainRenderer.parallaxDefaults(SIMD4(1, 15, 16, 1), variable: "ISLAND_BARK_PARALLAX")
+
+    static func parallaxDefaults(_ defaults: SIMD4<Float> = SIMD4(1, 25, 16, 1),
+                                 variable: String = "ISLAND_PARALLAX") -> SIMD4<Float> {
+        var p = defaults
+        for pair in (ProcessInfo.processInfo.environment[variable] ?? "").split(separator: ",") {
             let kv = pair.split(separator: "=")
             guard kv.count == 2, let v = Float(kv[1]) else { continue }
             switch kv[0] {
@@ -1212,7 +1217,8 @@ public final class TerrainRenderer {
         shade.setFragmentBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
         drawTerrain(shade, frame: frameTerrain)
         buildings?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
-        flora?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
+        flora?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons,
+                           barkRelief: parallax.x > 0 ? barkParallax : .zero)
         groundCover?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
         // The sea, where the prepass left it nearest.
         shade.setDepthStencilState(depthState)
