@@ -22,7 +22,14 @@ final class BarkReliefTests: XCTestCase {
         for (image, name) in zip(try FloraTextures.load().bark, FloraMaterial.barkTextures) {
             let n = image.size, h = BarkReliefTests.heights(image)
             func stepAcross(column x: Int) -> Float {
-                (0..<n).reduce(0) { $0 + abs(h[$1 * n + x] - h[$1 * n + (x + 1) % n]) } / Float(n)
+                let x1: Int = (x + 1) % n
+                var sum: Float = 0
+                for y in 0..<n {
+                    let a: Float = h[y * n + x]
+                    let b: Float = h[y * n + x1]
+                    sum += abs(a - b)
+                }
+                return sum / Float(n)
             }
             let inside = (0..<(n - 1)).map(stepAcross).sorted()
             XCTAssertLessThanOrEqual(stepAcross(column: n - 1), inside[inside.count - 1] * 1.1, name)
@@ -37,8 +44,11 @@ final class BarkReliefTests: XCTestCase {
             var around: Float = 0, along: Float = 0
             for y in 0..<n {
                 for x in 0..<n {
-                    around += abs(h[y * n + x] - h[y * n + (x + 4) % n])
-                    along += abs(h[y * n + x] - h[((y + 4) % n) * n + x])
+                    let c: Float = h[y * n + x]
+                    let r: Float = h[y * n + (x + 4) % n]
+                    let u: Float = h[((y + 4) % n) * n + x]
+                    around += abs(c - r)
+                    along += abs(c - u)
                 }
             }
             XCTAssertGreaterThan(around, 1.5 * along, FloraMaterial.barkTextures[k])
