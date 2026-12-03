@@ -28,6 +28,15 @@ public enum ShadowCascades {
              SIMD4(-toSun / depthRange, near / depthRange)]
         }
 
+        /// Added to a map pixel's position (x right, y down), it gives the pixel's place on the
+        /// world's texel grid (wrapped at 4096): what the casters' cross-fade dither is laid on,
+        /// so the pattern doesn't reshuffle each time the map follows the camera by a texel.
+        public func ditherOffset(eye: SIMD3<Double>) -> SIMD2<Double> {
+            func wrapped(_ x: Double) -> Double { x - (x / 4096).rounded(.down) * 4096 }
+            return SIMD2(wrapped(((ShadowCascades.dot(eye, right) + offset.x) / texel).rounded()),
+                         wrapped(-((ShadowCascades.dot(eye, up) + offset.y) / texel).rounded()))
+        }
+
         /// The same map seen from a camera moved from `old` to `new` (world positions): for a
         /// map drawn on an earlier frame and looked up on this one.
         public func rebased(from old: SIMD3<Double>, to new: SIMD3<Double>) -> Cascade {

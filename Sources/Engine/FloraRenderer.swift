@@ -341,11 +341,11 @@ final class FloraRenderer {
               let args = library.makeFunction(name: "floraCasterArguments") else { throw RendererError.setup("tree caster kernels") }
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name: "floraVertex")
-        desc.fragmentFunction = library.makeFunction(name: "floraDepth")
+        desc.fragmentFunction = library.makeFunction(name: "floraCasterDepth")
         desc.depthAttachmentPixelFormat = .depth32Float
         let pipeline = try device.makeRenderPipelineState(descriptor: desc)
         desc.vertexFunction = library.makeFunction(name: "floraImpostorCasterVertex")
-        desc.fragmentFunction = library.makeFunction(name: "floraImpostorDepth")
+        desc.fragmentFunction = library.makeFunction(name: "floraImpostorCasterDepth")
         let impostorPipeline = try device.makeRenderPipelineState(descriptor: desc)
         let depthDesc = MTLDepthStencilDescriptor()
         depthDesc.depthCompareFunction = .less
@@ -931,6 +931,9 @@ final class FloraRenderer {
             draw.setVertexBuffer(vertices, offset: 0, index: 2)
             draw.setVertexBuffer(casters.instances, offset: 0, index: 3)
             draw.setFragmentTexture(cards, index: 6)
+            let dither = cascade.ditherOffset(eye: eye)
+            var ditherOffset = SIMD2<Float>(Float(dither.x), Float(dither.y))
+            draw.setFragmentBytes(&ditherOffset, length: 8, index: 0)
             var capacity = UInt32(FloraRenderer.capacity)
             draw.setVertexBuffer(impostorExtents, offset: 0, index: 4)
             draw.setVertexBytes(&capacity, length: 4, index: 5)

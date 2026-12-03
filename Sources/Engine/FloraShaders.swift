@@ -404,8 +404,8 @@ kernel void floraArguments(constant FloraParams &f [[buffer(1)]],
 // overlaps, in a (cascade, plant, variant, LOD) bucket (FloraRenderer.renderShadows). The
 // LOD goes by the tree's distance from the camera, never finer than the cascade's: LOD0
 // within kCasterLod0 in the nearest cascade, LOD1 within kCasterLod1 short of the far
-// cascade, impostors facing the sun beyond. A far tree casting into a near cascade (at low
-// sun, long shadows reach the camera from 100 m away) stands well above what it shades,
+// cascade, impostors facing the sun beyond, cross-faded at both (floraCasterLods).
+// A far tree casting into a near cascade (at low sun, long shadows reach the camera from 100 m away) stands well above what it shades,
 // so its penumbra is wide and its mesh's detail would be lost anyway. The casters' cost is
 // in their vertices, not their fill: on Oʻahu's ridge at 07:00, LOD0 to 35 m and LOD1 to
 // 150 m took 2.4 and 1.6 ms for the near two maps, 20 and 60 m about half that. Same
@@ -420,6 +420,21 @@ struct FloraCasterParams {
 
 constant int kFloraPlantVariants = kFloraPlants * kFloraVariants;
 constant float kCasterLod0 = 20.0, kCasterLod1 = 60.0;
+// Each boundary's cross-fade: this share of its distance either side (15–25 m, 45–75 m).
+constant float kCasterFadeBand = 0.25;
+
+// The LODs a caster `dist` m away draws into `cascade`'s map, and the coarser one's share.
+// Across a boundary both are drawn with complementary dithers, which the shadow lookup's
+// filter averages, so a shadow never changes shape in one frame.
+float floraCasterLods(float dist, int cascade, thread int &fine, thread int &coarse) {
+    bool first = dist < 0.5 * (kCasterLod0 + kCasterLod1);
+    float edge = first ? kCasterLod0 : kCasterLod1;
+    float p = smoothstep(edge * (1.0 - kCasterFadeBand), edge * (1.0 + kCasterFadeBand), dist);
+    int least = cascade == kTreeCascades - 1 ? 2 : cascade;
+    fine = max(first ? 0 : 1, least);
+    coarse = max(first ? 1 : 2, least);
+    return p;
+}
 
 kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
                          constant FloraParams &f [[buffer(1)]],
@@ -450,7 +465,6 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
     float radius = 0.65 * inst.height + 1.0;
     uint capacity = uint(f.counts.z);
     float dist = length(centre.xy);
-    int nearest = dist < kCasterLod0 ? 0 : (dist < kCasterLod1 ? 1 : 2);
     int bucket0 = (plant * kFloraVariants + variant) * kFloraLods;
     for (int c = 0; c < kTreeCascades; c++) {
         if (s.redraw[c] == 0.0) continue;
@@ -460,8 +474,20 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
         float z = dot(k.z.xyz, centre) + k.z.w;
         float deep = radius / k.info.y;
         if (abs(x) > 1.0 + across || abs(y) > 1.0 + across || z < -deep || z > 1.0 + deep) continue;
-        int lod = c == kTreeCascades - 1 ? 2 : max(nearest, c);
-        floraAppend(counts, instances, capacity, c * kFloraPlantVariants * kFloraLods + bucket0 + lod, inst);
+        int fine, coarse;
+        float p = floraCasterLods(dist, c, fine, coarse);
+        int bucket = c * kFloraPlantVariants * kFloraLods + bucket0;
+        bool fading = fine != coarse && p > 0.0 && p < 1.0;
+        // Drawn where noise < p (coarse) and where noise ≥ p (fine).
+        float share = clamp(p, 1e-3, 1.0 - 1e-3);
+        if (fine == coarse || p < 1.0) {
+            inst.fade = fading ? -share : 0.0;
+            floraAppend(counts, instances, capacity, bucket + fine, inst);
+        }
+        if (fine != coarse && p > 0.0) {
+            inst.fade = fading ? share : 0.0;
+            floraAppend(counts, instances, capacity, bucket + coarse, inst);
+        }
     }
 }
 
@@ -534,13 +560,14 @@ vertex FloraOut floraVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 // Alpha test and LOD cross-fade, identical in both passes (same texture, same mip: the
 // derivatives come from the same invariant positions). False: discard.
 bool floraVisible(FloraOut in, texture2d_array<float> cards) {
+    // The card first: its mip comes from derivatives, undefined after a branch on the noise.
+    int2 layer = kFloraLayer[in.material];
+    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
+    bool solid = layer.y == 0 || cards.sample(s, in.uv, uint(layer.x)).a >= \(FloraTextures.alphaCutoff);
     float noise = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
     if (in.fade > 0.0 && noise >= in.fade) return false;
     if (in.fade < 0.0 && noise < -in.fade) return false;
-    int2 layer = kFloraLayer[in.material];
-    if (layer.y == 0) return true;
-    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
-    return cards.sample(s, in.uv, uint(layer.x)).a >= \(FloraTextures.alphaCutoff);
+    return solid;
 }
 
 // Prepass with ray-traced shadows: the surface for sunShadow, marked as a tree pixel.
@@ -553,6 +580,14 @@ fragment uint4 floraSurface(FloraOut in [[stage_in]], texture2d_array<float> car
 
 // Prepass without ray tracing: depth only.
 fragment void floraDepth(FloraOut in [[stage_in]], texture2d_array<float> cards [[texture(6)]]) {
+    if (!floraVisible(in, cards)) discard_fragment();
+}
+
+// A shadow caster: the same, its dither laid on the world's texel grid (ShadowCascades'
+// ditherOffset) rather than the map's, which moves with the camera.
+fragment void floraCasterDepth(FloraOut in [[stage_in]], constant float2 &dither [[buffer(0)]],
+                               texture2d_array<float> cards [[texture(6)]]) {
+    in.position.xy += dither;
     if (!floraVisible(in, cards)) discard_fragment();
 }
 
@@ -746,12 +781,13 @@ vertex FloraImpostorOut floraImpostorVertex(uint vid [[vertex_id]], uint iid [[i
 }
 
 bool floraImpostorVisible(FloraImpostorOut in, texture2d_array<float> albedo) {
-    float noise = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
-    if (in.fade > 0.0 && noise >= in.fade) return false;
-    if (in.fade < 0.0 && noise < -in.fade) return false;
+    // Sampled before the dither's branch, as in floraVisible.
     constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
     float a = albedo.sample(s, in.uv, uint(in.layer)).a;
     if (in.blend > 0.0) a = mix(a, albedo.sample(s, in.uv, uint(in.layer2)).a, in.blend);
+    float noise = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
+    if (in.fade > 0.0 && noise >= in.fade) return false;
+    if (in.fade < 0.0 && noise < -in.fade) return false;
     return a >= \(FloraTextures.alphaCutoff);
 }
 
@@ -794,7 +830,7 @@ vertex FloraImpostorOut floraImpostorCasterVertex(uint vid [[vertex_id]], uint i
     o.uv = float2(v.uv.x, 1.0 - v.uv.y);
     o.right = right.xy;
     o.tint = inst.tint;
-    o.fade = 0.0;
+    o.fade = inst.fade;
     o.layer = layer;
     o.layer2 = layer;
     o.blend = 0.0;
@@ -803,6 +839,12 @@ vertex FloraImpostorOut floraImpostorCasterVertex(uint vid [[vertex_id]], uint i
 }
 
 fragment void floraImpostorDepth(FloraImpostorOut in [[stage_in]], texture2d_array<float> albedo [[texture(10)]]) {
+    if (!floraImpostorVisible(in, albedo)) discard_fragment();
+}
+
+fragment void floraImpostorCasterDepth(FloraImpostorOut in [[stage_in]], constant float2 &dither [[buffer(0)]],
+                                       texture2d_array<float> albedo [[texture(10)]]) {
+    in.position.xy += dither;
     if (!floraImpostorVisible(in, albedo)) discard_fragment();
 }
 
