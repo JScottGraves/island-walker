@@ -691,12 +691,15 @@ struct FloraBakeOut {
     float2 uv;
     float ao;
     int material [[flat]];
+    float bark;             // under 0: bark this view leaves out
     uint layer [[render_target_array_index]];
 };
 
 // Orthographic view `view` (floraImpostorDirection) of a point of a plant's own frame,
-// across the bounding sphere of `radius` centred `centre` above its foot.
-FloraBakeOut floraBakeView(float3 p, float3 n, FloraVertex v, float radius, float centre, int view) {
+// across the bounding sphere of `radius` centred `centre` above its foot. `rise`: how far up
+// its tree the point is, 0…1. Views from steeply above leave out the lower trunks: a card is
+// flat, so they would lie over the neighbours' crowns that hide them.
+FloraBakeOut floraBakeView(float3 p, float3 n, float rise, FloraVertex v, float radius, float centre, int view) {
     float3 d = floraImpostorDirection(view), r, up;
     floraImpostorBasis(d, r, up);
     float3 o = p - float3(0.0, 0.0, centre);
@@ -706,6 +709,7 @@ FloraBakeOut floraBakeView(float3 p, float3 n, FloraVertex v, float radius, floa
     b.uv = float2(v.uv.x, 1.0 - v.uv.y);
     b.ao = v.ao;
     b.material = int(v.material);
+    b.bark = rise - \(FloraRenderer.impostorBarkCut) * smoothstep(0.5, 0.8, d.z);
     b.layer = uint(view);
     return b;
 }
@@ -715,7 +719,7 @@ vertex FloraBakeOut floraBakeVertex(uint vid [[vertex_id]], uint iid [[instance_
                                     const device FloraVertex *vertices [[buffer(2)]],
                                     constant float4 &frame [[buffer(4)]]) {
     FloraVertex v = vertices[vid];
-    return floraBakeView(float3(v.position), float3(v.normal), v, frame.x, frame.y, int(iid));
+    return floraBakeView(float3(v.position), float3(v.normal), v.position[2] / (2.0 * frame.y), v, frame.x, frame.y, int(iid));
 }
 
 struct FloraBakeTargets {
@@ -731,6 +735,7 @@ fragment FloraBakeTargets floraBakeFragment(FloraBakeOut in [[stage_in]],
     constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
     float4 c = layer.y != 0 ? cards.sample(s, in.uv, uint(layer.x)) : float4(bark.sample(s, in.uv, uint(layer.x)).rgb, 1.0);
     if (c.a < \(FloraTextures.alphaCutoff)) discard_fragment();
+    if (layer.y == 0 && in.bark < 0.0) discard_fragment();
     float3 view = normalize(in.normal);
     FloraBakeTargets o;
     o.albedo = float4(c.rgb * tint.rgb, 1.0);
@@ -741,9 +746,9 @@ fragment FloraBakeTargets floraBakeFragment(FloraBakeOut in [[stage_in]],
 struct FloraImpostorOut {
     float4 position [[position, invariant]];
     float3 world;
-    float2 uv0;             // the point in each blended view's image
-    float2 uv1;
-    float2 uv2;
+    float2 uv0 [[center_no_perspective]]; // the point in each blended view's image
+    float2 uv1 [[center_no_perspective]];
+    float2 uv2 [[center_no_perspective]];
     float3 facing [[flat]]; // the card's normal, towards the camera (world)
     float tint;
     float fade [[flat]];
@@ -764,11 +769,13 @@ float2 floraImpostorUV(float3 local, int layer, float radius) {
 // Corner `corner` (0…1) of a card across the bounding sphere (`centre`, `radius`) of a
 // plant turned by `rotation`, square to `facing` (from the plant towards the viewer). Each
 // view's image point is the corner's offset seen along that view, so the views line up on
-// the card. `push` moves the card towards the viewer, shrunk to keep its size on screen:
-// seen from above, the card then lies over the crowns rather than through them, clear of a
-// slope.
+// the card. `push` moves the card towards the viewer and `tilt` leans its top that much
+// more per metre up it, both along the view rays, so it keeps its size and place on screen
+// (the image points interpolate linearly there). Seen from above, the card then lies over
+// the crowns rather than through them, clear of a slope, and its foot stays back where the
+// trunk is instead of showing over the neighbours' crowns.
 FloraImpostorOut floraImpostorCard(constant Uniforms &u, float2 corner, float3 centre, float radius,
-                                   float3 facing, float push, float2 rotation, int object) {
+                                   float3 facing, float push, float tilt, float2 rotation, int object) {
     float3 right = float3(-facing.y, facing.x, 0.0);
     float len = length(right);
     right = len > 1e-4 ? right / len : float3(1.0, 0.0, 0.0);
@@ -778,8 +785,8 @@ FloraImpostorOut floraImpostorCard(constant Uniforms &u, float2 corner, float3 c
     FloraImpostorViews views = floraImpostorViews(facing, rotation, object);
     float3 local = floraToPlant(offset, rotation);
     float dist = length(u.cameraPosition - centre);
-    push = min(push, 0.5 * dist);
-    float3 world = centre + facing * push + offset * (dist > 1e-3 ? (dist - push) / dist : 1.0);
+    float nearer = min(push + tilt * q.y, 0.5 * dist);
+    float3 world = centre + facing * nearer + offset * (dist > 1e-3 ? (dist - nearer) / dist : 1.0);
     FloraImpostorOut o;
     o.position = u.viewProjection * float4(world - u.cameraPosition, 1.0);
     o.world = world;
@@ -805,7 +812,11 @@ FloraImpostorOut floraImpostorFacing(constant Uniforms &u, float2 corner, float3
     float3 toEye = u.cameraPosition - centre;
     float dist = length(toEye);
     float3 facing = dist > 1e-3 ? toEye / dist : float3(0.0, 0.0, 1.0);
-    FloraImpostorOut o = floraImpostorCard(u, corner, centre, radius, facing, radius * saturate(facing.z), inst.rotation, object);
+    // Upright as far as 45° down, then easing back to square on by straight down.
+    float level = max(length(facing.xy), 1e-3), above = saturate(facing.z);
+    float tilt = \(FloraRenderer.impostorTilt) * min(above / level, 2.0 * above * level);
+    FloraImpostorOut o = floraImpostorCard(u, corner, centre, radius, facing, radius * saturate(facing.z), tilt,
+                                           inst.rotation, object);
     o.tint = inst.tint;
     o.fade = inst.fade;
     return o;
@@ -870,7 +881,7 @@ vertex FloraImpostorOut floraImpostorCasterVertex(uint vid [[vertex_id]], uint i
     float4 e = impostors[variant].extent;
     float3 centre = float3(inst.position) + float3(0.0, 0.0, 0.5 * e.z * inst.scale);
     FloraImpostorOut o = floraImpostorCard(u, float2(v.uv), centre, e.w * inst.scale, normalize(u.sunDirection),
-                                           0.0, inst.rotation, variant);
+                                           0.0, 0.0, inst.rotation, variant);
     // One view: the nearest.
     float3 w = o.weights;
     if (w.y > w.x && w.y >= w.z) { o.layer0 = o.layer1; o.uv0 = o.uv1; }
@@ -921,6 +932,10 @@ fragment float4 floraImpostorFragment(FloraImpostorOut in [[stage_in]], constant
     floraImpostorAccumulate(acc, in.weights.x, in.uv0, in.layer0, in.rotation, albedoMap, normalMap);
     floraImpostorAccumulate(acc, in.weights.y, in.uv1, in.layer1, in.rotation, albedoMap, normalMap);
     floraImpostorAccumulate(acc, in.weights.z, in.uv2, in.layer2, in.rotation, albedoMap, normalMap);
+    // Far off, a neighbour's card can match this one's depth: its clear texels must not
+    // shade there (they came out black). Well under the prepass's cutoff, so rounding never
+    // leaves a texel that passed there unshaded.
+    if (acc.alpha < 0.5 * \(FloraTextures.alphaCutoff)) discard_fragment();
     float inv = 1.0 / max(acc.alpha, 1e-4);
     float3 albedo = acc.albedo * inv * in.tint;
     float3 n = length_squared(acc.normal) > 1e-8 ? normalize(acc.normal) : in.facing;
@@ -977,7 +992,7 @@ vertex FloraBakeOut floraPatchBakeVertex(uint vid [[vertex_id]], uint iid [[inst
     float3 n = float3(v.normal);
     n.xy = float2(r.x * n.x - r.y * n.y, r.y * n.x + r.x * n.y);
     p += float3(inst.position);
-    return floraBakeView(p, n, v, frame.x, frame.y, int(iid % views));
+    return floraBakeView(p, n, (p.z - inst.position[2]) / max(inst.height, 0.1), v, frame.x, frame.y, int(iid % views));
 }
 
 // Where the patch scatter looks, laid out as FloraRenderer.scatterPatches writes it.

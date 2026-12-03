@@ -81,6 +81,10 @@ final class FloraRenderer {
     /// in the plant's own frame, so it keeps the mesh's shape from the side and from above.
     static let impostorGrid = 7
     static let impostorViews = impostorGrid * impostorGrid
+    /// How far an impostor's card leans back to upright when seen from above (1: upright).
+    static let impostorTilt: Float = 0.7
+    /// Share of a tree's height whose bark the views from steeply above leave out.
+    static let impostorBarkCut: Float = 0.6
 
     /// LOD0 out to `lod0Distance`, LOD1 to `lod1Distance` (both pushed out for tall plants),
     /// then impostors to the layer's range. A plant crossing one fades between the two over
