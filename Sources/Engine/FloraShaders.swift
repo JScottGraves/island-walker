@@ -767,20 +767,21 @@ float2 floraImpostorUV(float3 local, int layer, float radius) {
 }
 
 // Corner `corner` (0…1) of a card across the bounding sphere (`centre`, `radius`) of a
-// plant turned by `rotation`, square to `facing` (from the plant towards the viewer). Each
+// plant turned by `rotation`, trimmed to its bounding cylinder as seen from there (`body`:
+// half-width, half-height), square to `facing` (from the plant towards the viewer). Each
 // view's image point is the corner's offset seen along that view, so the views line up on
 // the card. `push` moves the card towards the viewer and `tilt` leans its top that much
 // more per metre up it, both along the view rays, so it keeps its size and place on screen
 // (the image points interpolate linearly there). Seen from above, the card then lies over
 // the crowns rather than through them, clear of a slope, and its foot stays back where the
 // trunk is instead of showing over the neighbours' crowns.
-FloraImpostorOut floraImpostorCard(constant Uniforms &u, float2 corner, float3 centre, float radius,
+FloraImpostorOut floraImpostorCard(constant Uniforms &u, float2 corner, float3 centre, float radius, float2 body,
                                    float3 facing, float push, float tilt, float2 rotation, int object) {
     float3 right = float3(-facing.y, facing.x, 0.0);
     float len = length(right);
     right = len > 1e-4 ? right / len : float3(1.0, 0.0, 0.0);
     float3 up = cross(facing, right);
-    float2 q = (corner * 2.0 - 1.0) * radius;
+    float2 q = (corner * 2.0 - 1.0) * min(float2(body.x, body.y * len + body.x * abs(facing.z)) * 1.03, radius);
     float3 offset = right * q.x + up * q.y;
     FloraImpostorViews views = floraImpostorViews(facing, rotation, object);
     float3 local = floraToPlant(offset, rotation);
@@ -807,7 +808,7 @@ FloraImpostorOut floraImpostorCard(constant Uniforms &u, float2 corner, float3 c
 // A card facing the camera from a plant's bounding sphere, pushed towards it by the sphere's
 // radius times how steeply it is seen from above (none from the side, as the side views'
 // cards always stood on the trunk).
-FloraImpostorOut floraImpostorFacing(constant Uniforms &u, float2 corner, float3 centre, float radius,
+FloraImpostorOut floraImpostorFacing(constant Uniforms &u, float2 corner, float3 centre, float radius, float2 body,
                                      FloraInstance inst, int object) {
     float3 toEye = u.cameraPosition - centre;
     float dist = length(toEye);
@@ -815,7 +816,7 @@ FloraImpostorOut floraImpostorFacing(constant Uniforms &u, float2 corner, float3
     // Upright as far as 45° down, then easing back to square on by straight down.
     float level = max(length(facing.xy), 1e-3), above = saturate(facing.z);
     float tilt = \(FloraRenderer.impostorTilt) * min(above / level, 2.0 * above * level);
-    FloraImpostorOut o = floraImpostorCard(u, corner, centre, radius, facing, radius * saturate(facing.z), tilt,
+    FloraImpostorOut o = floraImpostorCard(u, corner, centre, radius, body, facing, radius * saturate(facing.z), tilt,
                                            inst.rotation, object);
     o.tint = inst.tint;
     o.fade = inst.fade;
@@ -833,7 +834,7 @@ vertex FloraImpostorOut floraImpostorVertex(uint vid [[vertex_id]], uint iid [[i
     int variant = int(iid / capacity) / kFloraLods;  // baseInstance = bucket × capacity
     float4 e = impostors[variant].extent;
     float3 centre = float3(inst.position) + float3(0.0, 0.0, 0.5 * e.z * inst.scale);
-    return floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale, inst, variant);
+    return floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale, float2(e.x, 0.5 * e.z) * inst.scale, inst, variant);
 }
 
 // Coverage of the blended views, and their colour and normal-map texels weighted by it.
@@ -880,7 +881,7 @@ vertex FloraImpostorOut floraImpostorCasterVertex(uint vid [[vertex_id]], uint i
     int variant = (int(iid / capacity) / kFloraLods) % kFloraPlantVariants;  // baseInstance = bucket × capacity
     float4 e = impostors[variant].extent;
     float3 centre = float3(inst.position) + float3(0.0, 0.0, 0.5 * e.z * inst.scale);
-    FloraImpostorOut o = floraImpostorCard(u, float2(v.uv), centre, e.w * inst.scale, normalize(u.sunDirection),
+    FloraImpostorOut o = floraImpostorCard(u, float2(v.uv), centre, e.w * inst.scale, float2(e.x, 0.5 * e.z) * inst.scale, normalize(u.sunDirection),
                                            0.0, 0.0, inst.rotation, variant);
     // One view: the nearest.
     float3 w = o.weights;
@@ -1130,7 +1131,8 @@ vertex FloraImpostorOut floraPatchVertex(uint vid [[vertex_id]], uint iid [[inst
     int community = int(iid / capacity);
     float4 e = patches[community].extent;
     float3 centre = float3(inst.position) + float3(0.0, 0.0, \(FloraRenderer.patchCentre) * max(e.z, 1.0) * inst.scale);
-    return floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale, inst, community);
+    return floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale,
+                               float2(e.x, 0.5 * (1.0 + \(FloraRenderer.patchFoot)) * max(e.z, 1.0)) * inst.scale, inst, community);
 }
 
 """
