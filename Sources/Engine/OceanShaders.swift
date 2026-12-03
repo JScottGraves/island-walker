@@ -1374,7 +1374,7 @@ void oceanWriteMotion(constant Uniforms &u, OceanMotionOut in, texture2d<float, 
 
 uint4 oceanSurfaceTexel(float3 p) {
     return uint4(as_type<uint>(p.x), as_type<uint>(p.y), as_type<uint>(p.z),
-                 pack_float_to_snorm2x16(octEncode(float3(0.0, 0.0, 1.0))) & ~(kTreeSurface | kImpostorSurface));
+                 kSeaSurface);
 }
 
 [[early_fragment_tests]]

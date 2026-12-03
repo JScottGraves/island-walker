@@ -280,10 +280,20 @@ float horizonMargin(float4 h0, float4 h1, float4 h2, float4 h3, float3 l, thread
 }
 
 // The traced sun (sunShadow): terrain visibility (r) times what the trees (g) and the
-// buildings (a) let through.
+// buildings (a) let through. Blue holds the contact shadows (contactOcclusion).
 float tracedSunAt(texture2d<float, access::read> traced, uint2 pixel) {
     float4 v = traced.read(pixel);
     return v.x * v.y * v.w;
+}
+
+// How much sky and bounce light the things within a metre or two leave a pixel
+// (AmbientOcclusion), with the light they bounce back on to it: brighter surfaces darken
+// less (Jimenez et al. 2016, "Practical Realtime Strategies for Accurate Indirect Occlusion").
+float contactOcclusion(texture2d<float, access::read> traced, uint2 pixel, float3 albedo) {
+    float x = traced.read(pixel).b;
+    float k = saturate(dot(albedo, float3(0.2126, 0.7152, 0.0722)));
+    float a = 2.0404 * k - 0.3324, b = 0.6417 - 4.7951 * k, c = 2.7552 * k + 0.6903;
+    return saturate(max(x, ((x * a + b) * x + c) * x));
 }
 
 // Sun visibility from the horizon map, with the same soft edge as the CPU bake.
@@ -1598,7 +1608,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     sunVisibility *= 1.0 - 0.85 * sunCover;
     // Under a building's roof, only the light its door lets in.
     float shelter = buildingShelter(structures, in.world + float3(0.0, 0.0, 0.2));
-    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, skyVisibility, (1.0 - 0.5 * underCanopy) * shelter, cloudSun);
+    float contact = kRayTraced ? contactOcclusion(tracedSun, uint2(in.position.xy), albedo) : 1.0;
+    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, skyVisibility, (1.0 - 0.5 * underCanopy) * shelter * contact, cloudSun);
     if (forest > 0.0) {
         // Foliage colour: the community's canopy, and on pali the fern green outright,
         // whatever soil the far albedo shows beneath; hue drifting over tens of metres.
@@ -1651,6 +1662,9 @@ constant uint kTreeSurface = 1u;
 // Bit 16 (the y component's lowest) marks impostor pixels, whose flat quads stand inside
 // their own tree's crown.
 constant uint kImpostorSurface = 1u << 16;
+// The sea's whole packed normal: up but for one step of y, which no other surface writes but
+// by rare chance. It takes no contact shadows (AmbientOcclusion.seaSurface).
+constant uint kSeaSurface = 0x20000u;
 float2 octEncode(float3 n) {
     n /= abs(n.x) + abs(n.y) + abs(n.z);
     float2 o = n.xy;
@@ -1875,8 +1889,8 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     uint2 g = pass == 0u ? gid * 2u : gid;
     uint2 size = uint2(out.get_width(), out.get_height());
     if (any(g >= size)) return;
-    // Pass 1 skips the pixels pass 0 traced, but not the crowns it left (blue set).
-    if (pass == 1u && all((g & 1u) == 0u) && out.read(g).b < 0.5) return;
+    // Pass 1 skips the pixels pass 0 traced, but not the crowns it left (blue clear).
+    if (pass == 1u && all((g & 1u) == 0u) && out.read(g).b > 0.5) return;
     float3 l = normalize(u.sunDirection);
     SunSurface s = sunSurface(surface, depth, g);
     float meshHeight = s.sky ? 0.0 : shadowMeshHeight(meshHeights, s.p.xy, u.cloudLayer.w);
@@ -1887,7 +1901,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     // map can't tell, every crown pixel needs rays, and crowns cover much of a forest view.
     // Foliage is noisy anyway; the rest take their 4×4 neighbours' mean in pass 1.
     if (visibility < 0.0 && crown && pass == 0u && any((g & 3u) != 0u)) {
-        out.write(float4(0.0, 1.0, 1.0, 1.0), g);
+        out.write(float4(0.0, 1.0, 0.0, 1.0), g);
         return;
     }
     if (visibility < 0.0 && crown && pass == 1u) {
@@ -1918,7 +1932,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
             SunSurface t = sunSurface(surface, depth, corners[k]);
             float4 c = out.read(corners[k]);
             // A crown pass 0 left has no answer yet.
-            bool known = c.b < 0.5;
+            bool known = c.b > 0.5;
             same = same && known && !t.sky && length(t.p - s.p) < 0.02 * distance + 2.0;
             foliage = foliage && known && t.tree && !t.sky;
             float v = c.r;
@@ -1948,7 +1962,8 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     if (kBuildingShadows && visibility > 0.0 && !s.sky) {
         built = buildingSun(structures, buildings, s, l, float2(g) + 0.5);
     }
-    out.write(float4(visibility, leaves, 0.0, built), g);
+    // Blue: no contact shadows until aoUpsample writes them.
+    out.write(float4(visibility, leaves, 1.0, built), g);
 }
 
 // Night sky: procedural stars and a Milky Way (not real star positions), on a celestial

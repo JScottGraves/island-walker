@@ -17,6 +17,7 @@ import Walker
 /// of ray-traced shadows. `--size 2560x1440` sets the resolution (default 1280x720).
 /// `--detail off` draws only the bundle's own grid, without the generated fine detail;
 /// `--pitch DEG` looks that far below the horizon from every viewpoint (ground close-ups).
+/// `--ao off` draws no contact shadows (ISLAND_AO tunes them: AmbientOcclusion.Settings).
 /// `--flora off` draws no trees (for A/B timing); `--cover off` no grasses and sedges,
 /// `--cover-range M` and `--cover-density X` tune them. `--eye H` stands the camera H metres
 /// above the ground instead of 1.7 (over the canopy, for distant views). `--camera X,Y,YAW,PITCH` (metres,
@@ -186,12 +187,13 @@ enum Snapshots {
                                            structureUpkeep: Snapshots.option("--upkeep").flatMap(Float.init) ?? 0)
             renderer.jitterSign = option("--jitter-sign").flatMap(Float.init) ?? 1
             if option("--parallax") == "off" { renderer.parallax.x = 0 }
+            if option("--ao") == "off" { renderer.contactShadows = false }
             print("shadows: \(renderer.shadows.rawValue); antialiasing: \(renderer.antialiasing)")
             // Viewpoints are picked on the overview; the camera then stands on the full-detail ground.
             let height = try tiles.grid(level: tiles.overviewLevel())
             let dims = option("--size")?.split(separator: "x").compactMap { Int($0) } ?? []
             let (width, rows) = dims.count == 2 ? (dims[0], dims[1]) : (1280, 720)
-            var timings = "view,time,gpu_ms,depth_ms,clouds_ms,shade_ms,nodes,tiles,trees,tree_tris\n"
+            var timings = "view,time,gpu_ms,depth_ms,clouds_ms,shade_ms,nodes,tiles,trees,tree_tris,ao_ms\n"
             let day = option("--day").flatMap { Int($0) } ?? SunPath.defaultDay
             let hours = option("--time")?.split(separator: ",").compactMap { Double($0) } ?? []
             let only = option("--views")?.split(separator: ",").map(String.init)
@@ -260,17 +262,17 @@ enum Snapshots {
                     let url = out.appendingPathComponent(name + ".png")
                     try Data(PNG.encode(rgb: rgb, width: width, height: rows)).write(to: url)
                     let s = renderer.stats
-                    let passes = s.passMilliseconds.count == 3 ? s.passMilliseconds : [0, 0, 0]
-                    print(String(format: "wrote %@ (GPU %.1f ms: depth %.1f, clouds %.1f, shading %.1f; %d nodes, %d tiles, %d trees, %.1fM tree tris; shadow casters %@)",
-                                 url.path, s.gpuMilliseconds, passes[0], passes[1], passes[2], s.nodes, s.residentTiles,
+                    let passes = s.passMilliseconds.count == 4 ? s.passMilliseconds : [0, 0, 0, 0]
+                    print(String(format: "wrote %@ (GPU %.1f ms: depth %.1f, clouds %.1f, shading %.1f, contact shadows %.1f; %d nodes, %d tiles, %d trees, %.1fM tree tris; shadow casters %@)",
+                                 url.path, s.gpuMilliseconds, passes[0], passes[1], passes[2], passes[3], s.nodes, s.residentTiles,
                                  s.floraInstances, Double(s.floraTriangles) / 1e6,
                                  s.shadowCasters.map { String(format: "%d/%.1fM", $0.instances, Double($0.triangles) / 1e6) }
                                      .joined(separator: " ")))
                     if s.coverBlades != (0, 0) { print("  cover blades \(s.coverBlades.0) + \(s.coverBlades.1)") }
                     print("  ocean nodes \(s.oceanNodes)")
-                    timings += String(format: "%@,%@,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d\n", view.name, hour.map { String($0) } ?? "reference",
+                    timings += String(format: "%@,%@,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%.2f\n", view.name, hour.map { String($0) } ?? "reference",
                                       s.gpuMilliseconds, passes[0], passes[1], passes[2], s.nodes, s.residentTiles,
-                                      s.floraInstances, s.floraTriangles)
+                                      s.floraInstances, s.floraTriangles, passes[3])
                 }
             }
             try timings.write(to: out.appendingPathComponent("timings.csv"), atomically: true, encoding: .utf8)

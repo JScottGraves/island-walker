@@ -210,9 +210,11 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     // Indoors (a step off the surface along its facing normal is under the roof): only what
-    // the door lets in. Outdoors, darker into the corner with the ground.
-    float occlusion = buildingShelter(structures, in.world + n * 0.2);
-    occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
+    // the door lets in. Outdoors, darker into the corner with the ground, as far as the contact
+    // shadows (where there are any) don't darken it more.
+    float occlusion = mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
+    if (kRayTraced) occlusion = min(occlusion, contactOcclusion(tracedSun, uint2(in.position.xy), look.albedo));
+    occlusion *= buildingShelter(structures, in.world + n * 0.2);
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
     if (look.shine > 0.0) {
         float3 v = normalize(-in.relative);

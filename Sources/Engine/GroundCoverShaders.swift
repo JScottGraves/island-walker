@@ -502,6 +502,8 @@ fragment float4 coverFragment(CoverOut in [[stage_in]], bool front [[front_facin
     sunVisibility *= cloudSun;
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
+    // The blade's own root shade already stands for its neighbours: the darker of the two.
+    if (kRayTraced) occlusion = min(occlusion, contactOcclusion(tracedSun, uint2(in.position.xy), albedo));
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, occlusion, cloudSun);
     // Sun through the blade looking towards a low sun.
     float back = saturate(dot(normalize(in.world - u.cameraPosition), l));

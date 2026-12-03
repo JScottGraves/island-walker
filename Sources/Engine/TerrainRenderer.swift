@@ -98,6 +98,11 @@ public final class TerrainRenderer {
     let cloudShadowPipeline: MTLComputePipelineState
     /// Ray-traced sun visibility per pixel, from the prepass surface (nil without ray tracing).
     let sunShadowPipeline: MTLComputePipelineState?
+    /// Contact shadows over the same surface (nil without ray tracing), and their tuning.
+    let ambientOcclusion: AmbientOcclusion?
+    var occlusionSettings = AmbientOcclusion.Settings.defaults()
+    /// Contact shadows (screen-space ambient occlusion) on or off; only drawn with ray tracing.
+    public var contactShadows = true
     /// Sunlight through the cloud layer over the island, from the cloud base up (r16Float).
     let cloudShadows: MTLTexture
     /// Tiling cloud noise baked at start: Perlin–Worley shapes (128³) and Worley edge
@@ -120,6 +125,7 @@ public final class TerrainRenderer {
         let depth: MTLTexture
         /// With ray tracing: each pixel's surface position and normal, and its sun visibility.
         let surface: MTLTexture?, sun: MTLTexture?
+        let occlusion: AmbientOcclusion.Targets?
         let clouds: MTLTexture, cloudDistance: MTLTexture
         let history: [MTLTexture], historyDistance: [MTLTexture]
     }
@@ -183,7 +189,8 @@ public final class TerrainRenderer {
         /// GPU time of the last completed frame drawn with `draw(in:)`, or of a settled frame
         /// in `snapshot`, in milliseconds.
         public var gpuMilliseconds = 0.0
-        /// `snapshot` only: depth prepass, clouds (shadow map, march, resolve), shading.
+        /// `snapshot` only: depth prepass, clouds (shadow map, march, resolve), shading (with the
+        /// sun rays), contact shadows.
         public var passMilliseconds: [Double] = []
         /// `snapshot` only: tree instances drawn (cross-fading ones twice) and their triangles.
         public var floraInstances = 0
@@ -277,7 +284,8 @@ public final class TerrainRenderer {
         let options = MTLCompileOptions()
         options.preserveInvariance = true  // the depth prepass and shading pass must agree
         let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource
-                                                 + oceanShaderSource + surfLipShaderSource + buildingShaderSource, options: options)
+                                                 + oceanShaderSource + surfLipShaderSource + buildingShaderSource
+                                                 + ambientOcclusionShaderSource, options: options)
         let constants = MTLFunctionConstantValues()
         var rayTraced = shadows == .rayTraced
         constants.setConstantValue(&rayTraced, type: .bool, index: 0)
@@ -302,10 +310,12 @@ public final class TerrainRenderer {
             desc.colorAttachments[0].pixelFormat = .rgba32Uint
             let sun = try library.makeFunction(name: "sunShadow", constantValues: constants)
             sunShadowPipeline = try device.makeComputePipelineState(function: sun)
+            ambientOcclusion = try AmbientOcclusion(device: device, library: library)
         } else {
             desc.fragmentFunction = nil
             desc.colorAttachments[0].pixelFormat = .invalid  // a pass of its own, with no colour target
             sunShadowPipeline = nil
+            ambientOcclusion = nil
         }
         depthPipeline = try device.makeRenderPipelineState(descriptor: desc)
         desc.colorAttachments[0].pixelFormat = shadeFormat
@@ -747,14 +757,15 @@ public final class TerrainRenderer {
             stats.shadowCasters = flora?.casterCounts() ?? []
             stats.coverBlades = groundCover?.lastDrawn ?? (0, 0)
         }
-        let passes = (0..<3).compactMap { _ in queue.makeCommandBuffer() }
-        if passes.count == 3 {
+        let passes = (0..<5).compactMap { _ in queue.makeCommandBuffer() }
+        if passes.count == 5 {
             encode(passes, color: color, eye: eye, forward: forward)
-            stats.passMilliseconds = passes.map { pass in
+            let ms = passes.map { pass in
                 pass.commit()
                 pass.waitUntilCompleted()
-                return (pass.gpuEndTime - pass.gpuStartTime) * 1000
+                return Swift.max(pass.gpuEndTime - pass.gpuStartTime, 0) * 1000
             }
+            stats.passMilliseconds = [ms[0], ms[1], ms[2] + ms[4], ms[3]]
         }
 
         return rgb(color)
@@ -887,25 +898,26 @@ public final class TerrainRenderer {
             d.storageMode = .private
             return device.makeTexture(descriptor: d)
         }
-        var surface: MTLTexture?, sun: MTLTexture?
+        var surface: MTLTexture?, sun: MTLTexture?, occlusion: AmbientOcclusion.Targets?
         if sunShadowPipeline != nil {
             let surfaceDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Uint, width: width, height: height, mipmapped: false)
             surfaceDesc.usage = [.renderTarget, .shaderRead]
             surfaceDesc.storageMode = .private
-            // Terrain visibility (r) and the sun the trees let through (g).
+            // Terrain visibility (r), the sun the trees (g) and buildings (a) let through, contact shadows (b).
             let sunDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
             sunDesc.usage = [.shaderRead, .shaderWrite]  // read_write in sunShadow's second pass
             sunDesc.storageMode = .private
             surface = device.makeTexture(descriptor: surfaceDesc)
             sun = device.makeTexture(descriptor: sunDesc)
-            if surface == nil || sun == nil { return nil }
+            occlusion = ambientOcclusion?.makeTargets(width: width, height: height)
+            if surface == nil || sun == nil || occlusion == nil { return nil }
         }
         guard let depth = device.makeTexture(descriptor: depthDesc),
               let clouds = reduced(.rgba16Float), let cloudDistance = reduced(.rg32Float),
               let h0 = reduced(.rgba16Float), let h1 = reduced(.rgba16Float),
               let d0 = reduced(.rg32Float), let d1 = reduced(.rg32Float) else { return nil }
         return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
-                       color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun,
+                       color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, occlusion: occlusion,
                        clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
     }
 
@@ -994,12 +1006,13 @@ public final class TerrainRenderer {
         }
     }
 
-    /// Encodes one frame. With three command buffers, the depth prepass, the cloud passes and
-    /// the shading pass go one into each, so each can be timed on its own.
+    /// Encodes one frame. With five command buffers, the depth prepass, the cloud passes, the sun
+    /// rays, the contact shadows and the shading pass go one into each, so each can be timed on its own.
     private func encode(_ cmds: [MTLCommandBuffer], color: MTLTexture, eye: SIMD3<Double>, forward: SIMD3<Float>,
                         synchronousStreaming: Bool = false) {
         let cmd = cmds[0]
-        let cloudCmd = cmds[Swift.min(1, cmds.count - 1)], shadeCmd = cmds[Swift.min(2, cmds.count - 1)]
+        func at(_ k: Int) -> MTLCommandBuffer { cmds[Swift.min(k, cmds.count - 1)] }
+        let cloudCmd = at(1), rayCmd = at(2), occlusionCmd = at(3), shadeCmd = at(4)
         if targets?.outputWidth != color.width || targets?.outputHeight != color.height {
             targets = makeTargets(outputWidth: color.width, outputHeight: color.height)
             historyValid = false
@@ -1007,7 +1020,8 @@ public final class TerrainRenderer {
         guard let targets else { return }
         let width = targets.width, height = targets.height
         let aspect = Float(width) / Float(Swift.max(height, 1))
-        let proj = Matrix.perspective(fovY: 60 * .pi / 180, aspect: aspect, near: 0.3, far: 150_000)
+        let near: Float = 0.3, far: Float = 150_000
+        let proj = Matrix.perspective(fovY: 60 * .pi / 180, aspect: aspect, near: near, far: far)
         // Culling, LOD and motion use the plain projection; drawing uses it shifted by this
         // frame's sub-pixel jitter (Halton 2, 3 over 8 frames), which moves where each pixel
         // samples the scene to (0.5, 0.5) + jitter (pixels, y down) for the scaler to combine.
@@ -1131,7 +1145,7 @@ public final class TerrainRenderer {
         // 3. Sun rays from every terrain pixel (after the cloud shadow map, which skips them
         // under thick cloud).
         if let sunShadowPipeline, let terrainAccel, let surface = targets.surface, let sun = targets.sun,
-           let rays = shadeCmd.makeComputeCommandEncoder() {
+           let rays = rayCmd.makeComputeCommandEncoder() {
             rays.label = "sun rays"
             rays.setComputePipelineState(sunShadowPipeline)
             rays.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -1153,6 +1167,12 @@ public final class TerrainRenderer {
             rays.setBytes(&pass, length: 4, index: 2)
             rays.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
             rays.endEncoding()
+            // Then the contact shadows, into the same texture.
+            if contactShadows, let ambientOcclusion, let occlusion = targets.occlusion {
+                ambientOcclusion.encode(occlusionCmd, settings: occlusionSettings,
+                                        view: .init(inverseViewProjection: u.inverseViewProjection, near: near, far: far, forward: forward),
+                                        frame: frameNumber, depth: targets.depth, surface: surface, sun: sun, targets: occlusion)
+            }
         }
 
         // 4. Sky where nothing covers it, then the nearest surface (terrain, trees, ground cover,

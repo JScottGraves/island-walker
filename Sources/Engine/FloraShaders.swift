@@ -600,7 +600,12 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
     sunVisibility *= cloudSun;
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
-    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, in.ao, cloudSun);
+    // Bark takes the contact shadows; leaf cards only their crown's baked occlusion, which counts
+    // the leaves around them already (their normals are the crown's, not the card's own, so the
+    // search would find each card hiding itself).
+    float occlusion = in.ao;
+    if (kRayTraced && !card) occlusion = min(occlusion, contactOcclusion(tracedSun, uint2(in.position.xy), albedo));
+    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, occlusion, cloudSun);
     if (card) {
         // Sun through the leaves when looking towards it.
         float back = saturate(dot(normalize(-toEye), l));
