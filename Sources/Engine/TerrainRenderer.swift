@@ -1164,9 +1164,11 @@ public final class TerrainRenderer {
                 rays.setTexture(maps, index: 6)
                 rays.setBytes(&trees, length: trees.count * 16, index: 3)
             }
-            if let accel = buildings?.accel {
+            if let buildings, let accel = buildings.accel {
                 rays.setAccelerationStructure(accel, bufferIndex: 4)
                 rays.setBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
+                var origin = buildings.accelOrigin
+                rays.setBytes(&origin, length: 12, index: 5)
             }
             // The terrain at one pixel per 2×2 block, then the rest where those disagree.
             var pass: UInt32 = 0

@@ -146,6 +146,53 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(floor.gradeHeight ?? -999, runway.gradeHeight(u: along), accuracy: 1e-6)
     }
 
+    /// The avgas tank (a Blender model) beside the hangar at the back of the apron: on the
+    /// apron, clear of the hangar, its dispenser towards the runway, on the grade line.
+    func testFuelTankBesideTheHangar() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let runway = structures.first { $0.kind == "airstrip" }!
+        let apron = try XCTUnwrap(structures.first { $0.kind == "apron" })
+        let shed = try XCTUnwrap(structures.first { $0.kind == "hangar" })
+        let tank = try XCTUnwrap(structures.first { $0.kind == "fuel-tank" })
+        XCTAssertEqual(tank.id, "fuel-tank-1")
+        XCTAssertEqual(tank.properties["model"], "avgas-tank")
+        let model = try XCTUnwrap(try StructureModel(tank))
+        let hangar = try XCTUnwrap(Hangar(shed))
+        // Every collider corner and every vertex on the apron and outside the hangar, with room
+        // to walk between them.
+        let corners = model.colliders.flatMap { [$0.lo, $0.hi, SIMD2($0.lo.x, $0.hi.y), SIMD2($0.hi.x, $0.lo.y)] }
+        for c in corners + model.mesh.vertices.map({ SIMD2(Double($0.position.x), Double($0.position.y)) }) {
+            let w = tank.world(u: c.x, v: c.y)
+            let a = apron.local(x: w.x, y: w.y)
+            XCTAssertLessThan(abs(a.u), apron.zones[0].halfLength - 2)
+            XCTAssertLessThan(abs(a.v), apron.zones[0].halfWidth - 2)
+            let h = shed.local(x: w.x, y: w.y)
+            XCTAssertTrue(abs(h.u) > hangar.span / 2 + 4 || abs(h.v) > hangar.depth / 2 + 4, "tank \(c) by the hangar")
+        }
+        // Near the hangar, not across the apron.
+        let gap = (tank.x - shed.x) * (tank.x - shed.x) + (tank.y - shed.y) * (tank.y - shed.y)
+        XCTAssertLessThan(gap.squareRoot(), 40)
+        // The model's front (+v, the dispenser) faces the runway.
+        let front = tank.world(u: 0, v: 5), back = tank.world(u: 0, v: -5)
+        XCTAssertLessThan(abs(runway.local(x: front.x, y: front.y).v), abs(runway.local(x: back.x, y: back.y).v))
+        // Its pad: concrete, nothing growing, on the runway's grade line.
+        let map = StructureMap(structures)
+        let pad = map.sample(x: tank.x, y: tank.y)
+        XCTAssertEqual(pad.surface, .concrete)
+        XCTAssertEqual(pad.plants, .none)
+        XCTAssertEqual(pad.structure.map { structures[$0].kind }, "fuel-tank")
+        let along = runway.local(x: tank.x, y: tank.y).u
+        XCTAssertEqual(tank.elevation, runway.gradeHeight(u: along), accuracy: 1e-6)
+        for (u, v) in [(-4.0, -2.0), (4, 4)] {
+            let w = tank.world(u: u, v: v)
+            XCTAssertEqual(map.sample(x: w.x, y: w.y).gradeHeight ?? -999,
+                           runway.gradeHeight(u: runway.local(x: w.x, y: w.y).u), accuracy: 1e-6)
+        }
+    }
+
     func testRunwayRunsCloseToTheTradeWind() {
         var p = Airstrip.Params()
         p.spacing = 300

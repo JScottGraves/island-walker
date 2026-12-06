@@ -1821,8 +1821,8 @@ float sunWithoutRays(constant Uniforms &u, SunSurface s, bool crown, float3 l,
 // Sun through the buildings (BuildingRenderer's acceleration structure), for a pixel whose
 // way to the sun could pass one: within the reach of the tallest building's shadow at this
 // sun. Two rays across the sun's disc, like the terrain's, leaving 2 cm off the surface.
-float buildingSun(const device uchar *structures, primitive_acceleration_structure buildings, SunSurface s,
-                  float3 l, float2 pixel) {
+float buildingSun(const device uchar *structures, primitive_acceleration_structure buildings, float3 buildingOrigin,
+                  SunSurface s, float3 l, float2 pixel) {
     uint count = structureBuildingCount(structures);
     bool close = false;
     float run = length(l.xy) / max(l.z, 0.03);
@@ -1837,7 +1837,9 @@ float buildingSun(const device uchar *structures, primitive_acceleration_structu
     float3 t = normalize(cross(l, abs(l.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
     float3 b = cross(l, t);
     float spin = 6.2831853 * fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715))));
-    float3 origin = s.p + s.n * 0.02;
+    // The buildings' triangles are stored relative to buildingOrigin, where floats keep
+    // their millimetres (world coordinates tens of kilometres out only keep 4 mm).
+    float3 origin = s.p - buildingOrigin + s.n * 0.02;
     intersector<triangle_data> isect;
     isect.accept_any_intersection(true);
     float lit = 0.0;
@@ -1871,6 +1873,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
                       depth2d_array<float> treeMaps [[texture(6), function_constant(kTreeShadows)]],
                       primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
                       const device uchar *structures [[buffer(20), function_constant(kBuildingShadows)]],
+                      constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint2 g = pass == 0u ? gid * 2u : gid;
     uint2 size = uint2(out.get_width(), out.get_height());
@@ -1946,7 +1949,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     // The buildings' own shadows, per pixel (pass 1 never averages them).
     float built = 1.0;
     if (kBuildingShadows && visibility > 0.0 && !s.sky) {
-        built = buildingSun(structures, buildings, s, l, float2(g) + 0.5);
+        built = buildingSun(structures, buildings, float3(buildingOrigin), s, l, float2(g) + 0.5);
     }
     out.write(float4(visibility, leaves, 0.0, built), g);
 }
