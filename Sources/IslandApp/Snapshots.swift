@@ -88,7 +88,8 @@ enum Snapshots {
     /// the grass strip's edge 250 m in, looking along the runway; `airstrip-asphalt` standing
     /// on the runway by the first aiming bar, looking 30° down at the paving; `airstrip-apron`
     /// standing on the apron's far side, looking across it and down the taxiway to the runway;
-    /// `hangar` and `hangar-inside` at the apron's hangar.
+    /// `hangar` and `hangar-inside` at the apron's hangar; `fuel-tank`, `fuel-tank-close` and
+    /// `fuel-farm` at the fuel tank beside it.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         // From the bundle even with `--structures off`, so the same spots can be compared.
         guard let s = IslandSource.bundle()?.structures().first(where: { $0.kind == "airstrip" }),
@@ -134,6 +135,19 @@ enum Snapshots {
             let door = shed.doorSide, half = shed.depth / 2
             views.append(look("hangar", from: (12, door * (half + 45)), at: (0, 0), pitch: 4))
             views.append(look("hangar-inside", from: (-5, -door * (half - 4)), at: (2, door * half), pitch: 7))
+        }
+        if let tank = IslandSource.bundle()?.structures().first(where: { $0.kind == "fuel-tank" }) {
+            // `fuel-tank` out on the apron 14 m in front of it, off to one side; `fuel-tank-close`
+            // by the dispenser; `fuel-farm` back across the apron at the tank and the hangar.
+            func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double)
+                -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = tank.world(u: from.u, v: from.v), b = tank.world(u: at.u, v: at.v)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                                pitch: pitch * radians), nil)
+            }
+            views.append(look("fuel-tank", from: (-7, 15), at: (0, 0), pitch: 2))
+            views.append(look("fuel-tank-close", from: (6.5, 7.5), at: (1.5, 1), pitch: -6))
+            views.append(look("fuel-farm", from: (10, 45), at: (-12, 0), pitch: 3))
         }
         return views
     }

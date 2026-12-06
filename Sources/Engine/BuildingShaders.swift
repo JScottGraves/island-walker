@@ -6,7 +6,7 @@ let buildingShaderSource = """
 // ---- Buildings (BuildingRenderer) ----
 struct BuildingVertex {
     float4 position;    // world xyz (m), material code
-    float4 normal;      // world normal
+    float4 normal;      // world normal, packed paint colour (8 bits a channel)
     float4 pattern;     // the material's pattern coordinates (m), height above the floor (m)
 };
 
@@ -16,10 +16,12 @@ struct BuildingOut {
     float3 relative;    // world − camera, for derivatives that keep their precision
     float3 normal;
     float3 pattern;
+    float3 tint [[flat]];   // paint colour
     int material [[flat]];
 };
 
-constant int kBlock = 0, kRoofIron = 1, kCladding = 2, kCastConcrete = 3, kSteel = 4;
+constant int kBlock = 0, kRoofIron = 1, kCladding = 2, kCastConcrete = 3, kSteel = 4, kPaint = 5, kGalvanised = 6,
+             kRubber = 7;
 
 vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
                                   constant Uniforms &u [[buffer(1)]],
@@ -33,6 +35,8 @@ vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
     o.normal = v.normal.xyz;
     o.pattern = v.pattern.xyz;
     o.material = int(v.position.w);
+    uint c = uint(v.normal.w);
+    o.tint = float3(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u)) * (1.0 / 255.0);
     return o;
 }
 
@@ -44,8 +48,13 @@ float3 buildingFacingNormal(BuildingOut in) {
 }
 
 // Prepass with ray-traced shadows: the surface for sunShadow (neither tree nor impostor).
+// The rays leave along the triangle's own normal, not the smoothed one: on a round pipe or
+// tank shell the smoothed normal leans over the next facet, which then shadows the pixel in
+// stripes. Turned towards the eye like the shading normal.
 fragment uint4 buildingSurface(BuildingOut in [[stage_in]]) {
-    float3 n = buildingFacingNormal(in);
+    float3 n = cross(dfdx(in.relative), dfdy(in.relative));
+    n = dot(n, n) > 1e-20 ? normalize(n) : buildingFacingNormal(in);
+    if (dot(n, -in.relative) < 0.0) n = -n;
     float3 p = in.world;
     return uint4(as_type<uint>(p.x), as_type<uint>(p.y), as_type<uint>(p.z),
                  pack_float_to_snorm2x16(octEncode(n)) & ~(kTreeSurface | kImpostorSurface));
@@ -90,7 +99,7 @@ float buildingCorrugation(float x, float footprint) {
 }
 
 BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent, float3 bitangent,
-                          float footprint, float eaves, bool underside) {
+                          float footprint, float eaves, bool underside, float3 tint) {
     BuildingLook look;
     look.normal = n;
     look.shine = 0.0;
@@ -151,6 +160,46 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
         }
         look.albedo = mix(bare, buildingRustColour(q), rust);
         look.shine = (roof ? 0.35 : 0.08) * (1.0 - rust);
+    } else if (material == kPaint) {
+        // Paint on steel, years in the sun and salt air: chalked paler and greyer, grime
+        // splashed up from the ground, rust weeping down from seams and edges (pattern y is
+        // height on walls), and chipped through to rust in patches.
+        bool wall = abs(n.z) < 0.7;
+        float chalk = 0.35 + 0.3 * buildingNoise(q / 2.1 + 1.3);
+        float grey = dot(tint, float3(0.3, 0.55, 0.15));
+        float3 paint = mix(tint, mix(float3(grey), float3(0.78, 0.77, 0.72), 0.5), chalk * 0.55);
+        paint *= 0.9 + 0.12 * structureNoise(q / 0.35 + 2.0);
+        float splash = 1.0 - smoothstep(0.1, 0.9 + 0.5 * buildingNoise(q / 0.9 + 4.4), h);
+        paint = mix(paint, float3(0.16, 0.14, 0.11), 0.6 * splash);
+        // Rust weeps in thin runs down walls, from patches of failed paint higher up.
+        float weep = 0.0;
+        if (wall) {
+            float runs = structureNoise(float2(q.x * 9.0, q.y * 0.35) + 6.2);
+            float source = smoothstep(0.5, 0.75, buildingNoise(float2(q.x / 0.6, q.y / 3.0) + 3.9));
+            weep = smoothstep(0.7, 0.9, runs) * source;
+        }
+        // Chips: small flecks, thicker low down where things knock it, and a few larger
+        // blisters where the coat let go.
+        float flecks = smoothstep(0.86, 0.92, structureNoise(q / 0.05 + 8.1) * (0.7 + 0.35 * buildingNoise(q / 1.3))
+                                              + 0.2 * splash);
+        float blisters = smoothstep(0.84, 0.9, buildingNoise(q / 0.22 + 1.9));
+        // The flecks fade to their average share once a pixel spans several.
+        float near = 1.0 - smoothstep(0.012, 0.04, footprint);
+        float chips = max(flecks * near + (0.02 + 0.06 * splash) * (1.0 - near), blisters);
+        float rust = saturate(max(chips, 0.6 * weep));
+        if (underside) paint *= 0.8;
+        look.albedo = mix(paint, buildingRustColour(q), rust);
+        look.shine = 0.05 * (1.0 - rust);
+    } else if (material == kGalvanised) {
+        // Dull zinc mottled with white rust, a little red rust where it's worn through.
+        float mottle = buildingNoise(q / 0.6 + 2.7);
+        float3 zinc = mix(float3(0.36, 0.37, 0.37), float3(0.55, 0.55, 0.52), smoothstep(0.4, 0.8, mottle));
+        float rust = smoothstep(0.72, 0.86, buildingNoise(q / 0.8 + 5.5));
+        look.albedo = mix(zinc, buildingRustColour(q), rust);
+        look.shine = 0.2 * (1.0 - rust);
+    } else if (material == kRubber) {
+        // Black rubber gone grey and crazed in the sun.
+        look.albedo = mix(float3(0.03), float3(0.075, 0.075, 0.07), buildingNoise(q / 0.2 + 1.1));
     } else if (material == kCastConcrete) {
         float stain = buildingNoise(q / 1.1 + 6.6);
         look.albedo = float3(0.43, 0.42, 0.39) * (0.8 + 0.3 * stain);
@@ -186,8 +235,12 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
 
     // Which building, for its eaves (the grime runs down from there).
     float eaves = 4.8;
-    if (structureBuildingCount(structures) > 0u) eaves = structureBuilding(structures, 0u).b.w;
-    BuildingLook look = buildingLook(in.material, in.pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2);
+    for (uint i = 0u; i < structureBuildingCount(structures); i++) {
+        BuildingGPU g = structureBuilding(structures, i);
+        if (g.c.y != 0.0) { eaves = g.b.w; break; }   // the first one with a roof
+    }
+    BuildingLook look = buildingLook(in.material, in.pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2,
+                                     in.tint);
     float3 nm = look.normal;
 
     float3 l = normalize(u.sunDirection);

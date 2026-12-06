@@ -70,8 +70,9 @@ public struct StructureLookup: Sendable {
     public private(set) var zones: [Zone] = []
     public private(set) var bins: [SIMD2<UInt32>] = []
     public private(set) var indices: [UInt32] = []
-    /// The structures that stand up off the ground (Buildings.swift), for the light under
-    /// their roofs and the ground cover kept out of them (BuildingGPU in MSL).
+    /// The structures that stand up off the ground (Buildings.swift, and StructureModel's
+    /// models), for the light under their roofs, the ground cover kept out of them and where
+    /// the sun rays look for their shadows (BuildingGPU in MSL).
     public private(set) var buildings: [Building] = []
 
     /// One building as the GPU reads it (BuildingGPU, three float4).
@@ -80,7 +81,8 @@ public struct StructureLookup: Sendable {
         public var a: SIMD4<Float>
         /// Half span (along u), half depth (along v), floor height at the centre, eaves height above it (m).
         public var b: SIMD4<Float>
-        /// The arch's rise above the eaves, the side its door faces (±1 along v), the door's half width and height (m).
+        /// The arch's rise above the eaves, the side its door faces (±1 along v), the door's half width and height
+        /// (m); all 0 for a model, whose `b` is its half extents round the centre, floor height and top.
         public var c: SIMD4<Float>
     }
     public private(set) var origin = SIMD2<Float>(0, 0)
@@ -113,11 +115,22 @@ public struct StructureLookup: Sendable {
             zones.append(zone(k, s.gradedHalfLength + s.embankment, s.gradedHalfWidth + s.embankment, .natural, .grassOnly, false))
         }
         for s in structures {
-            guard let h = Hangar(s) else { continue }
             let axis = s.axis
-            buildings.append(Building(a: SIMD4(Float(s.x), Float(s.y), Float(axis.x), Float(axis.y)),
-                                      b: SIMD4(Float(h.span / 2), Float(h.depth / 2), Float(s.elevation), Float(h.eaves)),
-                                      c: SIMD4(Float(h.rise), Float(h.doorSide), Float(h.doorWidth / 2), Float(h.doorHeight))))
+            let a = SIMD4(Float(s.x), Float(s.y), Float(axis.x), Float(axis.y))
+            if let h = Hangar(s) {
+                buildings.append(Building(a: a, b: SIMD4(Float(h.span / 2), Float(h.depth / 2), Float(s.elevation),
+                                                         Float(h.eaves)),
+                                          c: SIMD4(Float(h.rise), Float(h.doorSide), Float(h.doorWidth / 2),
+                                                   Float(h.doorHeight))))
+            } else if let model = try? StructureModel(s) {
+                // A model: its extent round the centre and its top; no roof, no door.
+                var reach = SIMD2<Float>(0, 0), top: Float = 0
+                for v in model.mesh.vertices {
+                    reach = pointwiseMax(reach, abs(SIMD2(v.position.x, v.position.y)))
+                    top = Swift.max(top, v.position.z)
+                }
+                buildings.append(Building(a: a, b: SIMD4(reach.x, reach.y, Float(s.elevation), top), c: .zero))
+            }
         }
         guard !zones.isEmpty else { return }
         // Each zone's bounding box, grown by the margin.
@@ -582,7 +595,8 @@ float structureClearance(const device uchar *sm, float2 xy) {
 struct BuildingGPU {
     float4 a;   // centre xy, +u axis xy
     float4 b;   // half span (u), half depth (v), floor height, eaves height above the floor
-    float4 c;   // arch rise above the eaves, door side (±1 along v), door half width, door height
+    float4 c;   // arch rise above the eaves, door side (±1 along v), door half width, door height;
+                // all 0 for a model from Blender (no roof: b.w is its top)
 };
 
 uint structureBuildingCount(const device uchar *sm) {
@@ -626,6 +640,7 @@ float buildingShelter(const device uchar *sm, float3 p) {
     uint n = structureBuildingCount(sm);
     for (uint i = 0u; i < n; i++) {
         BuildingGPU g = structureBuilding(sm, i);
+        if (g.c.y == 0.0) continue;   // a model: nothing under a roof
         float2 q = buildingLocal(g, p.xy);
         if (abs(q.x) > g.b.x - 0.01 || abs(q.y) > g.b.y - 0.01) continue;
         if (p.z - g.b.z > buildingRoof(g, q.x) - 0.01) continue;

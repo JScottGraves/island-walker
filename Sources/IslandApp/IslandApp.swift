@@ -21,7 +21,7 @@ import Walker
 // and ISLAND_BARK_PARALLAX tune them). `--bark-parallax off` flattens only the bark.
 // R puts the walker on the airstrip, on the centreline short of the runway looking down it (on foot).
 // `--view airstrip` (or `--camera airstrip`) starts at the runway's threshold looking down it; `--structures off`
-// draws the island as if it had none (its heights stay graded); `--upkeep 1` keeps structures whose bundle doesn't say
+// draws the island as if it had none (its heights stay graded), `--models off` without the Blender models they name; `--upkeep 1` keeps structures whose bundle doesn't say
 // maintained (default 0: abandoned, cracked and overgrown).
 
 @main
@@ -88,9 +88,14 @@ final class Coordinator: NSObject, MTKViewDelegate {
     var rWasDown = false
     /// Where R puts the walker: the `airstrip` snapshot view, read from the bundle once.
     lazy var airstripView = Snapshots.structureViews().first { $0.name == "airstrip" }
-    /// The buildings' walls, which the walker can't walk through.
+    /// The buildings' walls, which the walker can't walk through: the hangar's, and round the
+    /// colliders of structures modelled in Blender.
     lazy var buildingWalls: [(structure: Structure, walls: [BuildingWall])] =
-        IslandSource.structures().compactMap { s in Hangar(s).map { (s, $0.walls()) } }
+        IslandSource.structures().compactMap { s in
+            if let hangar = Hangar(s) { return (s, hangar.walls()) }
+            if let model = try? StructureModel(s) { return (s, model.walls()) }
+            return nil
+        }
     var savedParallax: Float = 1
     /// Local solar time of day and day of year; the sun follows them.
     var hour = 9.5

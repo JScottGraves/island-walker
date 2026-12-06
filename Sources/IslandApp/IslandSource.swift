@@ -88,9 +88,17 @@ enum IslandSource {
 
     /// The man-made structures islandgen placed (structures.json in the bundle), or none
     /// for a bundle without them or with `--structures off` (the bundle's heights stay graded).
+    /// `--models off` keeps them but drops the Blender models they name (their pads stay), for
+    /// A/B timing.
     static func structures() -> [Structure] {
         guard Snapshots.option("--structures") != "off", let bundle = bundle() else { return [] }
-        return bundle.structures()
+        let all = bundle.structures()
+        guard Snapshots.option("--models") == "off" else { return all }
+        return all.map { s in
+            var bare = s
+            bare.properties["model"] = nil
+            return bare
+        }
     }
 
     /// Standing trade-wind cloud coverage: islandgen's clouds-trades.r32 next to the
