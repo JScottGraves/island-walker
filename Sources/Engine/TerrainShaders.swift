@@ -995,15 +995,34 @@ constant float3 kWeeds = float3(0.045, 0.075, 0.025);        // grass in the cra
 constant float3 kCrackWall = float3(0.030, 0.026, 0.021);    // a crack's dark walls, grit and old sealant
 constant float3 kCrackFloor = float3(0.060, 0.050, 0.038);   // dust and soil on its floor
 
+// The 256 gradient directions wornNoise picks from (one per 1/256 turn, centred).
+constant float2 kWornGradients[256] = { float2(0.999925, 0.012272), float2(0.999322, 0.036807), float2(0.998118, 0.061321), float2(0.996313, 0.085797), float2(0.993907, 0.110222), float2(0.990903, 0.134581), float2(0.987301, 0.158858), float2(0.983105, 0.183040), float2(0.978317, 0.207111), float2(0.972940, 0.231058), float2(0.966976, 0.254866), float2(0.960431, 0.278520), float2(0.953306, 0.302006), float2(0.945607, 0.325310), float2(0.937339, 0.348419), float2(0.928506, 0.371317), float2(0.919114, 0.393992), float2(0.909168, 0.416430), float2(0.898674, 0.438616), float2(0.887640, 0.460539), float2(0.876070, 0.482184), float2(0.863973, 0.503538), float2(0.851355, 0.524590), float2(0.838225, 0.545325), float2(0.824589, 0.565732), float2(0.810457, 0.585798), float2(0.795837, 0.605511), float2(0.780737, 0.624859), float2(0.765167, 0.643832), float2(0.749136, 0.662416), float2(0.732654, 0.680601), float2(0.715731, 0.698376), float2(0.698376, 0.715731), float2(0.680601, 0.732654), float2(0.662416, 0.749136), float2(0.643832, 0.765167), float2(0.624859, 0.780737), float2(0.605511, 0.795837), float2(0.585798, 0.810457), float2(0.565732, 0.824589), float2(0.545325, 0.838225), float2(0.524590, 0.851355), float2(0.503538, 0.863973), float2(0.482184, 0.876070), float2(0.460539, 0.887640), float2(0.438616, 0.898674), float2(0.416430, 0.909168), float2(0.393992, 0.919114), float2(0.371317, 0.928506), float2(0.348419, 0.937339), float2(0.325310, 0.945607), float2(0.302006, 0.953306), float2(0.278520, 0.960431), float2(0.254866, 0.966976), float2(0.231058, 0.972940), float2(0.207111, 0.978317), float2(0.183040, 0.983105), float2(0.158858, 0.987301), float2(0.134581, 0.990903), float2(0.110222, 0.993907), float2(0.085797, 0.996313), float2(0.061321, 0.998118), float2(0.036807, 0.999322), float2(0.012272, 0.999925), float2(-0.012272, 0.999925), float2(-0.036807, 0.999322), float2(-0.061321, 0.998118), float2(-0.085797, 0.996313), float2(-0.110222, 0.993907), float2(-0.134581, 0.990903), float2(-0.158858, 0.987301), float2(-0.183040, 0.983105), float2(-0.207111, 0.978317), float2(-0.231058, 0.972940), float2(-0.254866, 0.966976), float2(-0.278520, 0.960431), float2(-0.302006, 0.953306), float2(-0.325310, 0.945607), float2(-0.348419, 0.937339), float2(-0.371317, 0.928506), float2(-0.393992, 0.919114), float2(-0.416430, 0.909168), float2(-0.438616, 0.898674), float2(-0.460539, 0.887640), float2(-0.482184, 0.876070), float2(-0.503538, 0.863973), float2(-0.524590, 0.851355), float2(-0.545325, 0.838225), float2(-0.565732, 0.824589), float2(-0.585798, 0.810457), float2(-0.605511, 0.795837), float2(-0.624859, 0.780737), float2(-0.643832, 0.765167), float2(-0.662416, 0.749136), float2(-0.680601, 0.732654), float2(-0.698376, 0.715731), float2(-0.715731, 0.698376), float2(-0.732654, 0.680601), float2(-0.749136, 0.662416), float2(-0.765167, 0.643832), float2(-0.780737, 0.624859), float2(-0.795837, 0.605511), float2(-0.810457, 0.585798), float2(-0.824589, 0.565732), float2(-0.838225, 0.545325), float2(-0.851355, 0.524590), float2(-0.863973, 0.503538), float2(-0.876070, 0.482184), float2(-0.887640, 0.460539), float2(-0.898674, 0.438616), float2(-0.909168, 0.416430), float2(-0.919114, 0.393992), float2(-0.928506, 0.371317), float2(-0.937339, 0.348419), float2(-0.945607, 0.325310), float2(-0.953306, 0.302006), float2(-0.960431, 0.278520), float2(-0.966976, 0.254866), float2(-0.972940, 0.231058), float2(-0.978317, 0.207111), float2(-0.983105, 0.183040), float2(-0.987301, 0.158858), float2(-0.990903, 0.134581), float2(-0.993907, 0.110222), float2(-0.996313, 0.085797), float2(-0.998118, 0.061321), float2(-0.999322, 0.036807), float2(-0.999925, 0.012272), float2(-0.999925, -0.012272), float2(-0.999322, -0.036807), float2(-0.998118, -0.061321), float2(-0.996313, -0.085797), float2(-0.993907, -0.110222), float2(-0.990903, -0.134581), float2(-0.987301, -0.158858), float2(-0.983105, -0.183040), float2(-0.978317, -0.207111), float2(-0.972940, -0.231058), float2(-0.966976, -0.254866), float2(-0.960431, -0.278520), float2(-0.953306, -0.302006), float2(-0.945607, -0.325310), float2(-0.937339, -0.348419), float2(-0.928506, -0.371317), float2(-0.919114, -0.393992), float2(-0.909168, -0.416430), float2(-0.898674, -0.438616), float2(-0.887640, -0.460539), float2(-0.876070, -0.482184), float2(-0.863973, -0.503538), float2(-0.851355, -0.524590), float2(-0.838225, -0.545325), float2(-0.824589, -0.565732), float2(-0.810457, -0.585798), float2(-0.795837, -0.605511), float2(-0.780737, -0.624859), float2(-0.765167, -0.643832), float2(-0.749136, -0.662416), float2(-0.732654, -0.680601), float2(-0.715731, -0.698376), float2(-0.698376, -0.715731), float2(-0.680601, -0.732654), float2(-0.662416, -0.749136), float2(-0.643832, -0.765167), float2(-0.624859, -0.780737), float2(-0.605511, -0.795837), float2(-0.585798, -0.810457), float2(-0.565732, -0.824589), float2(-0.545325, -0.838225), float2(-0.524590, -0.851355), float2(-0.503538, -0.863973), float2(-0.482184, -0.876070), float2(-0.460539, -0.887640), float2(-0.438616, -0.898674), float2(-0.416430, -0.909168), float2(-0.393992, -0.919114), float2(-0.371317, -0.928506), float2(-0.348419, -0.937339), float2(-0.325310, -0.945607), float2(-0.302006, -0.953306), float2(-0.278520, -0.960431), float2(-0.254866, -0.966976), float2(-0.231058, -0.972940), float2(-0.207111, -0.978317), float2(-0.183040, -0.983105), float2(-0.158858, -0.987301), float2(-0.134581, -0.990903), float2(-0.110222, -0.993907), float2(-0.085797, -0.996313), float2(-0.061321, -0.998118), float2(-0.036807, -0.999322), float2(-0.012272, -0.999925), float2(0.012272, -0.999925), float2(0.036807, -0.999322), float2(0.061321, -0.998118), float2(0.085797, -0.996313), float2(0.110222, -0.993907), float2(0.134581, -0.990903), float2(0.158858, -0.987301), float2(0.183040, -0.983105), float2(0.207111, -0.978317), float2(0.231058, -0.972940), float2(0.254866, -0.966976), float2(0.278520, -0.960431), float2(0.302006, -0.953306), float2(0.325310, -0.945607), float2(0.348419, -0.937339), float2(0.371317, -0.928506), float2(0.393992, -0.919114), float2(0.416430, -0.909168), float2(0.438616, -0.898674), float2(0.460539, -0.887640), float2(0.482184, -0.876070), float2(0.503538, -0.863973), float2(0.524590, -0.851355), float2(0.545325, -0.838225), float2(0.565732, -0.824589), float2(0.585798, -0.810457), float2(0.605511, -0.795837), float2(0.624859, -0.780737), float2(0.643832, -0.765167), float2(0.662416, -0.749136), float2(0.680601, -0.732654), float2(0.698376, -0.715731), float2(0.715731, -0.698376), float2(0.732654, -0.680601), float2(0.749136, -0.662416), float2(0.765167, -0.643832), float2(0.780737, -0.624859), float2(0.795837, -0.605511), float2(0.810457, -0.585798), float2(0.824589, -0.565732), float2(0.838225, -0.545325), float2(0.851355, -0.524590), float2(0.863973, -0.503538), float2(0.876070, -0.482184), float2(0.887640, -0.460539), float2(0.898674, -0.438616), float2(0.909168, -0.416430), float2(0.919114, -0.393992), float2(0.928506, -0.371317), float2(0.937339, -0.348419), float2(0.945607, -0.325310), float2(0.953306, -0.302006), float2(0.960431, -0.278520), float2(0.966976, -0.254866), float2(0.972940, -0.231058), float2(0.978317, -0.207111), float2(0.983105, -0.183040), float2(0.987301, -0.158858), float2(0.990903, -0.134581), float2(0.993907, -0.110222), float2(0.996313, -0.085797), float2(0.998118, -0.061321), float2(0.999322, -0.036807), float2(0.999925, -0.012272) };
+
+// gradientNoise with its gradient's angle taken to the nearest 1/256 turn from a table
+// instead of a cos and sin per corner: the same pattern (within 0.7° per gradient) for a
+// fraction of the cost. wornNoise runs a dozen times on every pixel of old paving.
+float wornGradientNoise(float2 p, uint seed) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    int2 c = int2(i);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float4 g;
+    for (int k = 0; k < 4; k++) {
+        int2 o = int2(k & 1, k >> 1);
+        g[k] = dot(kWornGradients[detailHash(c + o, seed) >> 24], f - float2(o));
+    }
+    return 1.4 * mix(mix(g.x, g.y, u.x), mix(g.z, g.w, u.x), u.y);
+}
+
 // Organic noise for worn paint and the like (−1…1, ~0.3 RMS): gradient noise in four
 // octaves, each turned ~37° from the last, through coordinates warped by a fifth, so
 // nothing lines up with a lattice.
 float wornNoise(float2 q, uint seed) {
-    float2 w = q + 0.55 * float2(gradientNoise(q / 1.9, seed), gradientNoise(q / 1.9 + 5.2, seed + 1u));
+    float2 w = q + 0.55 * float2(wornGradientNoise(q / 1.9, seed), wornGradientNoise(q / 1.9 + 5.2, seed + 1u));
     float sum = 0.0, amp = 0.55;
     float lambda = 2.6;
     for (int o = 0; o < 4; o++) {
-        sum += amp * gradientNoise(w / lambda, seed + 2u + uint(o));
+        sum += amp * wornGradientNoise(w / lambda, seed + 2u + uint(o));
         w = kOctaveTurn * w;
         lambda *= 0.4;
         amp *= 0.5;
@@ -1049,8 +1068,9 @@ float3 concreteSurface(StructureSample s, StructureZoneGPU z, float2 p, float2 q
     float grime = neglect * smoothstep(-0.15, 0.35, drift + 0.25 * wornNoise(q / 1.7, 113u));
     float3 albedo = mix(kConcrete, kConcreteDirty, 0.2 * neglect + 0.45 * grime) * tint;
     // Dark lichen spots, in colonies.
-    float lichen = neglect * smoothstep(0.25, 0.45, wornNoise(q / 0.6, 117u)) * smoothstep(-0.1, 0.3, drift);
-    albedo *= 1.0 - 0.3 * lichen;
+    // (Only looked up where the drift lets it grow: most of a kept or clean slab skips it.)
+    float colonies = neglect * smoothstep(-0.1, 0.3, drift);
+    if (colonies > 0.0) albedo *= 1.0 - 0.3 * colonies * smoothstep(0.25, 0.45, wornNoise(q / 0.6, 117u));
     // The surface weathered down to its aggregate: pale and dark stones a few millimetres to
     // a couple of centimetres across in the cement, close up only.
     float grainShows = 1.0 - smoothstep(0.006, 0.04, max(f.x, f.y));
@@ -1150,7 +1170,7 @@ float2 pavementParallax(float2 q, float2 dir, float upkeep, float footprint, flo
 float pavementSun(float2 q, float depth, float2 sunDir, float upkeep, float footprint) {
     if (depth <= 0.002) return 1.0;
     float block = 0.0;
-    const int count = 4;
+    const int count = 2;
     for (int i = 1; i <= count; i++) {
         float rise = depth * (float(i) - 0.5) / float(count);
         float above = depth - rise;                        // the ray's depth there
