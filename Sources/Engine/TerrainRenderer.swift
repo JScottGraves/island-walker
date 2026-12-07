@@ -2,6 +2,7 @@
 import Metal
 import MetalKit
 import MetalFX
+import os
 import simd
 import IslandCore
 import Flora
@@ -84,6 +85,20 @@ public final class TerrainRenderer {
         if case .upscaled(let s) = antialiasing { return s }
         return 1
     }
+    /// Most pixels a frame is drawn at (nil: the drawable's own size). A larger drawable, such as
+    /// a window on a Retina screen, is drawn at this many pixels in its shape and upscaled in the
+    /// present pass, so every display costs what 1440p does. Needs a temporal mode: with
+    /// antialiasing off the frame is drawn straight into the drawable at its own size.
+    public var maxDrawnPixels: Int?
+    /// The running app's budget: 2560×1440, where an M3 holds the 25 ms frame budget.
+    public static let defaultPixelBudget = 2560 * 1440
+    /// The size a frame for a `width`×`height` drawable is finished at: the drawable's own, or
+    /// scaled down in its shape to no more than `maxPixels`.
+    public static func internalSize(width: Int, height: Int, maxPixels: Int?) -> (width: Int, height: Int) {
+        guard let maxPixels, width * height > maxPixels else { return (width, height) }
+        let s = (Double(maxPixels) / Double(width * height)).squareRoot()
+        return (Swift.max(1, Int(Double(width) * s)), Swift.max(1, Int(Double(height) * s)))
+    }
     /// Colour format the frame is drawn in: the output's, or half floats to accumulate.
     let shadeFormat: MTLPixelFormat
     let motionPipeline: MTLComputePipelineState?
@@ -116,9 +131,11 @@ public final class TerrainRenderer {
     /// Per-size render targets: terrain depth (read by the cloud march), this frame's
     /// reduced-resolution clouds, and the two cloud histories the resolve ping-pongs between.
     struct Targets {
-        /// Drawn size (the output's scaled by `renderScale`) and output size.
+        /// Drawn size (the output's scaled by `renderScale`), output size (where antialiasing
+        /// finishes the frame) and the drawable's size it is presented at.
         let width: Int, height: Int
         let outputWidth: Int, outputHeight: Int
+        let drawableWidth: Int, drawableHeight: Int
         /// With temporal antialiasing: the drawn frame and each pixel's motion; then either
         /// the scaler and its output or the two histories our resolve ping-pongs between.
         let color: MTLTexture?, motion: MTLTexture?, upscaled: MTLTexture?
@@ -762,10 +779,23 @@ public final class TerrainRenderer {
         encode([cmd], color: drawable.texture, eye: eye, forward: forward)
         cmd.present(drawable)
         cmd.addCompletedHandler { [weak self] done in
-            let ms = (done.gpuEndTime - done.gpuStartTime) * 1000
-            DispatchQueue.main.async { self?.stats.gpuMilliseconds = ms }
+            // Completed in order on the queue, so the frame ahead's end is already recorded.
+            guard let self else { return }
+            let ms = TerrainRenderer.frameGPUSeconds(start: done.gpuStartTime, end: done.gpuEndTime,
+                                                     previousEnd: self.lastFrameGPUEnd.withLock { $0 }) * 1000
+            self.lastFrameGPUEnd.withLock { $0 = done.gpuEndTime }
+            DispatchQueue.main.async { self.stats.gpuMilliseconds = ms }
         }
         cmd.commit()
+    }
+
+    /// When the last drawn frame's command buffer finished on the GPU.
+    let lastFrameGPUEnd = OSAllocatedUnfairLock(initialState: 0.0)
+    /// A frame's own GPU time: from its start, or from the end of the frame ahead of it if that
+    /// was still running (two frames are queued whenever the GPU can't keep up with the screen,
+    /// always on a 120 Hz one), to its end. Start to end alone counts the overlap twice.
+    public static func frameGPUSeconds(start: Double, end: Double, previousEnd: Double) -> Double {
+        Swift.max(0, end - Swift.max(start, previousEnd))
     }
 
     /// Number of frames a snapshot renders at one camera so the cloud history converges.
@@ -913,7 +943,7 @@ public final class TerrainRenderer {
         return rgb
     }
 
-    func makeTargets(outputWidth: Int, outputHeight: Int) -> Targets? {
+    func makeTargets(outputWidth: Int, outputHeight: Int, drawableWidth: Int, drawableHeight: Int) -> Targets? {
         let drawScale = renderScale
         let width = Swift.max(1, Int((Double(outputWidth) * drawScale).rounded()))
         let height = Swift.max(1, Int((Double(outputHeight) * drawScale).rounded()))
@@ -989,6 +1019,7 @@ public final class TerrainRenderer {
               let h0 = reduced(.rgba16Float), let h1 = reduced(.rgba16Float),
               let d0 = reduced(.rg32Float), let d1 = reduced(.rg32Float) else { return nil }
         return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
+                       drawableWidth: drawableWidth, drawableHeight: drawableHeight,
                        color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, lamp: lamp,
                        clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
     }
@@ -1103,8 +1134,13 @@ public final class TerrainRenderer {
                         synchronousStreaming: Bool = false) {
         let cmd = cmds[0]
         let cloudCmd = cmds[Swift.min(1, cmds.count - 1)], shadeCmd = cmds[Swift.min(2, cmds.count - 1)]
-        if targets?.outputWidth != color.width || targets?.outputHeight != color.height {
-            targets = makeTargets(outputWidth: color.width, outputHeight: color.height)
+        // Only the temporal modes finish the frame in a texture of their own that can be upscaled.
+        let output = TerrainRenderer.internalSize(width: color.width, height: color.height,
+                                                  maxPixels: presentPipeline == nil ? nil : maxDrawnPixels)
+        if targets?.drawableWidth != color.width || targets?.drawableHeight != color.height
+            || targets?.outputWidth != output.width || targets?.outputHeight != output.height {
+            targets = makeTargets(outputWidth: output.width, outputHeight: output.height,
+                                  drawableWidth: color.width, drawableHeight: color.height)
             historyValid = false
         }
         guard let targets else { return }
@@ -1344,6 +1380,8 @@ public final class TerrainRenderer {
 
 
         // 5. With upscaling: the frames so far accumulated to the output size, then copied into it.
+        // The present pass scales the output up to the drawable when it was finished smaller.
+        var drawableSize = SIMD2<Float>(Float(color.width), Float(color.height))
         if let scaler = targets.scaler, let drawn = targets.color, let motion = targets.motion,
            let upscaled = targets.upscaled, let presentPipeline {
             scaler.colorTexture = drawn
@@ -1368,6 +1406,7 @@ public final class TerrainRenderer {
             guard let enc = shadeCmd.makeRenderCommandEncoder(descriptor: present) else { return }
             enc.label = "present"
             enc.setRenderPipelineState(presentPipeline)
+            enc.setFragmentBytes(&drawableSize, length: 8, index: 0)
             enc.setFragmentTexture(upscaled, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
@@ -1391,6 +1430,7 @@ public final class TerrainRenderer {
             guard let enc = shadeCmd.makeRenderCommandEncoder(descriptor: present) else { return }
             enc.label = "present"
             enc.setRenderPipelineState(presentPipeline)
+            enc.setFragmentBytes(&drawableSize, length: 8, index: 0)
             enc.setFragmentTexture(output, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()

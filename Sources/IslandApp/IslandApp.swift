@@ -24,6 +24,10 @@ import Walker
 // draws the island as if it had none (its heights stay graded), `--models off` without the Blender models they name; `--lamps off|hps|lps` keeps the
 // apron floodlight dark or swaps its sodium lamps (high or low pressure); `--upkeep 1` keeps structures whose bundle doesn't say
 // maintained (default 0: abandoned, cracked and overgrown).
+// Frames are drawn at no more than 2560×1440 pixels and upscaled to the window, so a Retina screen
+// costs what 1440p does: `--pixel-budget 1920x1080` (or `off`) changes that. `--screen N` opens the
+// window filling screen N (0 is the built-in one on a laptop), and `--frame-log` prints the
+// drawable's size, its scale factor and the mean GPU time every two seconds.
 
 @main
 struct IslandApp: App {
@@ -32,6 +36,8 @@ struct IslandApp: App {
             Snapshots.run(outDir: CommandLine.arguments[i + 1])
             exit(0)
         }
+        // Line by line, so the log can be followed in a file.
+        if CommandLine.arguments.contains("--frame-log") { setlinebuf(stdout) }
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
@@ -68,7 +74,13 @@ final class InputMTKView: MTKView {
     var lookDelta = SIMD2<Double>(0, 0)
 
     override var acceptsFirstResponder: Bool { true }
-    override func viewDidMoveToWindow() { window?.makeFirstResponder(self) }
+    override func viewDidMoveToWindow() {
+        window?.makeFirstResponder(self)
+        // `--screen N`: fill that screen's visible area, for comparing displays.
+        if let window, let n = Snapshots.option("--screen").flatMap(Int.init), NSScreen.screens.indices.contains(n) {
+            DispatchQueue.main.async { window.setFrame(NSScreen.screens[n].visibleFrame, display: true) }
+        }
+    }
     override func keyDown(with event: NSEvent) { keys.insert(event.keyCode) }
     override func keyUp(with event: NSEvent) { keys.remove(event.keyCode) }
     override func flagsChanged(with event: NSEvent) { shift = event.modifierFlags.contains(.shift) }
@@ -105,6 +117,10 @@ final class Coordinator: NSObject, MTKViewDelegate {
     var shownMinute = -1
     var shownTick = -1
     var litHour = -1.0
+    /// `--frame-log`: GPU times since the last line printed.
+    let frameLog = CommandLine.arguments.contains("--frame-log")
+    var loggedMs: [Double] = []
+    var lastLog = CACurrentMediaTime()
 
     // macOS virtual key codes
     let kW: UInt16 = 13, kA: UInt16 = 0, kS: UInt16 = 1, kD: UInt16 = 2
@@ -129,6 +145,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
                                            structures: IslandSource.structures(),
                                            structureUpkeep: Snapshots.option("--upkeep").flatMap(Float.init) ?? 0)
             renderer?.jitterSign = Snapshots.option("--jitter-sign").flatMap(Float.init) ?? 1
+            renderer?.maxDrawnPixels = Snapshots.pixelBudget(default: TerrainRenderer.defaultPixelBudget)
             if Snapshots.option("--parallax") == "off" { renderer?.parallax.x = 0 }
             if Snapshots.option("--bark-parallax") == "off" { renderer?.barkParallax.x = 0 }
             if let renderer { Snapshots.configureLamps(renderer) }
@@ -180,7 +197,11 @@ final class Coordinator: NSObject, MTKViewDelegate {
         }
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        guard frameLog else { return }
+        print(String(format: "drawable %.0fx%.0f on %@ (scale %.1f)", size.width, size.height,
+                     view.window?.screen?.localizedName ?? "?", view.window?.backingScaleFactor ?? 0))
+    }
 
     func draw(in view: MTKView) {
         guard let view = view as? InputMTKView, let renderer, var w = walker else { return }
@@ -241,6 +262,20 @@ final class Coordinator: NSObject, MTKViewDelegate {
             litHour = hour
         }
         // Debug overlay in the title bar: time of day, GPU frame time, what's streamed in.
+        if frameLog {
+            loggedMs.append(renderer.stats.gpuMilliseconds)
+            if now - lastLog > 2, let drawable = view.currentDrawable?.texture {
+                let drawn = TerrainRenderer.internalSize(width: drawable.width, height: drawable.height, maxPixels: renderer.maxDrawnPixels)
+                let sorted = loggedMs.sorted()
+                print(String(format: "%@ ×%.1f drawable %dx%d drawn %dx%d: GPU mean %.1f ms, median %.1f, %.0f fps",
+                             view.window?.screen?.localizedName ?? "?", view.window?.backingScaleFactor ?? 0,
+                             drawable.width, drawable.height, drawn.width, drawn.height,
+                             loggedMs.reduce(0, +) / Double(loggedMs.count), sorted[sorted.count / 2],
+                             Double(loggedMs.count) / (now - lastLog)))
+                loggedMs.removeAll()
+                lastLog = now
+            }
+        }
         let minute = Int(hour * 60)
         let now10 = Int(now * 4)
         if minute != shownMinute || now10 != shownTick {
