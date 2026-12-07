@@ -239,6 +239,60 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(pole.elevation, runway.gradeHeight(u: along), accuracy: 1e-6)
     }
 
+    /// The pilot shack (a Blender model): beside the hangar on the side away from the fuel farm,
+    /// its front near the hangar's door line, its door and lamp facing the runway, clear of the
+    /// hangar, the tank and the floodlight.
+    func testPilotShackBesideTheHangar() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let runway = structures.first { $0.kind == "airstrip" }!
+        let apron = try XCTUnwrap(structures.first { $0.kind == "apron" })
+        let shed = try XCTUnwrap(structures.first { $0.kind == "hangar" })
+        let tank = try XCTUnwrap(structures.first { $0.kind == "fuel-tank" })
+        let pole = try XCTUnwrap(structures.first { $0.kind == "floodlight" })
+        let shack = try XCTUnwrap(structures.first { $0.kind == "pilot-shack" })
+        XCTAssertEqual(shack.id, "pilot-shack-1")
+        XCTAssertEqual(shack.properties["model"], "pilot-shack")
+        XCTAssertEqual(shack.properties["lamp"], "incandescent")
+        let model = try XCTUnwrap(try StructureModel(shack))
+        let hangar = try XCTUnwrap(Hangar(shed))
+        let corners = model.colliders.flatMap { [$0.lo, $0.hi, SIMD2($0.lo.x, $0.hi.y), SIMD2($0.hi.x, $0.lo.y)] }
+        for c in corners + model.mesh.vertices.map({ SIMD2(Double($0.position.x), Double($0.position.y)) }) {
+            let w = shack.world(u: c.x, v: c.y)
+            let a = apron.local(x: w.x, y: w.y)
+            XCTAssertLessThan(abs(a.u), apron.zones[0].halfLength - 2)
+            XCTAssertLessThan(abs(a.v), apron.zones[0].halfWidth - 2)
+            // Room to walk round it: 3 m from the hangar, 8 m from the tank and the pole.
+            let h = shed.local(x: w.x, y: w.y)
+            XCTAssertTrue(abs(h.u) > hangar.span / 2 + 3 || abs(h.v) > hangar.depth / 2 + 3, "shack \(c) by the hangar")
+            for other in [tank, pole] {
+                let d = ((w.x - other.x) * (w.x - other.x) + (w.y - other.y) * (w.y - other.y)).squareRoot()
+                XCTAssertGreaterThan(d, 8, "shack \(c) by the \(other.kind)")
+            }
+        }
+        // Beside the hangar, on the other side from the tank.
+        let s = shed.local(x: shack.x, y: shack.y), t = shed.local(x: tank.x, y: tank.y)
+        XCTAssertLessThan(s.u * t.u, 0)
+        XCTAssertLessThan(abs(s.u), hangar.span / 2 + 12)
+        // Its front (+v: the door) faces the runway, a few metres back from the hangar's door line.
+        let front = shack.world(u: 0, v: 5), back = shack.world(u: 0, v: -5)
+        XCTAssertLessThan(abs(runway.local(x: front.x, y: front.y).v), abs(runway.local(x: back.x, y: back.y).v))
+        let doorLine = abs(runway.local(x: shed.world(u: 0, v: hangar.doorSide * hangar.depth / 2).x,
+                                        y: shed.world(u: 0, v: hangar.doorSide * hangar.depth / 2).y).v)
+        let shackFront = shack.world(u: 0, v: 1.5)
+        let frontV = abs(runway.local(x: shackFront.x, y: shackFront.y).v)
+        XCTAssertGreaterThan(frontV, doorLine)
+        XCTAssertLessThan(frontV, doorLine + 6)
+        // Its pad: concrete, on the runway's grade line.
+        let map = StructureMap(structures)
+        let pad = map.sample(x: shack.x, y: shack.y)
+        XCTAssertEqual(pad.surface, .concrete)
+        XCTAssertEqual(pad.structure.map { structures[$0].kind }, "pilot-shack")
+        XCTAssertEqual(shack.elevation, runway.gradeHeight(u: runway.local(x: shack.x, y: shack.y).u), accuracy: 1e-6)
+    }
+
     func testRunwayRunsCloseToTheTradeWind() {
         var p = Airstrip.Params()
         p.spacing = 300

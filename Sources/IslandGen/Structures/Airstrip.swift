@@ -62,6 +62,15 @@ public struct Airstrip: StructureKind {
         public var floodlightLamp = "hps"
         public var floodlightInset = 3.0
         public var floodlightAcross = -12.0
+        /// The pilot shack (a Blender model with a door lamp): beside the hangar on its other
+        /// side from the fuel farm, this far from its wall, its front this far back from the
+        /// hangar's door line and its door facing the runway. `pilotShackLamp` is its door
+        /// lamp's type (LampType) and `pilotShackLampIntensity` how bright (Floodlights).
+        public var pilotShackModel: String? = "pilot-shack"
+        public var pilotShackGap = 6.0
+        public var pilotShackSetback = 2.5
+        public var pilotShackLamp = "incandescent"
+        public var pilotShackLampIntensity = 2.0
         public init() {}
     }
 
@@ -196,6 +205,46 @@ public struct Airstrip: StructureKind {
         let tank = fuelTank(on: apron, runway: runway, side: pick.side, u: pick.u)
         return [taxiway, apron] + shed + tank
             + floodlight(on: apron, runway: runway, side: pick.side, u: pick.u, hangar: shed.first, tank: tank.first)
+            + pilotShack(on: apron, runway: runway, side: pick.side, u: pick.u)
+    }
+
+    /// The pilot shack (`Params.pilotShackModel`) beside the hangar's +u wall, away from the fuel
+    /// farm and the floodlight at the −u end, its front a little back from the hangar's door
+    /// line so the door and its lamp face the runway across the apron. None without a hangar
+    /// or room. Its pad is a concrete zone round the model's colliders.
+    func pilotShack(on apron: Structure, runway: Structure, side: Double, u apronU: Double) -> [Structure] {
+        let p = params
+        guard let name = p.pilotShackModel, let slab = apron.zones.first,
+              slab.halfLength > p.hangarSpan / 2 + 2, slab.halfWidth > p.hangarDepth / 2 + 2 else { return [] }
+        let model: StructureModel
+        do { model = try StructureModel.named(name) } catch {
+            print("structures: no pilot shack: \(error)")
+            return []
+        }
+        guard !model.colliders.isEmpty else { return [] }
+        var lo = model.colliders[0].lo, hi = model.colliders[0].hi
+        for c in model.colliders { lo = pointwiseMin(lo, c.lo); hi = pointwiseMax(hi, c.hi) }
+        let halfLength = Swift.max(-lo.x, hi.x) + 0.6, halfWidth = Swift.max(-lo.y, hi.y) + 0.6
+        // Its front (+v in the model) faces the runway (−side across the apron): turned round on a +v apron.
+        let flip = side > 0
+        let hangarEnd = -slab.halfLength + p.hangarEndMargin + p.hangarSpan
+        let along = hangarEnd + p.pilotShackGap + Swift.max(-lo.x, hi.x)
+        // The hangar's door line, and the shack's front this far behind it.
+        let doorLine = slab.halfWidth - p.hangarSetback - p.hangarDepth
+        let across = side * (doorLine + p.pilotShackSetback + hi.y)
+        guard abs(along) + halfLength < slab.halfLength - 2, abs(across) + halfWidth < slab.halfWidth - 2 else {
+            print("structures: no room for the pilot shack on the apron")
+            return []
+        }
+        let (x, y) = apron.world(u: along, v: across)
+        return [Structure(id: "pilot-shack", kind: "pilot-shack", x: x, y: y,
+                          heading: (runway.heading + (flip ? 180 : 0)).truncatingRemainder(dividingBy: 360),
+                          elevation: runway.gradeHeight(u: apronU + along), slope: flip ? -runway.slope : runway.slope,
+                          zones: [StructureZone(name: "pilot shack pad", halfLength: halfLength, halfWidth: halfWidth,
+                                                surface: .concrete, plants: .none, graded: true)],
+                          properties: ["condition": apron.properties["condition"] ?? "abandoned", "upkeep": "1",
+                                       "model": name, "lamp": p.pilotShackLamp,
+                                       "lampIntensity": String(format: "%.2f", p.pilotShackLampIntensity)])]
     }
 
     /// The floodlight pole at the apron's −u end (`Params.floodlightModel`), turned so its

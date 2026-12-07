@@ -257,6 +257,42 @@ final class StructureModelTests: XCTestCase {
         }
     }
 
+    /// The pilot shack, as built by models/pilot_shack.py: a block hut with a lean-to roof, its
+    /// door at the front (+v) under one caged bulkhead lamp, a radio mast on the roof.
+    func testPilotShackModel() throws {
+        let model = try StructureModel.named("pilot-shack")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 300)
+        XCTAssertLessThan(model.mesh.triangleCount, 5000)
+        XCTAssertTrue(Set(model.mesh.vertices.map(\.material))
+            .isSuperset(of: [.concrete, .block, .steel, .galvanised, .paint, .lamp]))
+        // One lamp over the door: a little above head height, just out from the front wall,
+        // looking down and out at the step.
+        XCTAssertEqual(model.lamps.map(\.name), ["LAMP_door"])
+        let lamp = model.lamps[0]
+        XCTAssertEqual(lamp.position.z, 2.45, accuracy: 0.2)
+        XCTAssertGreaterThan(lamp.position.y, 1.5)
+        XCTAssertLessThan(lamp.position.y, 1.9)
+        XCTAssertLessThan(lamp.direction.z, -0.6)
+        XCTAssertGreaterThan(lamp.direction.y, 0.2)
+        XCTAssertGreaterThan(lamp.outerCone, 60 * Double.pi / 180)
+        // The door below it, in the front wall's paint (the fascia over it is paint too).
+        let door = model.mesh.vertices.filter {
+            $0.material == .paint && $0.normal.y > 0.9 && $0.position.y > 1.4 && $0.position.z < 2.3
+        }
+        XCTAssertFalse(door.isEmpty)
+        let doorU = door.map { Double($0.position.x) }
+        XCTAssertEqual((doorU.min()! + doorU.max()!) / 2, lamp.position.x, accuracy: 0.15)
+        // Small: about 4 by 3 m, and the mast stands well over the roof.
+        let p = model.mesh.vertices.map(\.position)
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertGreaterThan(hi.z, 6)
+        XCTAssertLessThan(hi.z, 8.5)
+        XCTAssertEqual(model.colliders.count, 1)
+        let c = model.colliders[0]
+        XCTAssertEqual(c.hi.x - c.lo.x, 4.2, accuracy: 0.3)
+        XCTAssertEqual(c.hi.y - c.lo.y, 3.0, accuracy: 0.3)
+    }
+
     func testStructuresNameTheirModel() throws {
         let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
                              zones: [], properties: ["model": "avgas-tank"])

@@ -79,4 +79,33 @@ final class FloodlightTests: XCTestCase {
         XCTAssertEqual(SodiumLamp(rawValue: "hps"), .highPressure)
         XCTAssertEqual(SodiumLamp(rawValue: "lps"), .lowPressure)
     }
+
+    /// A structure's "lamp" property: sodium by its code, or a plain incandescent bulb.
+    func testLampTypesFromProperties() {
+        XCTAssertEqual(LampType(property: "hps"), .sodium(.highPressure))
+        XCTAssertEqual(LampType(property: "lps"), .sodium(.lowPressure))
+        XCTAssertEqual(LampType(property: "incandescent"), .incandescent)
+        XCTAssertNil(LampType(property: "xenon"))
+        XCTAssertEqual(LampType.sodium(.lowPressure).monochrome, 1)
+        XCTAssertEqual(LampType.incandescent.monochrome, 0)
+    }
+
+    /// The door's bulb: warm white near 2,700 K (red over green over blue, nothing like
+    /// sodium's orange), full the moment it's switched on.
+    func testIncandescentBulb() {
+        let c = LampType.incandescent.colour
+        XCTAssertEqual(luminance(c), 1, accuracy: 1e-9)
+        XCTAssertGreaterThan(c.x, c.y)
+        XCTAssertGreaterThan(c.y, c.z)
+        // Linear light: 2,700 K is about (1, 0.42, 0.10), where sodium has next to no blue.
+        XCTAssertEqual(c.y / c.x, 0.42, accuracy: 0.03)
+        XCTAssertEqual(c.z / c.x, 0.10, accuracy: 0.02)
+        XCTAssertGreaterThan(c.z / c.x, SodiumLamp.highPressure.colour.z / SodiumLamp.highPressure.colour.x + 0.05)
+        let on = LampType.incandescent.state(minutesOn: 0.01)
+        XCTAssertEqual(on.output, 1, accuracy: 1e-9)
+        XCTAssertEqual(on.colour, c)
+        // Sodium through the same door: the sodium lamp's own warm-up.
+        XCTAssertEqual(LampType.sodium(.highPressure).state(minutesOn: 0.2).output,
+                       SodiumLamp.highPressure.state(minutesOn: 0.2).output)
+    }
 }
