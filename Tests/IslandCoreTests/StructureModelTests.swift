@@ -293,6 +293,24 @@ final class StructureModelTests: XCTestCase {
         XCTAssertEqual(c.hi.y - c.lo.y, 3.0, accuracy: 0.3)
     }
 
+    /// The chocks and tow bar left on the apron, as built by models/chocks_towbar.py: small,
+    /// flat on the floor, and with no colliders (the walker steps over them).
+    func testChocksAndTowBarModel() throws {
+        let model = try StructureModel.named("chocks-towbar")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 300)
+        XCTAssertLessThan(model.mesh.triangleCount, 2000)
+        XCTAssertEqual(Set(model.mesh.vertices.map(\.material)), [.paint, .steel, .galvanised, .rubber])
+        XCTAssertTrue(model.colliders.isEmpty)
+        XCTAssertTrue(model.lamps.isEmpty)
+        let p = model.mesh.vertices.map(\.position)
+        let lo = p.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(lo.z, 0, accuracy: 0.002)
+        XCTAssertLessThan(hi.z, 0.26)
+        XCTAssertLessThan(max(hi.x - lo.x, hi.y - lo.y), 2.6)
+        XCTAssertLessThan(max(abs(lo.x), abs(hi.x), abs(lo.y), abs(hi.y)), 1.5)
+    }
+
     func testStructuresNameTheirModel() throws {
         let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
                              zones: [], properties: ["model": "avgas-tank"])

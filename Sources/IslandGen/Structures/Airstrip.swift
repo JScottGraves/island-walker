@@ -71,6 +71,13 @@ public struct Airstrip: StructureKind {
         public var pilotShackSetback = 2.5
         public var pilotShackLamp = "incandescent"
         public var pilotShackLampIntensity = 2.0
+        /// Wheel chocks and a tow bar (a Blender model, flat on the floor, no colliders) left
+        /// on the apron where a plane last stood outside the hangar: this far out from the
+        /// door and this far along it from the door's middle (towards the apron's −u end, into
+        /// the floodlight's beam). nil for none.
+        public var chocksModel: String? = "chocks-towbar"
+        public var chocksOut = 7.0
+        public var chocksAlong = -4.5
         public init() {}
     }
 
@@ -206,6 +213,21 @@ public struct Airstrip: StructureKind {
         return [taxiway, apron] + shed + tank
             + floodlight(on: apron, runway: runway, side: pick.side, u: pick.u, hangar: shed.first, tank: tank.first)
             + pilotShack(on: apron, runway: runway, side: pick.side, u: pick.u)
+            + chocks(on: apron, runway: runway, u: pick.u, hangar: shed.first)
+    }
+
+    /// The chocks and tow bar out in front of the hangar's door (`Params.chocksModel`), on
+    /// the apron's grade line. They lie on the apron's own concrete: no zone of their own.
+    func chocks(on apron: Structure, runway: Structure, u apronU: Double, hangar: Structure?) -> [Structure] {
+        let p = params
+        guard let name = p.chocksModel, let hangar, let shed = Hangar(hangar), let slab = apron.zones.first
+        else { return [] }
+        let (x, y) = hangar.world(u: p.chocksAlong, v: shed.doorSide * (shed.depth / 2 + p.chocksOut))
+        let a = apron.local(x: x, y: y)
+        guard abs(a.u) < slab.halfLength - 3, abs(a.v) < slab.halfWidth - 3 else { return [] }
+        return [Structure(id: "chocks", kind: "chocks", x: x, y: y, heading: runway.heading,
+                          elevation: runway.gradeHeight(u: apronU + a.u), slope: runway.slope, zones: [],
+                          properties: ["condition": apron.properties["condition"] ?? "abandoned", "model": name])]
     }
 
     /// The pilot shack (`Params.pilotShackModel`) beside the hangar's +u wall, away from the fuel

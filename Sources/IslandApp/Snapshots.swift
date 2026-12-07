@@ -190,6 +190,21 @@ enum Snapshots {
                 .map { shack.local(x: $0.x, y: $0.y).u < 0 ? 1 : -1 } ?? 1
             views.append(look("pilot-shack-apron", from: (-8 * toward, 38), at: (-25 * toward, 0), pitch: 3))
         }
+        if let chocks = IslandSource.bundle()?.structures().first(where: { $0.kind == "chocks" }),
+           let hangar = IslandSource.bundle()?.structures().first(where: { $0.kind == "hangar" }),
+           let shed = Hangar(hangar) {
+            // `chocks` standing over them, looking down; `chocks-door` further out on the apron,
+            // the chocks and tow bar in front of the hangar's door.
+            let at = hangar.local(x: chocks.x, y: chocks.y), door = shed.doorSide
+            func look(_ name: String, out: Double, side: Double, pitch: Double)
+                -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = hangar.world(u: at.u + side, v: at.v + door * out)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(chocks.x - a.x, chocks.y - a.y),
+                                                pitch: pitch * radians), nil)
+            }
+            views.append(look("chocks", out: 2.6, side: 1.2, pitch: -32))
+            views.append(look("chocks-door", out: 11, side: 3, pitch: -4))
+        }
         return views
     }
 
