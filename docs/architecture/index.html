@@ -1281,7 +1281,7 @@ tile name: &lt;level&gt;/&lt;ty&gt;_&lt;tx&gt;.lz4, row 0 south</code></pre>
     <div class="prose">
       <p><b>Same seed, same island, byte for byte.</b> Every random choice comes from SplitMix64 seeded from the seed, or from a stateless hash of (seed, position). Parallel passes split work so chunks never write the same cell, and the erosion stack keeps basins whole, so a run on 12 cores equals a serial run. Even the priority queue breaks height ties on cell index.</p>
       <p><b>CI</b> (GitHub Actions, macOS 15) builds release, runs the tests, bakes a 512² island and posts its <code>info.json</code> as an annotation, then tries headless app snapshots (allowed to fail: hosted runners' virtual GPUs don't support everything). Build errors are posted as annotations too, because the cloud sessions can't read CI logs.</p>
-      <p><b>Visual checks</b> happen on Scott's M3: <code>IslandApp … --snapshot DIR</code> writes the app's own Metal frames as PNGs plus <code>timings.csv</code> with depth, cloud and shading milliseconds.</p>
+      <p><b>Visual checks</b> happen on Scott's M3: <code>IslandApp … --snapshot DIR</code> writes the app's own Metal frames as PNGs plus <code>timings.csv</code> with depth, cloud and shading milliseconds, the shading split into sun rays, lamp rays, surfaces and the resolve.</p>
     </div>
     <div class="tablewrap">
       <table>

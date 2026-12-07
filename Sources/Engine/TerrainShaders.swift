@@ -1103,8 +1103,7 @@ float3 concreteSurface(StructureSample s, StructureZoneGPU z, float2 p, float2 q
 
 // How deep (m) the paving is broken in at q (the structure's ageing coordinates): cracks
 // as narrow U-shaped slots, deeper the wider they open, and potholes down to the base course.
-float pavementDepth(float2 q, float upkeep, float footprint) {
-    PavementCracks k = pavementCracks(q, upkeep, footprint);
+float pavementDepth(PavementCracks k) {
     float slot = 0.0;
     if (k.halfWidth > 0.0) {
         float deep = min(0.012 + 1.6 * k.halfWidth, 0.05);
@@ -1112,19 +1111,23 @@ float pavementDepth(float2 q, float upkeep, float footprint) {
     }
     return max(slot, 0.07 * k.pothole);
 }
+// The depth alone needs no hairlines (they are painted, not cut).
+float pavementDepth(float2 q, float upkeep, float footprint) { return pavementDepth(pavementCracks(q, upkeep, footprint, false)); }
 
 // Parallax through the paving's cracks and potholes near the camera. dir: the view ray's
 // run across the paving per metre it drops, in the structure's (along, across) axes;
 // returns the shift of q to where the ray meets the broken paving, and through `depthOut`
 // how deep that is (m). A point not over an opening stays put, so only the openings pay
-// for the search.
+// for the search; `start` is the cracks where the ray enters, which shading reuses there.
 constant float kPavementDepth = 0.07;
 // The longest run across the paving per metre down: past it, grazing rays step so far between
 // samples that slot edges stair-step.
 constant float kPavementReach = 6.0;
-float2 pavementParallax(float2 q, float2 dir, float upkeep, float footprint, float jitter, thread float &depthOut) {
+float2 pavementParallax(float2 q, float2 dir, float upkeep, float footprint, float jitter, thread float &depthOut,
+                        thread PavementCracks &start) {
     depthOut = 0.0;
-    float d0 = pavementDepth(q, upkeep, footprint);
+    start = pavementCracks(q, upkeep, footprint);
+    float d0 = pavementDepth(start);
     if (d0 <= 0.0) return 0.0;
     // Down through the opening in even drops to the deepest the paving goes.
     const int count = 8;
@@ -1180,6 +1183,10 @@ float3 builtSurface(int surface, StructureSample s, StructureZoneGPU z, float3 w
     float footprint = 0.7 * length(f);
     // How far down into a crack or pothole the view ray reaches before it meets the paving.
     float sunk = 0.0;
+    // The cracks at q, once the parallax has looked them up there and left q where it was
+    // (most pixels: those not over an opening), so shading needn't look them up again.
+    PavementCracks cracksAtQ;
+    bool haveCracks = false;
     // A grazing view stretches a pixel along the line of sight while it stays narrow across it,
     // where a slot's depth still shows: judge by their geometric mean, not the longer one.
     float slotFootprint = sqrt(f.x * f.y);
@@ -1192,7 +1199,8 @@ float3 builtSurface(int surface, StructureSample s, StructureZoneGPU z, float3 w
             if (reach > kPavementReach) dir *= kPavementReach / reach;
             // Fades out as a pixel grows towards a slot's width, before the depth reads as a dark line.
             fade *= 1.0 - smoothstep(0.012, 0.035, slotFootprint);
-            float2 shift = fade * pavementParallax(q, dir, s.upkeep, footprint, jitter, sunk);
+            float2 shift = fade * pavementParallax(q, dir, s.upkeep, footprint, jitter, sunk, cracksAtQ);
+            haveCracks = all(shift == 0.0);
             sunk *= fade;
             q += shift;
             s.uv += shift;
@@ -1228,7 +1236,7 @@ float3 builtSurface(int surface, StructureSample s, StructureZoneGPU z, float3 w
 
         // Cracks: dark open lines, a pixel's share of them once thinner than it, their mean
         // darkening once a pixel spans the blocks; grass in many of them.
-        PavementCracks k = pavementCracks(q, s.upkeep, footprint);
+        PavementCracks k = haveCracks ? cracksAtQ : pavementCracks(q, s.upkeep, footprint);
         float crack = 0.0, weeds = 0.0;
         if (neglect > 0.0) {
             crack = paintSpan(k.distance, -k.halfWidth, k.halfWidth, footprint);
@@ -1848,22 +1856,31 @@ float sunWithoutRays(constant Uniforms &u, SunSurface s, bool crown, float3 l,
     return -1.0;
 }
 
-// Sun through the buildings (BuildingRenderer's acceleration structure), for a pixel whose
-// way to the sun could pass one: within the reach of the tallest building's shadow at this
-// sun. Two rays across the sun's disc, like the terrain's, leaving 2 cm off the surface.
-float buildingSun(const device uchar *structures, primitive_acceleration_structure buildings, float3 buildingOrigin,
-                  SunSurface s, float3 l, float2 pixel) {
+// How far a ray from s towards the sun can still meet a building: until it has climbed above
+// the tallest one. 0 when the pixel is out of reach of every building's shadow at this sun.
+float buildingRayLength(const device uchar *structures, SunSurface s, float3 l) {
     uint count = structureBuildingCount(structures);
     bool close = false;
+    float highest = 0.0;
     float run = length(l.xy) / max(l.z, 0.03);
-    for (uint i = 0u; i < count && !close; i++) {
+    for (uint i = 0u; i < count; i++) {
         BuildingGPU g = structureBuilding(structures, i);
         float top = g.b.z + g.b.w + g.c.x;
+        highest = max(highest, top);
         float reach = min(max(top - s.p.z, 0.0) * run, 800.0);
         float2 q = buildingLocal(g, s.p.xy);
-        close = length(max(abs(q) - g.b.xy - 1.0, 0.0)) <= reach + 1.0;
+        close = close || length(max(abs(q) - g.b.xy - 1.0, 0.0)) <= reach + 1.0;
     }
-    if (!close) return 1.0;
+    if (!close) return 0.0;
+    // Along the ray rather than straight up, with slack for the rays across the sun's disc.
+    return min(1.1 * (highest - s.p.z + 1.0) / max(l.z, 0.03) + 1.0, 2000.0);
+}
+
+// Sun through the buildings (BuildingRenderer's acceleration structure) for a pixel within
+// `length` of one along the sun (buildingRayLength). Two rays across the sun's disc, like the
+// terrain's, leaving 2 cm off the surface.
+float buildingSun(primitive_acceleration_structure buildings, float3 buildingOrigin,
+                  SunSurface s, float3 l, float length, float2 pixel) {
     float3 t = normalize(cross(l, abs(l.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
     float3 b = cross(l, t);
     float spin = 6.2831853 * fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715))));
@@ -1876,10 +1893,33 @@ float buildingSun(const device uchar *structures, primitive_acceleration_structu
     for (int k = 0; k < 2; k++) {
         float a = float(k) * M_PI_F + spin;
         float3 d = normalize(l + (t * cos(a) + b * sin(a)) * kSunConeRadius);
-        ray shadowRay(origin, d, 0.005, 2000.0);
+        ray shadowRay(origin, d, 0.005, length);
         if (isect.intersect(shadowRay, buildings).type == intersection_type::none) lit += 1.0;
     }
     return 0.5 * lit;
+}
+
+// The buildings' sun at a pass 1 pixel from the pass 0 pixels of the 2×2 blocks touching it,
+// or −1 where they don't settle it: one of them unknown (a crown pass 0 left, or one the
+// terrain shadows, which never traced the buildings), on another surface, or the four
+// disagreeing or in a penumbra (a shadow's edge, which the pixel traces for itself).
+float sharedBuildingSun(texture2d<uint, access::read> surface, depth2d<float, access::read> depth,
+                        texture2d<float, access::read_write> out, SunSurface s, uint2 g, uint2 size, float distance) {
+    uint2 base = g & ~1u;
+    uint2 off = (g & 1u) * 2u;
+    uint2 last = (size - 1u) & ~1u;
+    uint2 corners[4] = { min(base, last), min(base + uint2(off.x, 0u), last), min(base + uint2(0u, off.y), last),
+                         min(base + off, last) };
+    float first = -1.0;
+    for (int k = 0; k < 4; k++) {
+        float4 c = out.read(corners[k]);
+        if (c.b >= 0.5 || c.r <= 0.0 || (c.a > 0.0 && c.a < 1.0)) return -1.0;
+        if (k == 0) first = c.a;
+        else if (c.a != first) return -1.0;
+        SunSurface t = sunSurface(surface, depth, corners[k]);
+        if (t.sky || length(t.p - s.p) > 0.01 * distance + 0.05 || dot(t.n, s.n) < 0.9) return -1.0;
+    }
+    return first;
 }
 
 // Two passes over the prepass surface. Pass 0 traces the terrain at one pixel per 2×2
@@ -1976,10 +2016,15 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     if (kTreeShadows && visibility > 0.0 && !s.sky && !s.impostor) {
         leaves = treeSunlight(u, trees, treeMaps, s.p, s.tree ? l : s.n, distance, float2(g) + 0.5);
     }
-    // The buildings' own shadows, per pixel (pass 1 never averages them).
+    // The buildings' own shadows: traced at one pixel per 2×2 block in pass 0, then in pass 1
+    // shared where the four traced around a pixel agree (all lit or all in shadow, on the same
+    // surface) and traced again only at their edges. Each ray is cheap but a pixel near the
+    // hangar needs two at full resolution: 15 ms on the apron beside it at 1440p.
     float built = 1.0;
-    if (kBuildingShadows && visibility > 0.0 && !s.sky) {
-        built = buildingSun(structures, buildings, float3(buildingOrigin), s, l, float2(g) + 0.5);
+    float reach = kBuildingShadows && visibility > 0.0 && !s.sky ? buildingRayLength(structures, s, l) : 0.0;
+    if (reach > 0.0) {
+        float shared = pass == 1u ? sharedBuildingSun(surface, depth, out, s, g, size, distance) : -1.0;
+        built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
     }
     out.write(float4(visibility, leaves, 0.0, built), g);
 }

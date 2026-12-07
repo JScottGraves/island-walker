@@ -25,24 +25,66 @@ float3 lampIrradiance(constant Uniforms &u, int i, float3 p, float3 n, bool card
     return u.lampColour[i].rgb * (u.lampColour[i].w * cone * nDotL * window * window / max(d2, 1.0));
 }
 
+// Which lamps the buildings hide from a pass 1 pixel, from the pass 0 pixels of the 2×2
+// blocks touching it (their masks, one per block: the lamps hidden + 16 × the lamps traced).
+// `known`: the lamps those four settle: all four traced them and agree, and stand at this
+// pixel's distance (within 2%: the same surface, not one behind or in front). Depth alone
+// keeps the look-up cheap: this runs on every pixel a lamp reaches.
+uint sharedLampShadows(depth2d<float, access::read> depth, texture2d<uint, access::read_write> masks,
+                       uint2 g, uint2 size, thread uint &known) {
+    uint2 base = g & ~1u;
+    uint2 off = (g & 1u) * 2u;
+    uint2 last = (size - 1u) & ~1u;
+    uint2 corners[4] = { min(base, last), min(base + uint2(off.x, 0u), last), min(base + uint2(0u, off.y), last),
+                         min(base + off, last) };
+    // 1 − depth goes as 1 / distance with this projection.
+    float near = 1.0 - depth.read(g);
+    known = 15u;
+    uint hidden = 0u, shown = 0u;
+    for (int k = 0; k < 4; k++) {
+        float other = 1.0 - depth.read(corners[k]);
+        if (abs(other - near) > 0.02 * near) { known = 0u; return 0u; }
+        uint m = masks.read(corners[k] / 2u).r;
+        known &= m >> 4u;
+        hidden |= m & 15u;
+        shown |= ~m & 15u;
+    }
+    // Lamps some of them see and others don't: a shadow's edge, traced here.
+    known &= ~(hidden & shown);
+    return hidden & known;
+}
+
+// Near a lamp, two passes like the sun's: pass 0 traces the lamps' shadow rays at one pixel per
+// 2×2 block, pass 1 shares their answers where they agree and traces at the shadows' edges.
+// Pass 2 is the one pass that traces every pixel, cheaper when the lamps are all far off.
 kernel void lampLight(constant Uniforms &u [[buffer(0)]],
+                      constant uint &pass [[buffer(2)]],
                       texture2d<uint, access::read> surface [[texture(0)]],
                       depth2d<float, access::read> depth [[texture(1)]],
                       texture2d<half, access::write> out [[texture(2)]],
+                      texture2d<uint, access::read_write> masks [[texture(3)]],
                       primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
                       constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
-                      uint2 g [[thread_position_in_grid]]) {
-    if (any(g >= uint2(out.get_width(), out.get_height()))) return;
+                      uint2 gid [[thread_position_in_grid]]) {
+    uint2 g = pass == 0u ? gid * 2u : gid;   // (1: every pixel not traced in pass 0; 2: every one)
+    uint2 size = uint2(out.get_width(), out.get_height());
+    if (any(g >= size)) return;
+    if (pass == 1u && all((g & 1u) == 0u)) return;
     SunSurface s = sunSurface(surface, depth, g);
     float3 e = float3(0.0);
     int count = int(u.lampLight.w);
+    uint hidden = 0u, traced = 0u, known = 0u, shared = 0u;
     if (!s.sky) {
+        if (kBuildingShadows && pass == 1u) shared = sharedLampShadows(depth, masks, g, size, known);
         for (int i = 0; i < count; i++) {
             float3 toLamp;
             float dist;
             float3 lit = lampIrradiance(u, i, s.p, s.n, s.tree, toLamp, dist);
             if (max(lit.r, max(lit.g, lit.b)) < 1e-5) continue;
-            if (kBuildingShadows) {
+            uint bit = 1u << uint(i);
+            if (kBuildingShadows && (known & bit) != 0u) {
+                if ((shared & bit) != 0u) continue;
+            } else if (kBuildingShadows) {
                 // Towards the lamp, against the buildings, relative to their origin where
                 // floats keep their millimetres. The ray stops short of the lamp's own head,
                 // yoke and arm (nothing else stands that close to it): entering their dense
@@ -51,12 +93,14 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
                 isect.accept_any_intersection(true);
                 float3 origin = s.p - float3(buildingOrigin) + s.n * 0.03;
                 ray r(origin, toLamp, 0.01, max(dist - kLampClearance, 0.02));
-                if (isect.intersect(r, buildings).type != intersection_type::none) continue;
+                traced |= bit;
+                if (isect.intersect(r, buildings).type != intersection_type::none) { hidden |= bit; continue; }
             }
             e += lit;
         }
     }
     out.write(half4(half3(min(e, float3(60000.0))), 1.0h), g);
+    if (pass == 0u) masks.write(uint4(hidden + 16u * traced), gid);
 }
 
 // A halo round each lit lamp: light scattered by the haze near it, brightest looking into
