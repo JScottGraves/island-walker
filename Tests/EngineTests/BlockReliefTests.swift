@@ -3,7 +3,7 @@ import XCTest
 @testable import Engine
 
 /// The concrete-block walls' relief (BuildingShaders: blockDepth, blockParallax, blockSun,
-/// blockReliefFade): recessed mortar joints and chipped arrises under a flat block face,
+/// blockFace, blockReliefFade): recessed mortar joints between coarse-textured block faces,
 /// followed by a short march that must land where a fine one does.
 final class BlockReliefTests: XCTestCase {
     static let probeSource = """
@@ -19,7 +19,7 @@ final class BlockReliefTests: XCTestCase {
     }
 
     // Out: the depth at a block's centre, on a bed joint's centre line, 7 mm into a block from
-    // a bed joint (on its arris, where chips are), and at a point anywhere.
+    // a bed joint (just past its arris), and at a point anywhere.
     kernel void blockDepthProbe(device float4 *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
         float2 p = blockProbePoint(i, 1u);
         float row = floor(p.y / 0.2);
@@ -74,6 +74,15 @@ final class BlockReliefTests: XCTestCase {
         out[i] = float2(blockSun(q, d, float2(0.0, 4.0)), blockSun(q, d, float2(0.0, 0.1)));
     }
 
+    // The block face's texture at points anywhere: its depth below the face's top (m) and the
+    // sun its own relief lets through, low from up the wall.
+    kernel void blockFaceProbe(device float2 *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+        float2 q = blockProbePoint(i, 12u);
+        float2 g;
+        float d = blockFace(q, g);
+        out[i] = float2(d, blockFaceSun(q, d, float2(0.0, 4.0)));
+    }
+
     kernel void blockFadeProbe(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
         out[i] = blockReliefFade(float(i) * 0.00002);
     }
@@ -98,23 +107,41 @@ final class BlockReliefTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: out.contents().bindMemory(to: T.self, capacity: count), count: count))
     }
 
-    /// Block faces flat, every joint recessed by a few millimetres to a centimetre and a half,
-    /// nothing deeper than the march goes, and the arrises broken in places but not everywhere.
-    func testJointsAreRecessedAndArrisesChipped() throws {
+    /// Every joint recessed by a few millimetres to a centimetre and a half, nothing deeper than
+    /// the march goes, and the arrises clean (no chips): the march's relief is only the joints.
+    func testJointsAreRecessedAndArrisesClean() throws {
         let s = try run("blockDepthProbe", count: 20_000, as: SIMD4<Float>.self)
         for v in s {
             XCTAssertEqual(v.x, 0, "a block's centre")
             XCTAssertGreaterThanOrEqual(v.y, 0.00399, "a joint")
             XCTAssertLessThanOrEqual(v.y, 0.0181)
+            XCTAssertEqual(v.z, 0, accuracy: 1e-6, "7 mm into a block from its arris")
             XCTAssertGreaterThanOrEqual(v.w, 0)
             XCTAssertLessThanOrEqual(v.w, 0.0181)
         }
-        let chipped = Double(s.filter { $0.z > 0.001 }.count) / Double(s.count)
-        XCTAssertGreaterThan(chipped, 0.08, "chipped arrises")
-        XCTAssertLessThan(chipped, 0.5)
-        let open = Double(s.filter { $0.w > 0 }.count) / Double(s.count)
-        print("block relief: chipped arrises \(chipped), open wall \(open)")
-        XCTAssertLessThan(open, 0.3, "only joints and chips pay for the march")
+        let open = Double(s.filter { $0.w > 1e-6 }.count) / Double(s.count)
+        print("block relief: open wall \(open)")
+        XCTAssertLessThan(open, 0.1, "only the joints pay for the march")
+    }
+
+    /// The faces are coarse, open-textured concrete: a few millimetres from the tops of the
+    /// grains to the floors of the pores, pores over part of the face, and a low sun leaves
+    /// some of the face in its own shade.
+    func testBlockFacesAreDeeplyTextured() throws {
+        let s = try run("blockFaceProbe", count: 20_000, as: SIMD2<Float>.self)
+        let depths = s.map(\.x).sorted()
+        let lo = depths[depths.count / 100], hi = depths[depths.count * 99 / 100]
+        print("block face: depth 1%…99% \(lo)…\(hi)")
+        XCTAssertGreaterThanOrEqual(lo, 0)
+        XCTAssertGreaterThan(hi - lo, 0.0025)
+        XCTAssertLessThanOrEqual(hi, 0.006)
+        let pores = Double(s.filter { $0.x > 0.6 * hi }.count) / Double(s.count)
+        XCTAssertGreaterThan(pores, 0.03)
+        XCTAssertLessThan(pores, 0.35)
+        let shaded = Double(s.filter { $0.y < 0.5 }.count) / Double(s.count)
+        print("block face: pores \(pores), self-shaded \(shaded)")
+        XCTAssertGreaterThan(shaded, 0.05)
+        XCTAssertLessThan(shaded, 0.6)
     }
 
     /// The fast march lands within a millimetre of a fine one almost everywhere, and points on
@@ -128,20 +155,19 @@ final class BlockReliefTests: XCTestCase {
         XCTAssertEqual(s.map(\.w).max() ?? 1, 0, "a point on the face moved")
     }
 
-    /// Looking up the wall at a glance, the upper block's underside hides the bed joint's floor
-    /// (but where a chip broke that arris away).
+    /// Looking up the wall at a glance, the upper block's underside hides the bed joint's floor.
     func testBlockHidesTheJointFloorAtAGlance() throws {
         let s = try run("blockGlanceProbe", count: 2000, as: SIMD2<Float>.self)
         let hidden = s.filter { $0.y < 0.5 * $0.x }.count
-        XCTAssertGreaterThan(Double(hidden) / Double(s.count), 0.85, "\(hidden) of \(s.count)")
+        XCTAssertGreaterThan(Double(hidden) / Double(s.count), 0.95, "\(hidden) of \(s.count)")
     }
 
-    /// A low sun over the wall leaves the bed joints' floors in the shade of the block above
-    /// (but where a chip broke that arris away); a sun nearly square on lights them.
+    /// A low sun over the wall leaves the bed joints' floors in the shade of the block above;
+    /// a sun nearly square on lights them.
     func testLowSunShadesTheJoints() throws {
         let s = try run("blockSunProbe", count: 2000, as: SIMD2<Float>.self)
         let shaded = s.filter { $0.x < 0.2 }.count
-        XCTAssertGreaterThan(Double(shaded) / Double(s.count), 0.8, "\(shaded) of \(s.count)")
+        XCTAssertGreaterThan(Double(shaded) / Double(s.count), 0.95, "\(shaded) of \(s.count)")
         for v in s { XCTAssertGreaterThan(v.y, 0.9) }
     }
 

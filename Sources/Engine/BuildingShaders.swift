@@ -75,6 +75,8 @@ struct BuildingLook {
     float3 albedo;
     float3 normal;
     float shine;        // share of bare metal that glints in the sun
+    float faceDepth;    // blocks: the face's texture depth below its grains' tops (m)
+    float faceWeight;   // how much of that shows (0 once a pixel spans the grains)
 };
 
 // Galvanised iron gone to rust: patchy, heaviest along the laps and the lower edges, in
@@ -100,11 +102,11 @@ float buildingCorrugation(float x, float footprint) {
 
 // ---- Block relief ----
 // Concrete block walls close up have depth: the mortar joints are eroded back between the
-// blocks, the blocks' arrises are chipped and broken at the corners, and the view ray is
-// followed down into them (parallax occlusion, like the paving's cracks: TerrainShaders'
-// pavementParallax). The block faces are the top of the relief and stay put, so only the
-// joints and chips pay for the march. Everything it changes fades with the pixel's size, so
-// once a pixel spans a joint the wall is as it was without it.
+// blocks and the view ray is followed down into them (parallax occlusion, like the paving's
+// cracks: TerrainShaders' pavementParallax). The block faces are the top of that relief and
+// stay put, so only the joints pay for the march; the faces' own coarse texture (blockFace),
+// a few millimetres deep, tilts the normal and shades itself. Everything it changes fades
+// with the pixel's size, so once a pixel spans a joint the wall is as it was without it.
 
 // 400 × 200 mm block in running bond, the joints' centre lines on the cells' edges.
 struct BlockCell {
@@ -124,7 +126,8 @@ BlockCell blockCell(float2 q) {
 
 constant float kBlockDepth = 0.018;     // the deepest the relief goes (m)
 constant float kBlockJoint = 0.005;     // the mortar's half width
-constant float kBlockChip = 0.022;      // the widest a chip reaches into a block's face
+constant float kBlockRound = 0.002;     // the arrises worn round this far
+constant float kBlockFace = 0.0058;     // the faces' deepest pores below their grains' tops
 // The longest run along the wall per metre into it: past it, grazing rays step so far between
 // samples that the joints' edges stair-step.
 constant float kBlockReach = 6.0;
@@ -134,33 +137,57 @@ float blockDepth(float2 q) {
     BlockCell c = blockCell(q);
     float2 e2 = min(c.f, float2(0.4, 0.2) - c.f);
     float s = min(e2.x, e2.y) - kBlockJoint;    // into the block from its arris (under 0: mortar)
-    if (s >= kBlockChip) return 0.0;
+    if (s >= kBlockRound) return 0.0;
     if (s < 0.0) {
         // Mortar weathered back 4–16 mm, unevenly, washed out in places; a little hollowed.
         float jd = 0.004 + 0.012 * smoothstep(0.3, 0.95, structureNoise(q / 0.13 + 3.7));
         return jd * (0.8 + 0.2 * saturate(-s / kBlockJoint));
     }
-    // Chips off the arris, decorrelated block to block, bigger at some blocks' corners; their
-    // broken faces slope back up to the face. The arrises are worn round everywhere.
-    float corner = 1.0 - smoothstep(0.01, 0.07, max(e2.x, e2.y) - kBlockJoint);
-    float big = corner * step(0.55, buildingHash(c.id + 31.0));
-    // Along the nearest arris only, so a chip reaches in from the edge without islands.
-    bool head = e2.x < e2.y;
-    float along = head ? c.f.y : c.f.x;
-    float edge = (head ? (c.f.x < 0.2 ? 1.0 : 2.0) : (c.f.y < 0.1 ? 3.0 : 4.0)) + dot(c.id, float2(7.31, 3.17));
-    float n = 0.75 * structureNoise(float2(along / 0.035, edge * 5.3)) + 0.25 * structureNoise(float2(along / 0.012, edge * 2.9))
-            + 0.3 * big;
-    // Their broken edges ragged.
-    float width = kBlockChip * smoothstep(0.58, 0.8, n) * (0.7 + 0.45 * structureNoise(q / 0.004 + 6.1));
-    float chip = width > s ? min(0.45 * width, 0.009) * (1.0 - s / width) : 0.0;
-    float round = 0.002 * (1.0 - smoothstep(0.0, 0.002, s));
-    return max(chip, round);
+    // The arrises worn round.
+    return kBlockRound * (1.0 - smoothstep(0.0, kBlockRound, s));
+}
+
+// The block face's coarse, open texture: how far below its grains' tops the face is at q (m,
+// 0…kBlockFace) and that depth's slope along the pattern axes. Rounded grains of aggregate a
+// couple of centimetres across, grit on them, and pores between.
+float blockFace(float2 q, thread float2 &slope) {
+    // Each noise turned its own way, so no grid shows in the pores' shapes.
+    const float2x2 r1 = float2x2(float2(0.80, 0.60), float2(-0.60, 0.80));
+    const float2x2 r2 = float2x2(float2(0.28, -0.96), float2(0.96, 0.28));
+    const float2x2 r3 = float2x2(float2(-0.53, 0.85), float2(-0.85, -0.53));
+    float2 ga, gb, gp, gr;
+    float a = structureNoise(r1 * q / 0.018 + 1.3, ga);
+    float b = structureNoise(r2 * q / 0.006 + 7.7, gb);
+    float p = 0.6 * structureNoise(r3 * q / 0.009 + 4.1, gp) + 0.4 * structureNoise(r1 * q / 0.0045 + 2.2, gr);
+    float t = saturate((p - 0.62) / 0.16);
+    float pore = t * t * (3.0 - 2.0 * t);
+    // Gradients back to the pattern's axes (the transpose turns them back).
+    float2 dp = transpose(r3) * gp * (0.6 / 0.009) + transpose(r1) * gr * (0.4 / 0.0045);
+    slope = -0.003 * (transpose(r1) * ga) / 0.018 - 0.0008 * (transpose(r2) * gb) / 0.006
+          + 0.002 * (6.0 * t * (1.0 - t) / 0.16) * dp;
+    return 0.003 * (1.0 - a) + 0.0008 * (1.0 - b) + 0.002 * pore;
+}
+float blockFace(float2 q) {
+    float2 slope;
+    return blockFace(q, slope);
+}
+
+// Sun on a point of the face `depth` below its grains' tops: blocked where the grains beside
+// it rise over the ray towards the sun (sunDir: run along the wall per metre out of it).
+float blockFaceSun(float2 q, float depth, float2 sunDir) {
+    if (depth <= 0.0003) return 1.0;
+    float block = 0.0;
+    for (int i = 1; i <= 3; i++) {
+        float rise = depth * (float(i) - 0.5) / 3.0;
+        block = max(block, saturate((depth - rise - blockFace(q + sunDir * rise) - 0.0001) / 0.0005));
+    }
+    return 1.0 - block;
 }
 
 // 1 while a pixel is a few millimetres across, falling smoothly to 0 by 12 mm (a joint's width).
 float blockReliefFade(float footprint) { return 1.0 - smoothstep(0.004, 0.012, footprint); }
 
-// Parallax through the joints and chips: dir is the view ray's run along the wall per metre
+// Parallax through the joints: dir is the view ray's run along the wall per metre
 // it goes in, in pattern axes. Returns the shift of q to where the ray meets the wall, and
 // through `depthOut` how deep that is (m). A point on a block face stays put.
 float2 blockParallax(float2 q, float2 dir, float jitter, thread float &depthOut) {
@@ -187,7 +214,7 @@ float2 blockParallax(float2 q, float2 dir, float jitter, thread float &depthOut)
     return dir * hit;
 }
 
-// Sun on a point `depth` metres down in a joint or chip: blocked where the wall beside it
+// Sun on a point `depth` metres down in a joint: blocked where the wall beside it
 // rises over the ray towards the sun (sunDir: run along the wall per metre out of it).
 float blockSun(float2 q, float depth, float2 sunDir) {
     if (depth <= 0.001) return 1.0;
@@ -207,6 +234,8 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
     BuildingLook look;
     look.normal = n;
     look.shine = 0.0;
+    look.faceDepth = 0.0;
+    look.faceWeight = 0.0;
     float2 q = pattern.xy;
     float h = pattern.z;
     if (material == kBlock) {
@@ -220,36 +249,37 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
         mortar = mix(mortar, 0.07, smoothstep(0.02, 0.06, footprint));
         float tint = 0.9 + 0.2 * buildingHash(c.id);
         float3 block = float3(0.34, 0.33, 0.30) * tint * (0.92 + 0.16 * structureNoise(q / 0.09));
-        // Close up: the joints and chips (blockDepth) tilt the normal, the chips show bare
-        // block through the whitewash, and the face is open-textured: shallow undulations and
-        // pinholes, gone once a pixel spans them.
+        // Close up: the joints (blockDepth) tilt the normal, and the face's coarse texture
+        // (blockFace) tilts it, darkens its pores and keeps the whitewash out of them, gone
+        // once a pixel spans the grains.
         float near = 1.0 - smoothstep(0.008, 0.02, footprint);
-        float chipped = 0.0;
         float3 tilt = 0.0;
-        if (near > 0.0 && joint < kBlockJoint + kBlockChip) {
+        if (near > 0.0 && joint < kBlockJoint + kBlockRound) {
             float e = max(0.001, 0.5 * footprint);
             float d0 = blockDepth(q);
             float2 slope = (float2(blockDepth(q + float2(e, 0.0)), blockDepth(q + float2(0.0, e))) - d0) / e;
             tilt = tangent * slope.x + bitangent * slope.y;
             // Steep sides eased off, so the joints' edges don't turn to black lines.
             tilt *= near / sqrt(1.0 + dot(tilt, tilt) / 1.5);
-            chipped = near * saturate(d0 / 0.002) * (1.0 - mortar);
         }
         float fine = 1.0 - smoothstep(0.003, 0.012, footprint);
+        float pores = 0.0;
         if (fine > 0.0) {
-            float2 g;
-            structureNoise(q / 0.05 + c.id * 3.1, g);
-            tilt += (tangent * g.x + bitangent * g.y) * (0.04 * fine);
-            float pin = smoothstep(0.8, 0.9, structureNoise(q / 0.003 + 2.3)) * (1.0 - smoothstep(0.0015, 0.005, footprint));
-            block *= 1.0 - 0.3 * pin;
+            float2 slope;
+            float d = blockFace(q, slope);
+            float3 grain = tangent * slope.x + bitangent * slope.y;
+            tilt += grain * (fine / sqrt(1.0 + dot(grain, grain) / 2.0));
+            pores = fine * smoothstep(0.0025, 0.0045, d);
+            block *= 1.0 - 0.3 * pores;
+            look.faceDepth = d;
+            look.faceWeight = fine;
         }
         look.normal = normalize(n + tilt);
-        // Whitewash, flaked off in patches (ragged edges close up), most of it gone near the ground.
+        // Whitewash, flaked off in patches (ragged edges close up), most of it gone near the
+        // ground, never down in the pores.
         float wash = smoothstep(0.5, 0.66, buildingNoise(q / 1.6 + 2.2) + 0.15 * smoothstep(0.5, 2.5, h)
                                 + 0.1 * structureNoise(q / 0.25) + 0.06 * fine * structureNoise(q / 0.035 + 1.9));
-        float3 albedo = mix(block, float3(0.60, 0.58, 0.52), 0.85 * wash);
-        // Chips: the paler, coarser inside of the block, without the whitewash.
-        albedo = mix(albedo, float3(0.47, 0.46, 0.42) * tint, 0.8 * chipped);
+        float3 albedo = mix(block, float3(0.60, 0.58, 0.52), 0.85 * wash * (1.0 - 0.7 * pores));
         // The mortar: darker from afar, where it stands for the joints' shade too.
         albedo = mix(albedo, mix(float3(0.25, 0.24, 0.22), float3(0.33, 0.32, 0.29), near), mortar);
         // Mildew in grey-green blotches, worst low down where the wall stays damp.
@@ -386,7 +416,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         if (g.c.y != 0.0) { eaves = g.b.w; break; }   // the first one with a roof
     }
     float3 l = normalize(u.sunDirection);
-    // Block walls close up: the view ray followed into the joints and chips (the ground's
+    // Block walls close up: the view ray followed into the joints (the ground's
     // parallax settings: P and --parallax off switch it off too), which then shade
     // themselves from the sun and the sky.
     float3 pattern = in.pattern;
@@ -423,6 +453,17 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     BuildingLook look = buildingLook(in.material, pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2,
                                      in.tint);
     float3 nm = look.normal;
+    // The block face's grains shade its pores from a low sun, and the sky reaches less of them.
+    if (look.faceWeight > 0.0 && relief.depthScale > 0.0) {
+        float ln = dot(l, n);
+        if (ln > 0.0 && relief.shadow > 0.0) {
+            float2 sunDir = float2(dot(l, tangent), dot(l, bitangent)) / max(ln, 0.05);
+            float sunReach = length(sunDir);
+            if (sunReach > kBlockReach) sunDir *= kBlockReach / sunReach;
+            reliefSun *= mix(1.0, blockFaceSun(pattern.xy, look.faceDepth, sunDir), relief.shadow * look.faceWeight);
+        }
+        cavity *= 1.0 - 0.4 * look.faceWeight * saturate(look.faceDepth / kBlockFace);
+    }
 
     float nDotL = saturate(dot(nm, l));
     float cloudSun = cloudSunlight(u, cloudShadows, in.world);
