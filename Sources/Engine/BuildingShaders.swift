@@ -21,7 +21,7 @@ struct BuildingOut {
 };
 
 constant int kBlock = 0, kRoofIron = 1, kCladding = 2, kCastConcrete = 3, kSteel = 4, kPaint = 5, kGalvanised = 6,
-             kRubber = 7;
+             kRubber = 7, kSolar = 8, kLamp = 9;
 
 vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
                                   constant Uniforms &u [[buffer(1)]],
@@ -197,6 +197,24 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
         float rust = smoothstep(0.72, 0.86, buildingNoise(q / 0.8 + 5.5));
         look.albedo = mix(zinc, buildingRustColour(q), rust);
         look.shine = 0.2 * (1.0 - rust);
+    } else if (material == kSolar) {
+        // Photovoltaic cells under glass: dark blue squares 156 mm across, thin silver
+        // busbars along them and a pale gap between; dust settled over the years.
+        float2 cell = fract(q / 0.156);
+        float2 edge = min(cell, 1.0 - cell) * 0.156;
+        float gap = 1.0 - smoothstep(0.0015, 0.003, min(edge.x, edge.y));
+        float bus = 1.0 - smoothstep(0.0006, 0.0012, abs(fract(q.x / 0.052) - 0.5) * 0.052);
+        float near = 1.0 - smoothstep(0.004, 0.02, footprint);
+        float3 cells = float3(0.025, 0.035, 0.075) * (0.85 + 0.3 * buildingNoise(q / 0.4 + 3.3));
+        look.albedo = mix(cells, float3(0.45, 0.47, 0.5), near * max(gap, 0.6 * bus) + (1.0 - near) * 0.06);
+        float dust = buildingNoise(q / 0.3 + 7.1);
+        look.albedo = mix(look.albedo, float3(0.32, 0.29, 0.24), 0.25 * dust);
+        look.shine = 0.9 * (1.0 - 0.5 * dust);
+    } else if (material == kLamp) {
+        // A floodlight's glass, dark with the reflector behind it until the lamp is lit
+        // (buildingFragment adds the glow).
+        look.albedo = float3(0.05, 0.05, 0.045) * (0.9 + 0.2 * buildingNoise(q / 0.1));
+        look.shine = 0.6;
     } else if (material == kRubber) {
         // Black rubber gone grey and crazed in the sun.
         look.albedo = mix(float3(0.03), float3(0.075, 0.075, 0.07), buildingNoise(q / 0.2 + 1.1));
@@ -219,7 +237,8 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
                                  texture2d<float, access::read> tracedSun [[texture(5), function_constant(kRayTraced)]],
                                  texture2d<float> skyVisibility [[texture(8)]],
                                  texture2d_array<float, access::read> horizons [[texture(9)]],
-                                 const device uchar *structures [[buffer(20)]]) {
+                                 const device uchar *structures [[buffer(20)]],
+                                 texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
     float3 n = buildingFacingNormal(in);
     // The pattern's axes on the surface, from the screen derivatives (camera-relative, so
     // they keep their precision far from the origin).
@@ -267,6 +286,12 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     float occlusion = buildingShelter(structures, in.world + n * 0.2);
     occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
+    if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampAt(u, lampLit, in.position.xy);
+    // A lit lamp's glass: brightest looking into it, the reflector's glow at an angle.
+    if (in.material == kLamp && u.lampLight.w > 0.5) {
+        float3 v = normalize(-in.relative);
+        color += u.lampGlass.rgb * (0.35 + 0.65 * saturate(dot(n, v)));
+    }
     if (look.shine > 0.0) {
         float3 v = normalize(-in.relative);
         float3 hv = normalize(l + v);

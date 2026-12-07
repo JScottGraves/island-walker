@@ -54,6 +54,14 @@ public struct Airstrip: StructureKind {
         /// in line with the hangar's back wall and its dispenser facing the runway. nil for none.
         public var fuelTankModel: String? = "avgas-tank"
         public var fuelTankGap = 4.0
+        /// The apron floodlight (a Blender model with spot lights): a pole at the apron's end
+        /// beside the fuel farm, this far in from the end and this far out from the apron's
+        /// middle line towards the hangar's side, its lamps facing between the hangar's door
+        /// and the tank. `floodlightLamp` is its lamps' type (SodiumLamp: "hps" or "lps").
+        public var floodlightModel: String? = "floodlight-pole"
+        public var floodlightLamp = "hps"
+        public var floodlightInset = 3.0
+        public var floodlightAcross = -12.0
         public init() {}
     }
 
@@ -185,7 +193,38 @@ public struct Airstrip: StructureKind {
         let apron = piece("apron", u: pick.u, v: pick.side * (stripHalfWidth + p.apronDepth / 2),
                           halfLength: p.apronLength / 2, halfWidth: p.apronDepth / 2, edges: nil)
         let shed = hangar(on: apron, runway: runway, side: pick.side, u: pick.u)
-        return [taxiway, apron] + shed + fuelTank(on: apron, runway: runway, side: pick.side, u: pick.u)
+        let tank = fuelTank(on: apron, runway: runway, side: pick.side, u: pick.u)
+        return [taxiway, apron] + shed + tank
+            + floodlight(on: apron, runway: runway, side: pick.side, u: pick.u, hangar: shed.first, tank: tank.first)
+    }
+
+    /// The floodlight pole at the apron's −u end (`Params.floodlightModel`), turned so its
+    /// lamps face the point between the hangar's door and the fuel tank (or whichever of them
+    /// there is, or the apron's middle). Its footing's pad is a small concrete zone.
+    func floodlight(on apron: Structure, runway: Structure, side: Double, u apronU: Double,
+                    hangar: Structure?, tank: Structure?) -> [Structure] {
+        let p = params
+        guard let name = p.floodlightModel, let slab = apron.zones.first,
+              slab.halfLength > p.floodlightInset + 2, slab.halfWidth > p.floodlightAcross + 2 else { return [] }
+        let along = -slab.halfLength + p.floodlightInset
+        let across = side * p.floodlightAcross
+        let (x, y) = apron.world(u: along, v: across)
+        var targets: [(x: Double, y: Double)] = []
+        if let hangar, let shed = Hangar(hangar) { targets.append(hangar.world(u: 0, v: shed.doorSide * shed.depth / 2)) }
+        if let tank { targets.append((tank.x, tank.y)) }
+        if targets.isEmpty { targets.append((apron.x, apron.y)) }
+        let ax = targets.map(\.x).reduce(0, +) / Double(targets.count)
+        let ay = targets.map(\.y).reduce(0, +) / Double(targets.count)
+        // The model's front (+v) is 90° clockwise of its heading.
+        var heading = atan2(ax - x, ay - y) * 180 / Double.pi - 90
+        heading = (heading + 720).truncatingRemainder(dividingBy: 360)
+        let footing = 0.6
+        return [Structure(id: "floodlight", kind: "floodlight", x: x, y: y, heading: heading,
+                          elevation: runway.gradeHeight(u: apronU + along), slope: 0,
+                          zones: [StructureZone(name: "floodlight footing", halfLength: footing, halfWidth: footing,
+                                                surface: .concrete, plants: .none, graded: true)],
+                          properties: ["condition": apron.properties["condition"] ?? "abandoned", "upkeep": "1",
+                                       "model": name, "lamp": p.floodlightLamp])]
     }
 
     /// The fuel tank beside the hangar (`Params.fuelTankModel`), or none when there's no

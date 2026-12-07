@@ -149,7 +149,38 @@ enum Snapshots {
             views.append(look("fuel-tank-close", from: (6.5, 7.5), at: (1.5, 1), pitch: -6))
             views.append(look("fuel-farm", from: (10, 45), at: (-12, 0), pitch: 3))
         }
+        if let pole = IslandSource.bundle()?.structures().first(where: { $0.kind == "floodlight" }) {
+            // `floodlight` out on the apron in its beam, looking back at the pole and the hangar;
+            // `floodlight-pole` close under it, up at the lamps and the panel; `floodlight-apron`
+            // from beside it, along its beam over the apron to the hangar and the tank.
+            func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double)
+                -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = pole.world(u: from.u, v: from.v), b = pole.world(u: at.u, v: at.v)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                                pitch: pitch * radians), nil)
+            }
+            views.append(look("floodlight-pole", from: (-4, 6), at: (0, 0), pitch: 40))
+            views.append(look("floodlight-apron", from: (-3, -4), at: (0, 30), pitch: -4))
+            if let apron = IslandSource.bundle()?.structures().first(where: { $0.kind == "apron" }) {
+                // `floodlight` from the apron's runway side, back at the pole, the hangar's door
+                // and the tank (the hangar stands on the apron's far side from the runway).
+                let side: Double = (IslandSource.bundle()?.structures().first { $0.kind == "hangar" })
+                    .map { apron.local(x: $0.x, y: $0.y).v > 0 ? 1 : -1 } ?? 1
+                let a = apron.world(u: -35, v: -32 * side)
+                views.append(("floodlight", GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(pole.x - a.x, pole.y - a.y),
+                                                              pitch: 5 * radians), nil))
+            }
+        }
         return views
+    }
+
+    /// `--lamps off|hps|lps`: keep the floodlights dark, or light them with that lamp type.
+    static func configureLamps(_ renderer: TerrainRenderer) {
+        switch option("--lamps") {
+        case "off": renderer.lampsOff = true
+        case let name?: renderer.lampType = SodiumLamp(rawValue: name)
+        case nil: break
+        }
     }
 
     /// The automatic viewpoints (summit, ridge, coast, pali…) picked on `height`.
@@ -204,6 +235,7 @@ enum Snapshots {
             renderer.walkSpeed = option("--walk").flatMap(Double.init) ?? 0
             if option("--parallax") == "off" { renderer.parallax.x = 0 }
             if option("--bark-parallax") == "off" { renderer.barkParallax.x = 0 }
+            Snapshots.configureLamps(renderer)
             print("shadows: \(renderer.shadows.rawValue); antialiasing: \(renderer.antialiasing)")
             // Viewpoints are picked on the overview; the camera then stands on the full-detail ground.
             let height = try tiles.grid(level: tiles.overviewLevel())
@@ -250,6 +282,7 @@ enum Snapshots {
                     if let hour {
                         renderer.light = SunPath.light(hour: hour, day: day)
                         renderer.hour = hour
+                        renderer.day = day
                         // The same wind state for every viewpoint at a given hour.
                         renderer.clock = hour * 3600
                         let minutes = Int((hour * 60).rounded())

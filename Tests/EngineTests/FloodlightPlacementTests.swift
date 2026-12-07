@@ -1,0 +1,53 @@
+import XCTest
+import simd
+import IslandCore
+@testable import Engine
+
+/// The lamps of every structure whose model has spot lights, in world space for the renderer.
+final class FloodlightPlacementTests: XCTestCase {
+    func testLampsStandWhereTheirPoleStands() throws {
+        // Heading 90°: +u is east and the model's front (+v) faces south.
+        let pole = Structure(id: "floodlight-1", kind: "floodlight", x: 1000, y: 2000, heading: 90, elevation: 30,
+                             slope: 0, zones: [], properties: ["model": "floodlight-pole", "lamp": "lps"])
+        let model = try StructureModel.named("floodlight-pole")
+        let lamps = Floodlights.lamps([pole])
+        XCTAssertEqual(lamps.count, model.lamps.count)
+        for (lamp, local) in zip(lamps, model.lamps) {
+            XCTAssertEqual(lamp.type, .lowPressure)
+            XCTAssertEqual(Double(lamp.position.x), 1000 + local.position.x, accuracy: 1e-3)
+            XCTAssertEqual(Double(lamp.position.y), 2000 - local.position.y, accuracy: 1e-3)
+            XCTAssertEqual(Double(lamp.position.z), 30 + local.position.z, accuracy: 1e-3)
+            XCTAssertEqual(Double(lamp.direction.x), local.direction.x, accuracy: 1e-5)
+            XCTAssertEqual(Double(lamp.direction.y), -local.direction.y, accuracy: 1e-5)
+            XCTAssertEqual(Double(lamp.direction.z), local.direction.z, accuracy: 1e-5)
+            XCTAssertEqual(simd_length(lamp.direction), 1, accuracy: 1e-5)
+            // Facing south, down at the ground.
+            XCTAssertLessThan(lamp.direction.y, 0)
+            XCTAssertLessThan(lamp.direction.z, 0)
+        }
+        // A model without lights has none; unknown lamp types are high pressure.
+        let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
+                             zones: [], properties: ["model": "avgas-tank"])
+        XCTAssertTrue(Floodlights.lamps([tank]).isEmpty)
+        var other = pole
+        other.properties["lamp"] = "xenon"
+        XCTAssertEqual(Floodlights.lamps([other]).first?.type, .highPressure)
+    }
+
+    /// The lamps' light for the shaders: off by day (no cost), on at night with the lamp's
+    /// colour, a red glow straight after switching on.
+    func testUniformsFollowTheClock() throws {
+        let pole = Structure(id: "floodlight-1", kind: "floodlight", x: 0, y: 0, heading: 0, elevation: 0,
+                             slope: 0, zones: [], properties: ["model": "floodlight-pole", "lamp": "lps"])
+        let lights = Floodlights(structures: [pole])
+        XCTAssertEqual(lights.lamps.count, 2)
+        XCTAssertNil(lights.state(hour: 12, day: 288))
+        let night = try XCTUnwrap(lights.state(hour: 22, day: 288))
+        XCTAssertEqual(night.output, 1, accuracy: 1e-9)
+        let on = try XCTUnwrap(Photocell.switchOnHour(day: 288))
+        let start = try XCTUnwrap(lights.state(hour: on + 0.5 / 60, day: 288))
+        XCTAssertLessThan(start.output, 0.05)
+        XCTAssertLessThan(start.colour.y / start.colour.x, 0.1)
+        XCTAssertNil(Floodlights(structures: []).state(hour: 22, day: 288))
+    }
+}
