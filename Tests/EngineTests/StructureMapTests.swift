@@ -207,6 +207,27 @@ final class StructureMapTests: XCTestCase {
         XCTAssertEqual(lookup.sample(x: Float(x), y: Float(y)).upkeep, 0.8, accuracy: 1e-6)
     }
 
+    /// A Blender model stands in the building table too, so the sun rays look for its
+    /// shadows near it, but with no roof (door side 0): nothing under it counts as indoors.
+    func testModelsJoinTheBuildingTableWithoutARoof() {
+        let runway = structures[0]
+        let (x, y) = runway.world(u: 300, v: 95)
+        let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: x, y: y, heading: 61, elevation: 26, slope: 0,
+                             zones: [StructureZone(name: "pad", halfLength: 5, halfWidth: 5.5, surface: .concrete,
+                                                   plants: .none, graded: true)],
+                             properties: ["model": "avgas-tank"])
+        let lookup = StructureLookup(structures: structures + [tank])
+        XCTAssertEqual(lookup.buildings.count, 1)
+        let b = lookup.buildings[0]
+        XCTAssertEqual(b.a.x, Float(x), accuracy: 1e-3)
+        // Half extents round the model's centre, floor height, top (the vent cap, ~4.2 m).
+        XCTAssertEqual(b.b.x, 4.6, accuracy: 0.05)
+        XCTAssertGreaterThan(b.b.y, 4.0)
+        XCTAssertEqual(b.b.z, 26)
+        XCTAssertEqual(b.b.w, 4.2, accuracy: 0.1)
+        XCTAssertEqual(b.c, SIMD4(0, 0, 0, 0))
+    }
+
     /// How kept a structure is (0 abandoned … 1 maintained): its "upkeep" or "condition"
     /// property, else the lookup's default; every sample carries it, with the designators.
     func testUpkeepAndDesignators() {

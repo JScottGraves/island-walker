@@ -1,0 +1,268 @@
+import XCTest
+import simd
+@testable import IslandCore
+
+/// Models made in Blender (docs/models.md): .glb files read into a building mesh in a
+/// structure's frame, their materials from their names, their colliders as walker walls.
+final class StructureModelTests: XCTestCase {
+    /// A .glb holding one triangle under a translated node, in material `material` (colour
+    /// `colour`), and a unit-box collider node named COL_box at (`collider`) in glTF's frame.
+    func glb(material: String, colour: [Double], translation: [Double], collider: [Double]) -> Data {
+        // Triangle (glTF frame: y up): three positions, normals all +y, indices 0 1 2.
+        var bin = Data()
+        func floats(_ v: [Float]) { v.forEach { var f = $0; bin.append(Data(bytes: &f, count: 4)) } }
+        floats([0, 0, 0, 1, 0, 0, 0, 0, -1])                    // positions (36 B)
+        floats([0, 1, 0, 0, 1, 0, 0, 1, 0])                     // normals (36 B)
+        for i: UInt16 in [0, 1, 2] { var x = i; bin.append(Data(bytes: &x, count: 2)) }   // indices (6 B)
+        bin.append(contentsOf: [0, 0])                          // pad to 80
+        // Collider: a box from (-1,0,-1) to (1,1,1) (positions only, 8 corners, 12 triangles).
+        let boxStart = bin.count
+        var corners: [Float] = []
+        for x: Float in [-1, 1] { for y: Float in [0, 1] { for z: Float in [-1, 1] { corners += [x, y, z] } } }
+        floats(corners)                                         // 96 B
+        let boxIndices: [UInt16] = [0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1,
+                                    2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3]
+        let boxIndexStart = bin.count
+        for i in boxIndices { var x = i; bin.append(Data(bytes: &x, count: 2)) }
+        while bin.count % 4 != 0 { bin.append(0) }
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "scene": 0,
+            "scenes": [["nodes": [0, 1]]],
+            "nodes": [["name": "plate", "mesh": 0, "translation": translation],
+                      ["name": "COL_box", "mesh": 1, "translation": collider]],
+            "meshes": [["primitives": [["attributes": ["POSITION": 0, "NORMAL": 1], "indices": 2, "material": 0]]],
+                       ["primitives": [["attributes": ["POSITION": 3], "indices": 4, "material": 0]]]],
+            "materials": [["name": material, "pbrMetallicRoughness": ["baseColorFactor": colour]]],
+            "buffers": [["byteLength": bin.count]],
+            "bufferViews": [["buffer": 0, "byteOffset": 0, "byteLength": 36],
+                            ["buffer": 0, "byteOffset": 36, "byteLength": 36],
+                            ["buffer": 0, "byteOffset": 72, "byteLength": 6],
+                            ["buffer": 0, "byteOffset": boxStart, "byteLength": 96],
+                            ["buffer": 0, "byteOffset": boxIndexStart, "byteLength": boxIndices.count * 2]],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"],
+                          ["bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"],
+                          ["bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"],
+                          ["bufferView": 3, "componentType": 5126, "count": 8, "type": "VEC3"],
+                          ["bufferView": 4, "componentType": 5123, "count": boxIndices.count, "type": "SCALAR"]],
+        ]
+        var text = try! JSONSerialization.data(withJSONObject: json)
+        while text.count % 4 != 0 { text.append(0x20) }
+        var out = Data()
+        func word(_ w: UInt32) { var x = w; out.append(Data(bytes: &x, count: 4)) }
+        word(0x4654_6C67); word(2); word(UInt32(12 + 8 + text.count + 8 + bin.count))
+        word(UInt32(text.count)); word(0x4E4F_534A); out.append(text)
+        word(UInt32(bin.count)); word(0x004E_4942); out.append(bin)
+        return out
+    }
+
+    /// glTF's frame (x, y up, z) is Blender's (x, z, −y): +X along the structure's axis, Blender's
+    /// −Y (the model's front) towards +v, up up.
+    func testReadsATriangleIntoTheStructuresFrame() throws {
+        let model = try StructureModel(glb: glb(material: "paint_red.001", colour: [0.6, 0.05, 0.04, 1],
+                                                translation: [2, 0.5, 3], collider: [10, 0, 0]))
+        XCTAssertEqual(model.mesh.triangleCount, 1)
+        let p = model.mesh.vertices.map(\.position)
+        XCTAssertEqual(Set(p.map { [$0.x, $0.y, $0.z] }), [[2, 3, 0.5], [3, 3, 0.5], [2, 2, 0.5]])
+        for v in model.mesh.vertices {
+            XCTAssertEqual(v.normal, SIMD3(0, 0, 1))
+            XCTAssertEqual(v.material, .paint)
+            XCTAssertEqual(v.colour.x, 0.6, accuracy: 1e-6)
+            XCTAssertEqual(v.colour.y, 0.05, accuracy: 1e-6)
+            // A flat floor: the pattern lies along u and v, in metres.
+            XCTAssertEqual(v.uv, SIMD2(v.position.x, v.position.y))
+        }
+        // Still wound counter-clockwise seen from where its normal points, in a right-handed
+        // frame (u, −v, z) like the world's (east, north, up) after the structure's turn.
+        let flip = SIMD3<Float>(1, -1, 1)
+        let a = p[Int(model.mesh.indices[0])] * flip, b = p[Int(model.mesh.indices[1])] * flip,
+            c = p[Int(model.mesh.indices[2])] * flip
+        XCTAssertGreaterThan(simd_dot(simd_cross(b - a, c - a), SIMD3(0, 0, 1)), 0)
+    }
+
+    func testCollidersAreWallsNotTriangles() throws {
+        let model = try StructureModel(glb: glb(material: "concrete", colour: [1, 1, 1, 1], translation: [0, 0, 0],
+                                                collider: [10, 0, -4]))
+        XCTAssertEqual(model.mesh.triangleCount, 1)
+        XCTAssertEqual(model.colliders.count, 1)
+        let box = model.colliders[0]
+        // x 9…11 → u; z −5…−3 → v.
+        XCTAssertEqual(box.lo, SIMD2(9, -5))
+        XCTAssertEqual(box.hi, SIMD2(11, -3))
+        let walls = model.walls()
+        XCTAssertEqual(walls.count, 4)
+        XCTAssertLessThan(walls.map { $0.distance(u: 9, v: -4) }.min()!, 1e-9)
+        XCTAssertGreaterThan(walls.map { $0.distance(u: 10, v: -4) }.min()!, 0.9)
+    }
+
+    func testMaterialsFromTheirNames() {
+        XCTAssertEqual(StructureModel.material(named: "concrete"), .concrete)
+        XCTAssertEqual(StructureModel.material(named: "steel.002"), .steel)
+        XCTAssertEqual(StructureModel.material(named: "galvanised"), .galvanised)
+        XCTAssertEqual(StructureModel.material(named: "rubber_hose"), .rubber)
+        XCTAssertEqual(StructureModel.material(named: "block"), .block)
+        XCTAssertEqual(StructureModel.material(named: "Paint_Blue"), .paint)
+        // Anything else is paint in its own colour.
+        XCTAssertEqual(StructureModel.material(named: "Material"), .paint)
+    }
+
+    func testRejectsWhatIsNotAGLB() {
+        XCTAssertThrowsError(try StructureModel(glb: Data("not a model".utf8)))
+    }
+
+    /// The airfield's fuel tank, as built by models/avgas_tank.py.
+    func testAvgasTankModel() throws {
+        let model = try StructureModel.named("avgas-tank")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 2000)
+        XCTAssertLessThan(model.mesh.triangleCount, 20000)
+        let materials = Set(model.mesh.vertices.map(\.material))
+        XCTAssertEqual(materials, [.paint, .concrete, .steel, .galvanised, .rubber])
+        let p = model.mesh.vertices.map(\.position)
+        let lo = p.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        // A 9.2 × 5.2 m dike, the dispenser in front of it (+v), the vent cap about 4.2 m up,
+        // footings 0.4 m down.
+        XCTAssertEqual(lo.x, -4.6, accuracy: 0.05)
+        XCTAssertEqual(hi.x, 4.6, accuracy: 0.05)
+        XCTAssertEqual(lo.y, -2.6, accuracy: 0.05)
+        XCTAssertGreaterThan(hi.y, 4.0)
+        XCTAssertLessThan(hi.y, 5.0)
+        XCTAssertEqual(hi.z, 4.2, accuracy: 0.1)
+        XCTAssertEqual(lo.z, -0.4, accuracy: 0.01)
+        for v in model.mesh.vertices { XCTAssertEqual(simd_length(v.normal), 1, accuracy: 1e-3) }
+        // The dike and the dispenser fend the walker off.
+        XCTAssertEqual(model.colliders.count, 2)
+        XCTAssertEqual(model.walls().count, 8)
+        // Loaded once.
+        XCTAssertEqual(try StructureModel.named("avgas-tank").mesh.triangleCount, model.mesh.triangleCount)
+        XCTAssertThrowsError(try StructureModel.named("no-such-model"))
+    }
+
+    /// A .glb with a spot light (KHR_lights_punctual, pointing along its node's −z) tilted
+    /// 60° down towards glTF's −z, and a SUN_panel node 10 m up holding one triangle 1 m in
+    /// front of it (glTF +z, the model's front).
+    func lampGLB() -> Data {
+        var bin = Data()
+        func floats(_ v: [Float]) { v.forEach { var f = $0; bin.append(Data(bytes: &f, count: 4)) } }
+        floats([-0.1, 0, 1, 0.1, 0, 1, 0, 0.1, 1])              // positions (36 B), 1 m in front (+z)
+        floats([0, 0, 1, 0, 0, 1, 0, 0, 1])                     // normals (36 B), facing front
+        let s = Float(sin(-Double.pi / 6)), c = Float(cos(-Double.pi / 6))
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "extensionsUsed": ["KHR_lights_punctual"],
+            "extensions": ["KHR_lights_punctual": ["lights": [
+                ["type": "spot", "name": "LAMP_left", "color": [1, 0.5, 0.1], "intensity": 100,
+                 "spot": ["innerConeAngle": 0.4, "outerConeAngle": 0.8]],
+                ["type": "point", "name": "fill"]]]],
+            "scene": 0,
+            "scenes": [["nodes": [0, 1, 3]]],
+            "nodes": [["name": "LAMP_left", "translation": [1, 9, 2], "rotation": [Double(s), 0, 0, Double(c)],
+                       "extensions": ["KHR_lights_punctual": ["light": 0]]],
+                      ["name": "SUN_panel", "translation": [0, 10, 0], "children": [2]],
+                      ["name": "cells", "mesh": 0],
+                      ["name": "fill", "extensions": ["KHR_lights_punctual": ["light": 1]]]],
+            "meshes": [["primitives": [["attributes": ["POSITION": 0, "NORMAL": 1], "material": 0]]]],
+            "materials": [["name": "solar", "pbrMetallicRoughness": ["baseColorFactor": [0.1, 0.1, 0.3, 1]]]],
+            "buffers": [["byteLength": bin.count]],
+            "bufferViews": [["buffer": 0, "byteOffset": 0, "byteLength": 36],
+                            ["buffer": 0, "byteOffset": 36, "byteLength": 36]],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"],
+                          ["bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"]],
+        ]
+        var text = try! JSONSerialization.data(withJSONObject: json)
+        while text.count % 4 != 0 { text.append(0x20) }
+        var out = Data()
+        func word(_ w: UInt32) { var x = w; out.append(Data(bytes: &x, count: 4)) }
+        word(0x4654_6C67); word(2); word(UInt32(12 + 8 + text.count + 8 + bin.count))
+        word(UInt32(text.count)); word(0x4E4F_534A); out.append(text)
+        word(UInt32(bin.count)); word(0x004E_4942); out.append(bin)
+        return out
+    }
+
+    /// Spot lights in the model are its lamps, in the structure's frame; other lights aren't.
+    func testSpotLightsAreLamps() throws {
+        let model = try StructureModel(glb: lampGLB())
+        XCTAssertEqual(model.lamps.count, 1)
+        let lamp = model.lamps[0]
+        XCTAssertEqual(lamp.name, "LAMP_left")
+        // glTF (1, 9, 2) → (u 1, v 2, up 9).
+        XCTAssertEqual(lamp.position.x, 1, accuracy: 1e-9)
+        XCTAssertEqual(lamp.position.y, 2, accuracy: 1e-9)
+        XCTAssertEqual(lamp.position.z, 9, accuracy: 1e-9)
+        // −z turned 60° down: glTF (0, −0.866, −0.5) → (u 0, v −0.5, up −0.866).
+        XCTAssertEqual(lamp.direction.x, 0, accuracy: 1e-6)
+        XCTAssertEqual(lamp.direction.y, -0.5, accuracy: 1e-6)
+        XCTAssertEqual(lamp.direction.z, -0.866025, accuracy: 1e-6)
+        XCTAssertEqual(lamp.innerCone, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(lamp.outerCone, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(StructureModel.material(named: "solar"), .solar)
+        XCTAssertEqual(StructureModel.material(named: "lamp_glass"), .lamp)
+    }
+
+    /// Nodes named SUN_… turn about their own origin so their front faces the equator (south,
+    /// on a northern island) whichever way their structure is turned.
+    func testSunNodesFaceSouth() throws {
+        for heading in [0.0, 37, 90, 200, 300] {
+            let s = Structure(id: "pole", kind: "floodlight", x: 500, y: 700, heading: heading, elevation: 0, slope: 0,
+                              zones: [], properties: [:])
+            let model = try StructureModel(glb: lampGLB()).turned(for: s)
+            let p = model.mesh.vertices.map(\.position)
+            let centre = p.reduce(SIMD3<Float>.zero, +) / Float(p.count)
+            let w = s.world(u: Double(centre.x), v: Double(centre.y))
+            // 1 m south of the pivot (straight above the origin), still 10 m up.
+            XCTAssertEqual(w.x - 500, 0, accuracy: 1e-4, "heading \(heading)")
+            XCTAssertEqual(w.y - 700, -1, accuracy: 1e-4, "heading \(heading)")
+            XCTAssertEqual(Double(centre.z), 10 + 0.1 / 3, accuracy: 1e-5)
+            // Its normal turned with it: facing south.
+            for v in model.mesh.vertices {
+                let n = v.normal
+                let east = Double(n.x) * s.axis.x + Double(n.y) * s.axis.y
+                let north = Double(n.x) * s.axis.y - Double(n.y) * s.axis.x
+                XCTAssertEqual(east, 0, accuracy: 1e-5)
+                XCTAssertEqual(north, -1, accuracy: 1e-5)
+            }
+            // The lamp isn't under a SUN_ node: it stays.
+            XCTAssertEqual(model.lamps[0].position.y, 2, accuracy: 1e-9)
+        }
+    }
+
+    /// The apron floodlight, as built by models/floodlight_pole.py: two floodlights splayed
+    /// apart and tipped down at the front, a solar panel on top.
+    func testFloodlightPoleModel() throws {
+        let model = try StructureModel.named("floodlight-pole")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 500)
+        XCTAssertLessThan(model.mesh.triangleCount, 5000)
+        XCTAssertEqual(Set(model.mesh.vertices.map(\.material)), [.concrete, .galvanised, .paint, .lamp, .solar, .rubber])
+        XCTAssertEqual(model.lamps.map(\.name).sorted(), ["LAMP_left", "LAMP_right"])
+        for lamp in model.lamps {
+            let side: Double = lamp.name == "LAMP_left" ? -1 : 1
+            XCTAssertEqual(lamp.position.x, side * 0.6, accuracy: 0.15)
+            XCTAssertEqual(lamp.position.z, 8.4, accuracy: 0.2)
+            // Forward (+v), tipped 20° down, splayed 32° out.
+            XCTAssertEqual(lamp.direction.z, -sin(20 * Double.pi / 180), accuracy: 1e-3)
+            XCTAssertEqual(atan2(lamp.direction.x, lamp.direction.y) * 180 / Double.pi, side * 32, accuracy: 0.1)
+            XCTAssertEqual(lamp.outerCone, 55 * Double.pi / 180, accuracy: 1e-3)
+            XCTAssertLessThan(lamp.innerCone, lamp.outerCone)
+        }
+        let p = model.mesh.vertices.map(\.position)
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(hi.z, 10.1, accuracy: 0.15)
+        XCTAssertEqual(model.colliders.count, 1)
+        // The panel's cells face up and to the front before turning (22° tilt).
+        let cells = model.mesh.vertices.filter { $0.material == .solar && $0.normal.z > 0.5 }
+        XCTAssertFalse(cells.isEmpty)
+        for c in cells {
+            XCTAssertEqual(Double(c.normal.z), cos(22 * Double.pi / 180), accuracy: 1e-3)
+            XCTAssertEqual(Double(c.normal.y), sin(22 * Double.pi / 180), accuracy: 1e-3)
+        }
+    }
+
+    func testStructuresNameTheirModel() throws {
+        let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
+                             zones: [], properties: ["model": "avgas-tank"])
+        XCTAssertNotNil(try StructureModel(tank))
+        let runway = Structure(id: "airstrip-1", kind: "airstrip", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
+                               zones: [])
+        XCTAssertNil(try StructureModel(runway))
+    }
+}

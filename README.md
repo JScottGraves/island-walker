@@ -18,6 +18,7 @@ How the system works today, with diagrams, is in [`docs/architecture/index.html`
 | `Engine` | Metal renderer (currently one whole-island mesh; streaming LOD comes next) |
 | `Walker` | First-person controller on the heightfield |
 | `IslandApp` | macOS app window |
+| `models/` | Blender sources and build scripts for props placed as structures (exported to `IslandCore/Models/*.glb`; see [`docs/models.md`](docs/models.md)) |
 
 ## Try it
 

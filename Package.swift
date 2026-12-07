@@ -10,7 +10,8 @@ let package = Package(
         .executable(name: "floragen", targets: ["FloraGen"]),
     ],
     targets: [
-        .target(name: "IslandCore"),
+        // Models/: structures modelled in Blender (models/, docs/models.md), as .glb.
+        .target(name: "IslandCore", resources: [.copy("Models")]),
         .target(name: "IslandGen", dependencies: ["IslandCore"]),
         // Not named "islandgen": macOS file systems are case-insensitive, so its build
         // directory would collide with the IslandGen library's.

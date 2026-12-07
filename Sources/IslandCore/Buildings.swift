@@ -22,6 +22,17 @@ public enum BuildingMaterial: Int, Sendable {
     case concrete = 3
     /// Rusted steel sections: window frames, door tracks.
     case steel = 4
+    /// Painted steel in the vertex's colour, chalked and chipped by the sun and salt (models
+    /// from Blender: StructureModel).
+    case paint = 5
+    /// Galvanised steel: pipes and vents, dull grey with white rust.
+    case galvanised = 6
+    /// Black rubber: hoses.
+    case rubber = 7
+    /// A solar panel's face: dark blue cells under glass, a silver grid between them.
+    case solar = 8
+    /// A lamp's glass: lit from inside by the floodlights when they're on (Floodlights).
+    case lamp = 9
 }
 
 /// Triangles in a building's own frame: u along its structure's axis, v across it (+v right
@@ -32,6 +43,8 @@ public struct BuildingMesh: Sendable {
         public var normal: SIMD3<Float>
         public var uv: SIMD2<Float>
         public var material: BuildingMaterial
+        /// The paint's colour (linear RGB), for `paint`.
+        public var colour: SIMD3<Float> = SIMD3(1, 1, 1)
     }
     public var vertices: [Vertex] = []
     public var indices: [UInt32] = []
