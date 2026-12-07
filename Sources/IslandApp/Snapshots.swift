@@ -29,7 +29,7 @@ import Walker
 /// fades as in the running app). `--sequence N,STEP` renders N frames STEP seconds apart from
 /// each time, history kept as the app keeps it (app-NAME-HHMM-fNNN.png; for motion and flicker).
 /// `--walk V` walks the camera along its view at V m/s through a sequence (for popping).
-/// Each view's GPU frame time is printed and written to timings.csv.
+/// Each view's GPU frame time, and its passes timed one by one, are printed and written to timings.csv.
 enum Snapshots {
     static func option(_ name: String) -> String? {
         let args = CommandLine.arguments
@@ -290,7 +290,7 @@ enum Snapshots {
             let height = try tiles.grid(level: tiles.overviewLevel())
             let dims = option("--size")?.split(separator: "x").compactMap { Int($0) } ?? []
             let (width, rows) = dims.count == 2 ? (dims[0], dims[1]) : (1280, 720)
-            var timings = "view,time,gpu_ms,depth_ms,clouds_ms,shade_ms,nodes,tiles,trees,tree_tris\n"
+            var timings = "view,time,gpu_ms,depth_ms,clouds_ms,shade_ms,nodes,tiles,trees,tree_tris,rays_ms,lamps_ms,surfaces_ms,post_ms\n"
             let day = option("--day").flatMap { Int($0) } ?? SunPath.defaultDay
             let hours = option("--time")?.split(separator: ",").compactMap { Double($0) } ?? []
             let only = option("--views")?.split(separator: ",").map(String.init)
@@ -360,17 +360,20 @@ enum Snapshots {
                     let url = out.appendingPathComponent(name + ".png")
                     try Data(PNG.encode(rgb: rgb, width: width, height: rows)).write(to: url)
                     let s = renderer.stats
-                    let passes = s.passMilliseconds.count == 3 ? s.passMilliseconds : [0, 0, 0]
-                    print(String(format: "wrote %@ (GPU %.1f ms: depth %.1f, clouds %.1f, shading %.1f; %d nodes, %d tiles, %d trees, %.1fM tree tris; shadow casters %@)",
-                                 url.path, s.gpuMilliseconds, passes[0], passes[1], passes[2], s.nodes, s.residentTiles,
+                    // Depth, clouds, then the shading: sun rays, lamps, surfaces and the resolve.
+                    let p = s.passMilliseconds.count == 6 ? s.passMilliseconds : Array(repeating: 0, count: 6)
+                    let shading = p[2...].reduce(0, +)
+                    print(String(format: "wrote %@ (GPU %.1f ms: depth %.1f, clouds %.1f, shading %.1f = rays %.1f + lamps %.1f + surfaces %.1f + resolve %.1f; %d nodes, %d tiles, %d trees, %.1fM tree tris; shadow casters %@)",
+                                 url.path, s.gpuMilliseconds, p[0], p[1], shading, p[2], p[3], p[4], p[5], s.nodes, s.residentTiles,
                                  s.floraInstances, Double(s.floraTriangles) / 1e6,
                                  s.shadowCasters.map { String(format: "%d/%.1fM", $0.instances, Double($0.triangles) / 1e6) }
                                      .joined(separator: " ")))
                     if s.coverBlades != (0, 0) { print("  cover blades \(s.coverBlades.0) + \(s.coverBlades.1)") }
                     print("  ocean nodes \(s.oceanNodes)")
-                    timings += String(format: "%@,%@,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d\n", view.name, hour.map { String($0) } ?? "reference",
-                                      s.gpuMilliseconds, passes[0], passes[1], passes[2], s.nodes, s.residentTiles,
-                                      s.floraInstances, s.floraTriangles)
+                    timings += String(format: "%@,%@,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f\n", view.name,
+                                      hour.map { String($0) } ?? "reference",
+                                      s.gpuMilliseconds, p[0], p[1], shading, s.nodes, s.residentTiles,
+                                      s.floraInstances, s.floraTriangles, p[2], p[3], p[4], p[5])
                 }
             }
             try timings.write(to: out.appendingPathComponent("timings.csv"), atomically: true, encoding: .utf8)

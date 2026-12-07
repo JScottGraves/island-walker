@@ -198,7 +198,7 @@ kernel void coverGenerate(constant Uniforms &u [[buffer(0)]],
             if (joint < open + 0.05) weeds = grown;
             weeds = max(weeds, smoothstep(-0.2, 0.3, concreteEdgeLoss(built.uv, structureSeed(z), z, built.upkeep)));
         } else {
-            PavementCracks k = pavementCracks(q, built.upkeep, 0.0);
+            PavementCracks k = pavementCracks(q, built.upkeep, 0.0, false);
             float grown = smoothstep(0.35, 0.6, coverNoise(q / 2.9 + 6.6)) * (0.5 + 0.5 * k.heavy);
             if (k.distance < k.halfWidth + 0.06) weeds = grown;
             if (k.pothole > 0.3) weeds = max(weeds, 0.5);

@@ -146,8 +146,9 @@ public final class TerrainRenderer {
         let resolved: [MTLTexture]
         let depth: MTLTexture
         /// With ray tracing: each pixel's surface position and normal, and its sun visibility;
-        /// with lamps as well, their light on it (lampLight).
-        let surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?
+        /// with lamps as well, their light on it (lampLight), and which lamps the buildings hide
+        /// from every other pixel's 2×2 block (lampMasks, half size).
+        let surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
         let clouds: MTLTexture, cloudDistance: MTLTexture
         let history: [MTLTexture], historyDistance: [MTLTexture]
     }
@@ -803,6 +804,13 @@ public final class TerrainRenderer {
 
     /// Number of frames a snapshot renders at one camera so the cloud history converges.
     public static let snapshotFrames = 24
+    /// The passes a snapshot times one by one (`Stats.passMilliseconds`, in this order): the
+    /// frame's setup (fine detail, tree scatter and shadow maps, the sea's waves) with the depth
+    /// prepass, the clouds, the sun's shadow rays, the lamps' rays, the shading of every surface,
+    /// and the antialiasing resolve with the present.
+    /// How near a lamp (m) the camera must be for its shadow rays to be shared over 2×2 blocks.
+    static let lampShareRange = 30.0
+    public static let timedPasses = ["depth", "clouds", "rays", "lamps", "surfaces", "post"]
 
     /// Renders a view offscreen and returns it as 8-bit RGB, top row first: `snapshotFrames`
     /// frames at the same camera, so the clouds look as they do in the running app.
@@ -839,8 +847,8 @@ public final class TerrainRenderer {
             stats.shadowCasters = flora?.casterCounts() ?? []
             stats.coverBlades = groundCover?.lastDrawn ?? (0, 0)
         }
-        let passes = (0..<3).compactMap { _ in queue.makeCommandBuffer() }
-        if passes.count == 3 {
+        let passes = (0..<TerrainRenderer.timedPasses.count).compactMap { _ in queue.makeCommandBuffer() }
+        if passes.count == TerrainRenderer.timedPasses.count {
             encode(passes, color: color, eye: eye, forward: forward)
             stats.passMilliseconds = passes.map { pass in
                 pass.commit()
@@ -997,8 +1005,14 @@ public final class TerrainRenderer {
             d.storageMode = .private
             return device.makeTexture(descriptor: d)
         }
-        var surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?
+        var surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
         if lampLightPipeline != nil {
+            let m = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Uint, width: (width + 1) / 2,
+                                                             height: (height + 1) / 2, mipmapped: false)
+            m.usage = [.shaderRead, .shaderWrite]
+            m.storageMode = .private
+            lampMasks = device.makeTexture(descriptor: m)
+            if lampMasks == nil { return nil }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
             d.usage = [.shaderRead, .shaderWrite]
             d.storageMode = .private
@@ -1024,6 +1038,7 @@ public final class TerrainRenderer {
         return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
                        drawableWidth: drawableWidth, drawableHeight: drawableHeight,
                        color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, lamp: lamp,
+                       lampMasks: lampMasks,
                        clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
     }
 
@@ -1138,8 +1153,10 @@ public final class TerrainRenderer {
     /// the shading pass go one into each, so each can be timed on its own.
     private func encode(_ cmds: [MTLCommandBuffer], color: MTLTexture, eye: SIMD3<Double>, forward: SIMD3<Float>,
                         synchronousStreaming: Bool = false) {
-        let cmd = cmds[0]
-        let cloudCmd = cmds[Swift.min(1, cmds.count - 1)], shadeCmd = cmds[Swift.min(2, cmds.count - 1)]
+        // One command buffer for the frame, or one per pass to time them apart (`timedPasses`).
+        func buffer(_ k: Int) -> MTLCommandBuffer { cmds[Swift.min(k, cmds.count - 1)] }
+        let cmd = buffer(0), cloudCmd = buffer(1), raysCmd = buffer(2), lampsCmd = buffer(3), shadeCmd = buffer(4),
+            postCmd = buffer(5)
         // Only the temporal modes finish the frame in a texture of their own that can be upscaled.
         let output = TerrainRenderer.internalSize(width: color.width, height: color.height,
                                                   maxPixels: presentPipeline == nil ? nil : maxDrawnPixels)
@@ -1277,7 +1294,7 @@ public final class TerrainRenderer {
         // 3. Sun rays from every terrain pixel (after the cloud shadow map, which skips them
         // under thick cloud).
         if let sunShadowPipeline, let terrainAccel, let surface = targets.surface, let sun = targets.sun,
-           let rays = shadeCmd.makeComputeCommandEncoder() {
+           let rays = raysCmd.makeComputeCommandEncoder() {
             rays.label = "sun rays"
             rays.setComputePipelineState(sunShadowPipeline)
             rays.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -1305,16 +1322,29 @@ public final class TerrainRenderer {
 
         // The floodlights' light on every pixel's surface, at night.
         let lampsLit = u.lampLight.w > 0.5
-        if lampsLit, let lampLightPipeline, let surface = targets.surface, let lamp = targets.lamp,
-           let enc = shadeCmd.makeComputeCommandEncoder() {
+        if lampsLit, let lampLightPipeline, let surface = targets.surface, let lamp = targets.lamp, let masks = targets.lampMasks,
+           let enc = lampsCmd.makeComputeCommandEncoder() {
             enc.label = "lamps"
             enc.setComputePipelineState(lampLightPipeline)
             enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-            enc.setTextures([surface, targets.depth, lamp], range: 0..<3)
+            enc.setTextures([surface, targets.depth, lamp, masks], range: 0..<4)
             if let buildings, let accel = buildings.accel {
                 enc.setAccelerationStructure(accel, bufferIndex: 4)
                 var origin = buildings.accelOrigin
                 enc.setBytes(&origin, length: 12, index: 5)
+            }
+            // Within kLampShareRange of a lamp its shadow rays pass close to its building's
+            // triangles and cost the most (10 ms at the pilot shack's door at 1440p): trace them
+            // at one pixel per 2×2 block, then the rest, sharing them where they agree. Further
+            // off, one pass is cheaper than the two passes' reads (0.8 against 2.8 ms on the runway).
+            let nearest = floodlights.lamps.map { simd_distance(SIMD3<Double>($0.position), eye) }.min() ?? .infinity
+            var pass: UInt32 = nearest < TerrainRenderer.lampShareRange ? 0 : 2
+            enc.setBytes(&pass, length: 4, index: 2)
+            if pass == 0 {
+                enc.dispatchThreads(MTLSize(width: (width + 1) / 2, height: (height + 1) / 2, depth: 1),
+                                    threadsPerThreadgroup: group)
+                pass = 1
+                enc.setBytes(&pass, length: 4, index: 2)
             }
             enc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
             enc.endEncoding()
@@ -1404,12 +1434,12 @@ public final class TerrainRenderer {
             scaler.motionVectorScaleY = Float(height)
             scaler.isDepthReversed = false
             scaler.reset = !historyValid
-            scaler.encode(commandBuffer: shadeCmd)
+            scaler.encode(commandBuffer: postCmd)
             let present = MTLRenderPassDescriptor()
             present.colorAttachments[0].texture = color
             present.colorAttachments[0].loadAction = .dontCare
             present.colorAttachments[0].storeAction = .store
-            guard let enc = shadeCmd.makeRenderCommandEncoder(descriptor: present) else { return }
+            guard let enc = postCmd.makeRenderCommandEncoder(descriptor: present) else { return }
             enc.label = "present"
             enc.setRenderPipelineState(presentPipeline)
             enc.setFragmentBytes(&drawableSize, length: 8, index: 0)
@@ -1417,7 +1447,7 @@ public final class TerrainRenderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         } else if let taaPipeline, let drawn = targets.color, let motion = targets.motion, let presentPipeline,
-                  let resolve = shadeCmd.makeComputeCommandEncoder() {
+                  let resolve = postCmd.makeComputeCommandEncoder() {
             // 5. Or our own resolve: this frame blended into the history along each pixel's motion.
             let history = targets.resolved[historyIndex], output = targets.resolved[1 - historyIndex]
             resolve.label = "taa"
@@ -1433,7 +1463,7 @@ public final class TerrainRenderer {
             present.colorAttachments[0].texture = color
             present.colorAttachments[0].loadAction = .dontCare
             present.colorAttachments[0].storeAction = .store
-            guard let enc = shadeCmd.makeRenderCommandEncoder(descriptor: present) else { return }
+            guard let enc = postCmd.makeRenderCommandEncoder(descriptor: present) else { return }
             enc.label = "present"
             enc.setRenderPipelineState(presentPipeline)
             enc.setFragmentBytes(&drawableSize, length: 8, index: 0)
