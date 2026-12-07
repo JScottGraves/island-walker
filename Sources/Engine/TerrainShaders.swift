@@ -1134,6 +1134,22 @@ float pavementDepth(PavementCracks k) {
 // The depth alone needs no hairlines (they are painted, not cut).
 float pavementDepth(float2 q, float upkeep, float footprint) { return pavementDepth(pavementCracks(q, upkeep, footprint, false)); }
 
+// The cracks `offset` from where k was looked up (with slopes): its crack and pothole followed
+// along their slopes, a few centimetres being too short for them to bend or another crack to
+// take over, mostly (PavementReliefTests). What the depth march and the sun in the cracks
+// step through, and what shades the point the march finds, instead of a look-up of the whole
+// crack pattern each time. The rest (width, hairlines) stays as it was at k.
+PavementCracks pavementCracksAlong(PavementCracks k, float2 offset) {
+    k.side += dot(k.slope, offset);
+    if (k.halfWidth > 0.0) k.distance = abs(k.side);
+    if (k.pit > 0.0) {
+        k.edge += dot(k.edgeSlope, offset);
+        k.pothole = k.edge > 0.0 ? smoothstep(0.02, 0.12, k.edge) : 0.0;
+    }
+    return k;
+}
+float pavementDepth(PavementCracks k, float2 offset) { return pavementDepth(pavementCracksAlong(k, offset)); }
+
 // Parallax through the paving's cracks and potholes near the camera. dir: the view ray's
 // run across the paving per metre it drops, in the structure's (along, across) axes;
 // returns the shift of q to where the ray meets the broken paving, and through `depthOut`
@@ -1146,18 +1162,19 @@ constant float kPavementReach = 6.0;
 float2 pavementParallax(float2 q, float2 dir, float upkeep, float footprint, float jitter, thread float &depthOut,
                         thread PavementCracks &start) {
     depthOut = 0.0;
-    start = pavementCracks(q, upkeep, footprint);
+    start = pavementCracks(q, upkeep, footprint, true, true);
     float d0 = pavementDepth(start);
     if (d0 <= 0.0) return 0.0;
-    // Down through the opening in even drops to the deepest the paving goes.
-    const int count = 8;
+    // Down through the opening in even drops to the deepest the paving goes (cheap steps:
+    // the crack followed along its slope).
+    const int count = 16;
     float dt = kPavementDepth / float(count);
     float t = dt * jitter, prevT = 0.0, prevGap = d0;
     float gap = d0 - t;
     for (int i = 0; i < count && gap > 0.0; i++) {
         prevT = t; prevGap = gap;
         t += dt;
-        gap = pavementDepth(q + dir * t, upkeep, footprint) - t;   // the ray above the paving while positive
+        gap = pavementDepth(start, dir * t) - t;   // the ray above the paving while positive
     }
     if (gap > 0.0) { depthOut = t; return dir * t; }
     float hitT = mix(prevT, t, prevGap / max(prevGap - gap, 1e-5));
@@ -1165,16 +1182,17 @@ float2 pavementParallax(float2 q, float2 dir, float upkeep, float footprint, flo
     return dir * hitT;
 }
 
-// Sun on a point `depth` metres down in an opening: blocked where the paving beside it rises
-// over the ray towards the sun (sunDir: run per metre risen, in the structure's axes).
-float pavementSun(float2 q, float depth, float2 sunDir, float upkeep, float footprint) {
+// Sun on a point `depth` metres down in an opening, `shift` from where `start` was looked up
+// (pavementParallax's): blocked where the paving beside it rises over the ray towards the sun
+// (sunDir: run per metre risen, in the structure's axes).
+float pavementSun(PavementCracks start, float2 shift, float depth, float2 sunDir) {
     if (depth <= 0.002) return 1.0;
     float block = 0.0;
-    const int count = 2;
+    const int count = 6;
     for (int i = 1; i <= count; i++) {
         float rise = depth * (float(i) - 0.5) / float(count);
         float above = depth - rise;                        // the ray's depth there
-        float ground = pavementDepth(q + sunDir * rise, upkeep, footprint);
+        float ground = pavementDepth(start, shift + sunDir * rise);
         // A few millimetres' allowance, so the wall the point sits on doesn't shade itself.
         block = max(block, saturate((above - ground - 0.003) / 0.006));
     }
@@ -1220,7 +1238,9 @@ float3 builtSurface(int surface, StructureSample s, StructureZoneGPU z, float3 w
             // Fades out as a pixel grows towards a slot's width, before the depth reads as a dark line.
             fade *= 1.0 - smoothstep(0.012, 0.035, slotFootprint);
             float2 shift = fade * pavementParallax(q, dir, s.upkeep, footprint, jitter, sunk, cracksAtQ);
-            haveCracks = all(shift == 0.0);
+            // Shaded where the march came out: the cracks there followed from here.
+            cracksAtQ = pavementCracksAlong(cracksAtQ, shift);
+            haveCracks = true;
             sunk *= fade;
             q += shift;
             s.uv += shift;
@@ -1229,7 +1249,7 @@ float3 builtSurface(int surface, StructureSample s, StructureZoneGPU z, float3 w
                 float2 sunDir = float2(dot(l.xy, axis), dot(l.xy, across)) / l.z;
                 float sunReach = length(sunDir);
                 if (sunReach > kPavementReach) sunDir *= kPavementReach / sunReach;
-                sun = mix(1.0, pavementSun(q, sunk, sunDir, s.upkeep, footprint), relief.shadow);
+                sun = mix(1.0, pavementSun(cracksAtQ, 0.0, sunk, sunDir), relief.shadow);
             }
         }
     }

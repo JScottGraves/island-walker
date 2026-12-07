@@ -406,6 +406,22 @@ float structureNoise(float2 q) {
     return mix(mix(v[0], v[1], f.x), mix(v[2], v[3], f.x), f.y);
 }
 
+// structureNoise and its gradient (per unit of q).
+float structureNoise(float2 q, thread float2 &gradient) {
+    float2 i = floor(q), f = q - i;
+    float2 u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+    float v[4];
+    for (int k = 0; k < 4; k++) {
+        float2 c = i + float2(float(k & 1), float(k >> 1));
+        uint h = uint(int(c.x)) * 0x9e3779b1u ^ uint(int(c.y)) * 0x85ebca77u;
+        h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12;
+        v[k] = float(h & 0xffffu) / 65535.0;
+    }
+    float a = mix(v[0], v[1], u.x), b = mix(v[2], v[3], u.x);
+    gradient = float2(du.x * mix(v[1] - v[0], v[3] - v[2], u.y), du.y * (b - a));
+    return mix(a, b, u.y);
+}
+
 // How much of the ground at xy is a structure's mown grass (0…1): all of its graded
 // grass zones, thinning out over a couple of metres across their outer edge with a ragged,
 // mower-cut line instead of a ruled one. 0 on pavement and away from structures.
@@ -428,7 +444,9 @@ float structureUnit(uint h) { return float(h >> 8) * (1.0 / 16777216.0); }
 
 // Distance from q (in cells) to the nearest border of a jittered Voronoi tiling, the
 // nearest cell, and a 0…1 hash of the border's cell pair (to keep some borders uncracked).
-float voronoiBorder(float2 q, uint salt, thread int2 &cellOut, thread float &pairHash) {
+// `normalOut`: the border's unit normal, pointing from the nearest site's cell across it (the
+// distance falls along it).
+float voronoiBorder(float2 q, uint salt, thread int2 &cellOut, thread float &pairHash, thread float2 &normalOut) {
     int2 c0 = int2(floor(q));
     float best = 1e9;
     float2 site = 0.0;
@@ -453,9 +471,11 @@ float voronoiBorder(float2 q, uint salt, thread int2 &cellOut, thread float &pai
             uint h = structureHash(c, salt);
             float2 s = float2(c) + 0.15 + 0.7 * float2(structureUnit(h), structureUnit(h * 0x9e3779b9u));
             float2 n = s - site;
-            float d = dot(0.5 * (s + site) - q, n) * rsqrt(dot(n, n));
+            float r = rsqrt(dot(n, n));
+            float d = dot(0.5 * (s + site) - q, n) * r;
             if (d < border) {
                 border = d;
+                normalOut = n * r;
                 int2 lo = min(c, cell), hi = max(c, cell);
                 pairHash = structureUnit(structureHash(lo * 31 + hi, salt + 5u));
             }
@@ -463,6 +483,10 @@ float voronoiBorder(float2 q, uint salt, thread int2 &cellOut, thread float &pai
     }
     cellOut = cell;
     return border;
+}
+float voronoiBorder(float2 q, uint salt, thread int2 &cellOut, thread float &pairHash) {
+    float2 normal;
+    return voronoiBorder(q, salt, cellOut, pairHash, normal);
 }
 
 // The cracks in a structure's paving at uv (its local metres), kept `upkeep` (0 abandoned
@@ -475,25 +499,48 @@ struct PavementCracks {
     float heavy;
     float pothole;
     float hairline;     // distance (m) to the nearest hairline branch, ≥ 1 where none is drawn
+    // With `slopes`, for following the cracks a few centimetres on without looking them up
+    // again (the relief's depth march and its sun): the nearest crack's signed distance
+    // (|side| = distance) and its gradient over uv; whether this alligator block has broken
+    // out (pit 1), how far in from its border (edge, m) and that distance's gradient.
+    float side;
+    float2 slope;
+    float pit;
+    float edge;
+    float2 edgeSlope;
 };
 
 // `hairlines` false skips the hairline branches (k.hairline stays 1): only shading draws them.
-PavementCracks pavementCracks(float2 uv, float upkeep, float footprint, bool hairlines = true) {
+PavementCracks pavementCracks(float2 uv, float upkeep, float footprint, bool hairlines = true, bool slopes = false) {
     PavementCracks k;
     k.distance = 1e9;
     k.halfWidth = 0.0;
     k.heavy = 0.0;
     k.pothole = 0.0;
     k.hairline = 1.0;
+    k.side = 1e9;
+    k.slope = 0.0;
+    k.pit = 0.0;
+    k.edge = 0.0;
+    k.edgeSlope = 0.0;
     float neglect = 1.0 - upkeep;
     if (neglect <= 0.0) return k;
     k.heavy = neglect * smoothstep(0.45, 0.78, 0.7 * structureNoise(uv / 31.0 + 5.3) + 0.3 * structureNoise(uv / 7.3 + 1.1));
     // Cracks wander: the lines below are drawn through coordinates warped by noise at two
     // scales, so no stretch runs straight for more than a few tens of centimetres.
-    float2 warp = 0.35 * (float2(structureNoise(uv / 0.9 + 3.3), structureNoise(uv / 0.9 + 17.1)) - 0.5);
+    // With slopes, the warp's Jacobian too (rows: the gradients of the warped x and y).
+    float2 g0, g1, g2, g3;
+    float2 warp = 0.35 * (float2(structureNoise(uv / 0.9 + 3.3, g0), structureNoise(uv / 0.9 + 17.1, g1)) - 0.5);
+    float2 wx = float2(1.0, 0.0) + (0.35 / 0.9) * g0, wy = float2(0.0, 1.0) + (0.35 / 0.9) * g1;
     // The fine wander only where a pixel can show it.
-    if (footprint < 0.05) warp += 0.1 * (float2(structureNoise(uv / 0.23 + 8.8), structureNoise(uv / 0.23 + 2.6)) - 0.5);
+    if (footprint < 0.05) {
+        warp += 0.1 * (float2(structureNoise(uv / 0.23 + 8.8, g2), structureNoise(uv / 0.23 + 2.6, g3)) - 0.5);
+        wx += (0.1 / 0.23) * g2;
+        wy += (0.1 / 0.23) * g3;
+    }
     uv += warp;
+    // Gradients below are over the warped coordinates; the end takes them back through the warp.
+    float2 gn;
     float open = mix(0.006, 0.022, structureNoise(uv / 1.7 + 2.2));
     // Transverse cracks across the runway every ~14 m, most of them right across, wandering.
     float t = uv.x / 14.0;
@@ -501,31 +548,47 @@ PavementCracks pavementCracks(float2 uv, float upkeep, float footprint, bool hai
     uint th = structureHash(int2(int(ti), 7), 11u);
     if (structureUnit(th) < 0.35 + 0.6 * neglect) {
         float line = (ti + 0.3 * (structureUnit(th * 0x27d4eb2fu) - 0.5)) * 14.0
-                   + 0.9 * (structureNoise(float2(uv.y / 3.1, ti * 7.3)) - 0.5);
+                   + 0.9 * (structureNoise(float2(uv.y / 3.1, ti * 7.3), gn) - 0.5);
         float reach = mix(0.4, 1.0, structureUnit(th * 0x165667b1u)) * 20.0;
         if (abs(uv.y + 6.0 * (structureUnit(th * 0x85ebca6bu) - 0.5)) < reach) {
             float d = abs(uv.x - line);
-            if (d < k.distance) { k.distance = d; k.halfWidth = open * 1.4; }
+            if (d < k.distance) {
+                k.distance = d; k.halfWidth = open * 1.4;
+                k.side = uv.x - line; k.slope = float2(1.0, -0.9 * gn.x / 3.1);
+            }
         }
     }
     // Longitudinal: the paving lanes' joints (centreline and ±7.5 m), in runs tens of metres long.
     float lane = abs(uv.y) < 3.75 ? 0.0 : 7.5;
-    float joint = lane + 0.25 * (structureNoise(float2(uv.x / 4.3, lane)) - 0.5);
+    float joint = lane + 0.25 * (structureNoise(float2(uv.x / 4.3, lane), gn) - 0.5);
     if (structureNoise(float2(uv.x / 37.0, 3.0 + lane)) < 0.35 + 0.5 * neglect) {
         float d = abs(abs(uv.y) - joint);
-        if (d < k.distance) { k.distance = d; k.halfWidth = open * 1.2; }
+        if (d < k.distance) {
+            k.distance = d; k.halfWidth = open * 1.2;
+            k.side = abs(uv.y) - joint; k.slope = float2(-0.25 * gn.x / 4.3, uv.y < 0.0 ? -1.0 : 1.0);
+        }
     }
     // Block cracking everywhere it is old: borders of ~4 m blocks, about half of them open.
     int2 cell;
     float pair;
-    float d = voronoiBorder(uv / 4.2, 21u, cell, pair) * 4.2;
-    if (pair < 0.3 + 0.5 * neglect + 0.3 * k.heavy && d < k.distance) { k.distance = d; k.halfWidth = open; }
+    float2 normal;
+    float d = voronoiBorder(uv / 4.2, 21u, cell, pair, normal) * 4.2;
+    if (pair < 0.3 + 0.5 * neglect + 0.3 * k.heavy && d < k.distance) {
+        k.distance = d; k.halfWidth = open;
+        k.side = d; k.slope = -normal;
+    }
     // Alligator cracking in the worst patches: ~1 m blocks, some broken out into potholes.
     if (k.heavy > 0.05) {
-        float a = voronoiBorder(uv / 1.1, 37u, cell, pair) * 1.1;
-        if (pair < k.heavy * 1.3 && a < k.distance) { k.distance = a; k.halfWidth = open * 0.8; }
+        float a = voronoiBorder(uv / 1.1, 37u, cell, pair, normal) * 1.1;
+        if (pair < k.heavy * 1.3 && a < k.distance) {
+            k.distance = a; k.halfWidth = open * 0.8;
+            k.side = a; k.slope = -normal;
+        }
         uint ph = structureHash(cell, 41u);
-        if (structureUnit(ph) < 0.07 * k.heavy * k.heavy) k.pothole = smoothstep(0.02, 0.12, a);
+        if (structureUnit(ph) < 0.07 * k.heavy * k.heavy) {
+            k.pothole = smoothstep(0.02, 0.12, a);
+            k.pit = 1.0; k.edge = a; k.edgeSlope = -normal;
+        }
     }
     // Each crack opens and closes along its length.
     k.halfWidth *= 0.35 + 1.3 * structureNoise(uv / 0.31 + 4.7);
@@ -533,6 +596,10 @@ PavementCracks pavementCracks(float2 uv, float upkeep, float footprint, bool hai
     if (hairlines && footprint < 0.006) {
         float hair = voronoiBorder(uv / 0.7 + 13.0, 53u, cell, pair) * 0.7;
         if (pair < 0.25 * neglect + 0.2 * k.heavy) k.hairline = hair;
+    }
+    if (slopes) {
+        k.slope = k.slope.x * wx + k.slope.y * wy;
+        k.edgeSlope = k.edgeSlope.x * wx + k.edgeSlope.y * wy;
     }
     return k;
 }
