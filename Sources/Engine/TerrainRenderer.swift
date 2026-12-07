@@ -44,6 +44,13 @@ public final class TerrainRenderer {
         var previousCamera: SIMD4<Float>
         var frame: SIMD4<Float>
         var jitter: SIMD4<Float>
+        /// The floodlights (Floodlights): position (xyz) and cos inner cone (w); aim (xyz) and
+        /// cos outer cone (w); their light (rgb, renderer irradiance at 1 m) and how many are
+        /// lit (w, 0 by day); the glass's radiance (rgb) and how monochrome the light is (w).
+        var lampPosition: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        var lampDirection: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        var lampLight: SIMD4<Float> = .zero
+        var lampGlass: SIMD4<Float> = .zero
     }
 
     /// How terrain casts sun shadows.
@@ -118,8 +125,9 @@ public final class TerrainRenderer {
         let scaler: MTLFXTemporalScaler?
         let resolved: [MTLTexture]
         let depth: MTLTexture
-        /// With ray tracing: each pixel's surface position and normal, and its sun visibility.
-        let surface: MTLTexture?, sun: MTLTexture?
+        /// With ray tracing: each pixel's surface position and normal, and its sun visibility;
+        /// with lamps as well, their light on it (lampLight).
+        let surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?
         let clouds: MTLTexture, cloudDistance: MTLTexture
         let history: [MTLTexture], historyDistance: [MTLTexture]
     }
@@ -237,6 +245,19 @@ public final class TerrainRenderer {
 
     /// Local solar time (hours) for the clouds' daily cycle; keep it with `light`'s sun.
     public var hour = 9.5
+    /// Day of the year (keep it with `light`'s sun): when the floodlights' photocell switches.
+    public var day = SunPath.defaultDay
+    /// The structures' lamps (Floodlights), lit from dusk to dawn.
+    public let floodlights: Floodlights
+    /// Overrides every lamp's type (a structure's "lamp" property), or `lampsOff` keeps them dark.
+    public var lampType: SodiumLamp?
+    public var lampsOff = false
+    /// Lamp light on each pixel's surface (lampLight) and the halo pass; with ray tracing and lamps.
+    let lampLightPipeline: MTLComputePipelineState?
+    let lampGlowPipeline: MTLRenderPipelineState?
+    let lampGlowDepthState: MTLDepthStencilState
+    /// Bound in place of the lamp texture when there is none (the shaders don't read it then).
+    let noLampTexture: MTLTexture
     /// Seconds of wind so far: how far the trade wind has carried the cloud texture.
     public var clock: Double = 0
     /// Direction the trade wind blows towards (radians, x east, y north) and its speed.
@@ -282,7 +303,8 @@ public final class TerrainRenderer {
         let options = MTLCompileOptions()
         options.preserveInvariance = true  // the depth prepass and shading pass must agree
         let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource
-                                                 + oceanShaderSource + surfLipShaderSource + buildingShaderSource, options: options)
+                                                 + oceanShaderSource + surfLipShaderSource + buildingShaderSource
+                                                 + floodlightShaderSource, options: options)
         let constants = MTLFunctionConstantValues()
         var rayTraced = shadows == .rayTraced
         constants.setConstantValue(&rayTraced, type: .bool, index: 0)
@@ -401,6 +423,38 @@ public final class TerrainRenderer {
         buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
                                          colorFormat: shadeFormat, depthFormat: depthFormat,
                                          rayTraced: shadows == .rayTraced, structures: structures)
+        floodlights = Floodlights(structures: structures)
+        if !floodlights.lamps.isEmpty {
+            if shadows == .rayTraced {
+                let f = try library.makeFunction(name: "lampLight", constantValues: constants)
+                lampLightPipeline = try device.makeComputePipelineState(function: f)
+            } else {
+                lampLightPipeline = nil
+            }
+            let glow = MTLRenderPipelineDescriptor()
+            glow.vertexFunction = library.makeFunction(name: "lampGlowVertex")
+            glow.fragmentFunction = library.makeFunction(name: "lampGlowFragment")
+            glow.colorAttachments[0].pixelFormat = shadeFormat
+            glow.colorAttachments[0].isBlendingEnabled = true
+            glow.colorAttachments[0].sourceRGBBlendFactor = .one
+            glow.colorAttachments[0].destinationRGBBlendFactor = .one
+            glow.colorAttachments[0].sourceAlphaBlendFactor = .zero
+            glow.colorAttachments[0].destinationAlphaBlendFactor = .one
+            glow.depthAttachmentPixelFormat = depthFormat
+            lampGlowPipeline = try device.makeRenderPipelineState(descriptor: glow)
+        } else {
+            lampLightPipeline = nil
+            lampGlowPipeline = nil
+        }
+        let glowDepth = MTLDepthStencilDescriptor()
+        glowDepth.depthCompareFunction = .less
+        glowDepth.isDepthWriteEnabled = false
+        guard let gd = device.makeDepthStencilState(descriptor: glowDepth) else { throw RendererError.setup("glow depth") }
+        lampGlowDepthState = gd
+        let none = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false)
+        none.usage = [.shaderRead]
+        guard let noLamp = device.makeTexture(descriptor: none) else { throw RendererError.setup("lamp placeholder") }
+        noLampTexture = noLamp
         flora = floraMaps != nil || floraSpecimens
             ? try FloraRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
                                 depthFormat: depthFormat, rayTraced: shadows == .rayTraced, treeShadows: treeShadows,
@@ -910,7 +964,14 @@ public final class TerrainRenderer {
             d.storageMode = .private
             return device.makeTexture(descriptor: d)
         }
-        var surface: MTLTexture?, sun: MTLTexture?
+        var surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?
+        if lampLightPipeline != nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
+            d.usage = [.shaderRead, .shaderWrite]
+            d.storageMode = .private
+            lamp = device.makeTexture(descriptor: d)
+            if lamp == nil { return nil }
+        }
         if sunShadowPipeline != nil {
             let surfaceDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Uint, width: width, height: height, mipmapped: false)
             surfaceDesc.usage = [.renderTarget, .shaderRead]
@@ -928,7 +989,7 @@ public final class TerrainRenderer {
               let h0 = reduced(.rgba16Float), let h1 = reduced(.rgba16Float),
               let d0 = reduced(.rg32Float), let d1 = reduced(.rg32Float) else { return nil }
         return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
-                       color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun,
+                       color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, lamp: lamp,
                        clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
     }
 
@@ -1002,6 +1063,25 @@ public final class TerrainRenderer {
         enc.setVertexTexture(detail.texture, index: 3)
     }
 
+    /// Each lamp's light for this frame's uniforms: nothing by day (count 0), otherwise its
+    /// pose, cone and light at the photocell's warm-up for `hour` and `day`.
+    func setLamps(_ u: inout Uniforms) {
+        u.lampLight = .zero
+        u.lampGlass = .zero
+        guard !lampsOff, !floodlights.lamps.isEmpty,
+              let minutes = Photocell.minutesOn(hour: hour, day: day) else { return }
+        let type = lampType ?? floodlights.lamps[0].type
+        let (output, colour) = type.state(minutesOn: minutes)
+        let lamps = floodlights.lamps
+        func position(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].position, lamps[k].cosInner) : .zero }
+        func direction(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].direction, lamps[k].cosOuter) : .zero }
+        u.lampPosition = (position(0), position(1), position(2), position(3))
+        u.lampDirection = (direction(0), direction(1), direction(2), direction(3))
+        let c = SIMD3<Float>(colour) * Float(output)
+        u.lampLight = SIMD4(c * Floodlights.intensity, Float(lamps.count))
+        u.lampGlass = SIMD4(c * Floodlights.glassRadiance, Float(type.monochrome))
+    }
+
     func drawTerrain(_ enc: MTLRenderCommandEncoder, frame: FrameTerrain) {
         let stride = MemoryLayout<NodeInstance>.stride
         let quads = TerrainRenderer.nodeQuads
@@ -1066,6 +1146,7 @@ public final class TerrainRenderer {
             previousCamera: SIMD4(previousCamera, 0),
             frame: SIMD4(Float(width), Float(height), Float(frameNumber % 4096), historyValid ? 1 : 0),
             jitter: SIMD4(jitter.x, jitter.y, Float(renderScale), 0))
+        setLamps(&u)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
         // 0. Fine detail for the ground the camera has moved over, then this frame's trees on it
@@ -1180,6 +1261,25 @@ public final class TerrainRenderer {
             rays.endEncoding()
         }
 
+        // The floodlights' light on every pixel's surface, at night.
+        let lampsLit = u.lampLight.w > 0.5
+        if lampsLit, let lampLightPipeline, let surface = targets.surface, let lamp = targets.lamp,
+           let enc = shadeCmd.makeComputeCommandEncoder() {
+            enc.label = "lamps"
+            enc.setComputePipelineState(lampLightPipeline)
+            enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setTextures([surface, targets.depth, lamp], range: 0..<3)
+            if let buildings, let accel = buildings.accel {
+                enc.setAccelerationStructure(accel, bufferIndex: 4)
+                var origin = buildings.accelOrigin
+                enc.setBytes(&origin, length: 12, index: 5)
+            }
+            enc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
+            enc.endEncoding()
+        }
+        // The shaders read the lamp texture only when lamps are lit with ray tracing.
+        if targets.lamp == nil { u.lampLight.w = 0 }
+
         // 4. Sky where nothing covers it, then the nearest surface (terrain, trees, ground cover,
         // then the sea over its own floor), all with clouds.
         let pass = MTLRenderPassDescriptor()
@@ -1207,6 +1307,7 @@ public final class TerrainRenderer {
         shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
         bindTerrain(shade, frame: frameTerrain)
         if let sun = targets.sun { shade.setFragmentTexture(sun, index: 5) }
+        shade.setFragmentTexture(lampsLit ? targets.lamp ?? noLampTexture : noLampTexture, index: 21)
         shade.setFragmentTexture(canopy, index: 6)
         shade.setFragmentTexture(canopyCover, index: 7)
         shade.setFragmentTextures([groundAlbedo, groundNormal] + groundWeights, range: 12..<17)
@@ -1231,6 +1332,14 @@ public final class TerrainRenderer {
         ocean.drawShading(shade, uniforms: &u, terrainParams: terrainParams, pages: frameTerrain.pages, tiles: streamer.tiles)
         // Then the breakers' lips and spray over it.
         ocean.drawLip(shade, uniforms: &u)
+        // Halos round the lit lamps.
+        if lampsLit, let lampGlowPipeline {
+            shade.setRenderPipelineState(lampGlowPipeline)
+            shade.setDepthStencilState(lampGlowDepthState)
+            shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+            shade.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: floodlights.lamps.count)
+        }
         shade.endEncoding()
 
 

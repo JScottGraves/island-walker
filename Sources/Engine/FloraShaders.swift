@@ -711,7 +711,8 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
                               texture2d_array<float> cards [[texture(6)]],
                               texture2d_array<float> bark [[texture(7)]],
                               texture2d<float> skyVisibility [[texture(8)]],
-                              texture2d_array<float, access::read> horizons [[texture(9)]]) {
+                              texture2d_array<float, access::read> horizons [[texture(9)]],
+                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
     int2 layer = kFloraLayer[in.material];
     float4 tint = kFloraTint[in.material];
     bool card = layer.y != 0;
@@ -767,6 +768,7 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, ao, cloudSun);
+    if (kRayTraced) color += lampAlbedo(u, albedo) * (lampAt(u, lampLit, in.position.xy) * ao);
     if (card) {
         // Sun through the leaves when looking towards it.
         float back = saturate(dot(normalize(-toEye), l));
@@ -1102,7 +1104,8 @@ fragment float4 floraImpostorFragment(FloraImpostorOut in [[stage_in]], constant
                                       texture2d<float> skyVisibility [[texture(8)]],
                                       texture2d_array<float, access::read> horizons [[texture(9)]],
                                       texture2d_array<float> albedoMap [[texture(10)]],
-                                      texture2d_array<float> normalMap [[texture(11)]]) {
+                                      texture2d_array<float> normalMap [[texture(11)]],
+                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
     // Weighted by coverage too, so a view that is clear at this point lends it no colour.
     FloraImpostorSample acc = {0.0, float3(0.0), float3(0.0), 0.0, 0.0};
     floraImpostorAccumulate(acc, in.weights.x, in.uv0, in.layer0, in.rotation, albedoMap, normalMap);
@@ -1137,6 +1140,7 @@ fragment float4 floraImpostorFragment(FloraImpostorOut in [[stage_in]], constant
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, ao, cloudSun);
+    if (kRayTraced) color += lampAlbedo(u, albedo) * (lampAt(u, lampLit, in.position.xy) * ao);
     if (leaf) {
         float back = saturate(dot(normalize(in.world - u.cameraPosition), l));
         color += albedo * u.sunRadiance * (0.25 * sunVisibility * back * back * ao);

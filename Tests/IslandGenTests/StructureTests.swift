@@ -193,6 +193,52 @@ final class StructureTests: XCTestCase {
         }
     }
 
+    /// The apron floodlight (a Blender model): a pole at the apron's end beside the fuel tank,
+    /// clear of it and the hangar, its lamps facing both the hangar's door and the tank.
+    func testFloodlightAtTheApronsEnd() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let runway = structures.first { $0.kind == "airstrip" }!
+        let apron = try XCTUnwrap(structures.first { $0.kind == "apron" })
+        let shed = try XCTUnwrap(structures.first { $0.kind == "hangar" })
+        let tank = try XCTUnwrap(structures.first { $0.kind == "fuel-tank" })
+        let pole = try XCTUnwrap(structures.first { $0.kind == "floodlight" })
+        XCTAssertEqual(pole.id, "floodlight-1")
+        XCTAssertEqual(pole.properties["model"], "floodlight-pole")
+        XCTAssertEqual(pole.properties["lamp"], "hps")
+        let model = try XCTUnwrap(try StructureModel(pole))
+        XCTAssertEqual(model.lamps.count, 2)
+        let hangar = try XCTUnwrap(Hangar(shed))
+        // On the apron near its end, well clear of the hangar and the tank.
+        let a = apron.local(x: pole.x, y: pole.y)
+        XCTAssertLessThan(abs(a.u), apron.zones[0].halfLength - 1)
+        XCTAssertGreaterThan(abs(a.u), apron.zones[0].halfLength - 6)
+        XCTAssertLessThan(abs(a.v), apron.zones[0].halfWidth - 1)
+        let h = shed.local(x: pole.x, y: pole.y)
+        XCTAssertTrue(abs(h.u) > hangar.span / 2 + 6 || abs(h.v) > hangar.depth / 2 + 6)
+        let t = tank.local(x: pole.x, y: pole.y)
+        XCTAssertGreaterThan((t.u * t.u + t.v * t.v).squareRoot(), 10)
+        // Each lamp looks down at the apron, and between them they face the door and the tank.
+        let door = shed.world(u: 0, v: hangar.doorSide * hangar.depth / 2)
+        func towards(_ x: Double, _ y: Double, _ d: SIMD3<Double>) -> Double {
+            let e = pole.axis
+            let east = d.x * e.x + d.y * e.y, north = d.x * e.y - d.y * e.x
+            let dx = x - pole.x, dy = y - pole.y, r = (dx * dx + dy * dy).squareRoot()
+            return (east * dx + north * dy) / (r * (east * east + north * north).squareRoot())
+        }
+        for lamp in model.lamps {
+            XCTAssertLessThan(lamp.direction.z, -0.2)
+            XCTAssertGreaterThan(lamp.position.z, 8)
+        }
+        XCTAssertGreaterThan(model.lamps.map { towards(door.x, door.y, $0.direction) }.max()!, 0.85)
+        XCTAssertGreaterThan(model.lamps.map { towards(tank.x, tank.y, $0.direction) }.max()!, 0.85)
+        // Standing on the apron's grade line.
+        let along = runway.local(x: pole.x, y: pole.y).u
+        XCTAssertEqual(pole.elevation, runway.gradeHeight(u: along), accuracy: 1e-6)
+    }
+
     func testRunwayRunsCloseToTheTradeWind() {
         var p = Airstrip.Params()
         p.spacing = 300

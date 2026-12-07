@@ -21,7 +21,8 @@ import Walker
 // and ISLAND_BARK_PARALLAX tune them). `--bark-parallax off` flattens only the bark.
 // R puts the walker on the airstrip, on the centreline short of the runway looking down it (on foot).
 // `--view airstrip` (or `--camera airstrip`) starts at the runway's threshold looking down it; `--structures off`
-// draws the island as if it had none (its heights stay graded), `--models off` without the Blender models they name; `--upkeep 1` keeps structures whose bundle doesn't say
+// draws the island as if it had none (its heights stay graded), `--models off` without the Blender models they name; `--lamps off|hps|lps` keeps the
+// apron floodlight dark or swaps its sodium lamps (high or low pressure); `--upkeep 1` keeps structures whose bundle doesn't say
 // maintained (default 0: abandoned, cracked and overgrown).
 
 @main
@@ -130,6 +131,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
             renderer?.jitterSign = Snapshots.option("--jitter-sign").flatMap(Float.init) ?? 1
             if Snapshots.option("--parallax") == "off" { renderer?.parallax.x = 0 }
             if Snapshots.option("--bark-parallax") == "off" { renderer?.barkParallax.x = 0 }
+            if let renderer { Snapshots.configureLamps(renderer) }
         } catch {
             print("renderer failed: \(error)")
             return
@@ -231,6 +233,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
         // The wind keeps blowing in real time even while the sun stands still.
         renderer.clock += dt + Swift.max(advance, 0) * 3600
         renderer.hour = hour
+        renderer.day = day
         hour = (hour + 24).truncatingRemainder(dividingBy: 24)
         // Rebuilding the sky takes a few milliseconds: only when the sun has moved ~0.1°.
         if abs(hour - litHour) > 1.0 / 120 {

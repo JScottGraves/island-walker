@@ -11,6 +11,9 @@ Conventions (docs/models.md):
   * Mesh objects named COL_... are colliders: the walker can't enter their footprint (a box
     round their xy extent). They are exported but never drawn.
   * Everything below z = 0 is footing, hidden under a floor on a slight grade.
+  * `solar` is a solar panel's cells, `lamp` a lamp's glass (it glows when the lamps are on).
+  * Spot lights are lamps: the engine lights the ground from them at night. Objects under an
+    empty named SUN_... turn to face the equator whichever way the structure stands.
 
 Also importable from a build script (models/avgas_tank.py) as `export(path)`.
 """
@@ -19,7 +22,7 @@ import sys
 
 import bpy
 
-ENGINE_MATERIALS = ("concrete", "block", "steel", "galvanised", "rubber", "paint")
+ENGINE_MATERIALS = ("concrete", "block", "steel", "galvanised", "rubber", "paint", "solar", "lamp")
 
 
 def engine_material(name):
@@ -57,7 +60,7 @@ def export(path):
         export_normals=True,
         export_materials="EXPORT",
         export_cameras=False,
-        export_lights=False,
+        export_lights=True,         # spot lights are the engine's lamps (Floodlights)
         export_animations=False,
         use_visible=False,
     )

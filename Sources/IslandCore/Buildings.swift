@@ -29,6 +29,10 @@ public enum BuildingMaterial: Int, Sendable {
     case galvanised = 6
     /// Black rubber: hoses.
     case rubber = 7
+    /// A solar panel's face: dark blue cells under glass, a silver grid between them.
+    case solar = 8
+    /// A lamp's glass: lit from inside by the floodlights when they're on (Floodlights).
+    case lamp = 9
 }
 
 /// Triangles in a building's own frame: u along its structure's axis, v across it (+v right

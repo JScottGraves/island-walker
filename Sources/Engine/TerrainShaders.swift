@@ -99,6 +99,10 @@ struct Uniforms {
     float4 previousCamera;  // last frame's camera position (xyz)
     float4 frame;           // render target width, height (px), frame number, history valid (0/1)
     float4 jitter;          // this frame's sub-pixel jitter (px, y down) in viewProjection; render scale
+    float4 lampPosition[4]; // floodlights (Floodlights): world position (m), cos of the inner cone
+    float4 lampDirection[4];// their aim (unit), cos of the outer cone
+    float4 lampLight;       // their light (rgb: irradiance at 1 m on axis), how many are lit (0 by day)
+    float4 lampGlass;       // the lamps' glass, lit (rgb radiance); 1 for monochromatic light (low-pressure sodium)
 };
 
 // Where a clip-space position from viewProjection falls on screen without this frame's
@@ -284,6 +288,20 @@ float horizonMargin(float4 h0, float4 h1, float4 h2, float4 h3, float3 l, thread
 float tracedSunAt(texture2d<float, access::read> traced, uint2 pixel) {
     float4 v = traced.read(pixel);
     return v.x * v.y * v.w;
+}
+
+// The floodlights' irradiance on the surface a pixel shows (lampLight, FloodlightShaders),
+// none by day. Shading adds albedo times this.
+float3 lampAt(constant Uniforms &u, texture2d<half, access::read> lamps, float2 position) {
+    if (u.lampLight.w < 0.5) return float3(0.0);
+    return float3(lamps.read(uint2(position)).rgb);
+}
+
+// What a surface of this albedo reflects of the lamps' light: under low-pressure sodium's
+// single line (589 nm, between red and green) only that reflectance, the same for every
+// channel, so the lamp's colour alone tints it.
+float3 lampAlbedo(constant Uniforms &u, float3 albedo) {
+    return mix(albedo, float3(dot(albedo, float3(0.55, 0.45, 0.0))), u.lampGlass.w);
 }
 
 // Sun visibility from the horizon map, with the same soft edge as the CPU bake.
@@ -1334,7 +1352,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                 constant ParallaxParams &parallax [[buffer(4)]],
                                 texture2d<float> shore [[texture(9)]],
                                 texture2d<float> surfWaves [[texture(10)]],
-                                const device uchar *structures [[buffer(20)]]) {
+                                const device uchar *structures [[buffer(20)]],
+                                texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
     float3 n = normalize(in.normal);
     float slope = 1.0 - n.z;
     float h = in.world.z - u.seaLevel;
@@ -1599,6 +1618,9 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     // Under a building's roof, only the light its door lets in.
     float shelter = buildingShelter(structures, in.world + float3(0.0, 0.0, 0.2));
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, skyVisibility, (1.0 - 0.5 * underCanopy) * shelter, cloudSun);
+    float3 lamp = float3(0.0);
+    if (kRayTraced) lamp = lampAt(u, lampLit, in.position.xy);
+    color += lampAlbedo(u, albedo) * lamp;
     if (forest > 0.0) {
         // Foliage colour: the community's canopy, and on pali the fern green outright,
         // whatever soil the far albedo shows beneath; hue drifting over tens of metres.
@@ -1615,6 +1637,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                        sunVisibility * crowns.sun, skyVisibility, crowns.occlusion, cloudSun);
             canopy = mix(canopy, detail, crownDetail);
         }
+        canopy += lampAlbedo(u, plants * average.albedo) * lamp;
         color = mix(color, canopy, forest);
     }
 

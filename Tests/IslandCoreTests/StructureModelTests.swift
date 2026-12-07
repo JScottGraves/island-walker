@@ -138,6 +138,125 @@ final class StructureModelTests: XCTestCase {
         XCTAssertThrowsError(try StructureModel.named("no-such-model"))
     }
 
+    /// A .glb with a spot light (KHR_lights_punctual, pointing along its node's −z) tilted
+    /// 60° down towards glTF's −z, and a SUN_panel node 10 m up holding one triangle 1 m in
+    /// front of it (glTF +z, the model's front).
+    func lampGLB() -> Data {
+        var bin = Data()
+        func floats(_ v: [Float]) { v.forEach { var f = $0; bin.append(Data(bytes: &f, count: 4)) } }
+        floats([-0.1, 0, 1, 0.1, 0, 1, 0, 0.1, 1])              // positions (36 B), 1 m in front (+z)
+        floats([0, 0, 1, 0, 0, 1, 0, 0, 1])                     // normals (36 B), facing front
+        let s = Float(sin(-Double.pi / 6)), c = Float(cos(-Double.pi / 6))
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "extensionsUsed": ["KHR_lights_punctual"],
+            "extensions": ["KHR_lights_punctual": ["lights": [
+                ["type": "spot", "name": "LAMP_left", "color": [1, 0.5, 0.1], "intensity": 100,
+                 "spot": ["innerConeAngle": 0.4, "outerConeAngle": 0.8]],
+                ["type": "point", "name": "fill"]]]],
+            "scene": 0,
+            "scenes": [["nodes": [0, 1, 3]]],
+            "nodes": [["name": "LAMP_left", "translation": [1, 9, 2], "rotation": [Double(s), 0, 0, Double(c)],
+                       "extensions": ["KHR_lights_punctual": ["light": 0]]],
+                      ["name": "SUN_panel", "translation": [0, 10, 0], "children": [2]],
+                      ["name": "cells", "mesh": 0],
+                      ["name": "fill", "extensions": ["KHR_lights_punctual": ["light": 1]]]],
+            "meshes": [["primitives": [["attributes": ["POSITION": 0, "NORMAL": 1], "material": 0]]]],
+            "materials": [["name": "solar", "pbrMetallicRoughness": ["baseColorFactor": [0.1, 0.1, 0.3, 1]]]],
+            "buffers": [["byteLength": bin.count]],
+            "bufferViews": [["buffer": 0, "byteOffset": 0, "byteLength": 36],
+                            ["buffer": 0, "byteOffset": 36, "byteLength": 36]],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"],
+                          ["bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"]],
+        ]
+        var text = try! JSONSerialization.data(withJSONObject: json)
+        while text.count % 4 != 0 { text.append(0x20) }
+        var out = Data()
+        func word(_ w: UInt32) { var x = w; out.append(Data(bytes: &x, count: 4)) }
+        word(0x4654_6C67); word(2); word(UInt32(12 + 8 + text.count + 8 + bin.count))
+        word(UInt32(text.count)); word(0x4E4F_534A); out.append(text)
+        word(UInt32(bin.count)); word(0x004E_4942); out.append(bin)
+        return out
+    }
+
+    /// Spot lights in the model are its lamps, in the structure's frame; other lights aren't.
+    func testSpotLightsAreLamps() throws {
+        let model = try StructureModel(glb: lampGLB())
+        XCTAssertEqual(model.lamps.count, 1)
+        let lamp = model.lamps[0]
+        XCTAssertEqual(lamp.name, "LAMP_left")
+        // glTF (1, 9, 2) → (u 1, v 2, up 9).
+        XCTAssertEqual(lamp.position.x, 1, accuracy: 1e-9)
+        XCTAssertEqual(lamp.position.y, 2, accuracy: 1e-9)
+        XCTAssertEqual(lamp.position.z, 9, accuracy: 1e-9)
+        // −z turned 60° down: glTF (0, −0.866, −0.5) → (u 0, v −0.5, up −0.866).
+        XCTAssertEqual(lamp.direction.x, 0, accuracy: 1e-6)
+        XCTAssertEqual(lamp.direction.y, -0.5, accuracy: 1e-6)
+        XCTAssertEqual(lamp.direction.z, -0.866025, accuracy: 1e-6)
+        XCTAssertEqual(lamp.innerCone, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(lamp.outerCone, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(StructureModel.material(named: "solar"), .solar)
+        XCTAssertEqual(StructureModel.material(named: "lamp_glass"), .lamp)
+    }
+
+    /// Nodes named SUN_… turn about their own origin so their front faces the equator (south,
+    /// on a northern island) whichever way their structure is turned.
+    func testSunNodesFaceSouth() throws {
+        for heading in [0.0, 37, 90, 200, 300] {
+            let s = Structure(id: "pole", kind: "floodlight", x: 500, y: 700, heading: heading, elevation: 0, slope: 0,
+                              zones: [], properties: [:])
+            let model = try StructureModel(glb: lampGLB()).turned(for: s)
+            let p = model.mesh.vertices.map(\.position)
+            let centre = p.reduce(SIMD3<Float>.zero, +) / Float(p.count)
+            let w = s.world(u: Double(centre.x), v: Double(centre.y))
+            // 1 m south of the pivot (straight above the origin), still 10 m up.
+            XCTAssertEqual(w.x - 500, 0, accuracy: 1e-4, "heading \(heading)")
+            XCTAssertEqual(w.y - 700, -1, accuracy: 1e-4, "heading \(heading)")
+            XCTAssertEqual(Double(centre.z), 10 + 0.1 / 3, accuracy: 1e-5)
+            // Its normal turned with it: facing south.
+            for v in model.mesh.vertices {
+                let n = v.normal
+                let east = Double(n.x) * s.axis.x + Double(n.y) * s.axis.y
+                let north = Double(n.x) * s.axis.y - Double(n.y) * s.axis.x
+                XCTAssertEqual(east, 0, accuracy: 1e-5)
+                XCTAssertEqual(north, -1, accuracy: 1e-5)
+            }
+            // The lamp isn't under a SUN_ node: it stays.
+            XCTAssertEqual(model.lamps[0].position.y, 2, accuracy: 1e-9)
+        }
+    }
+
+    /// The apron floodlight, as built by models/floodlight_pole.py: two floodlights splayed
+    /// apart and tipped down at the front, a solar panel on top.
+    func testFloodlightPoleModel() throws {
+        let model = try StructureModel.named("floodlight-pole")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 500)
+        XCTAssertLessThan(model.mesh.triangleCount, 5000)
+        XCTAssertEqual(Set(model.mesh.vertices.map(\.material)), [.concrete, .galvanised, .paint, .lamp, .solar, .rubber])
+        XCTAssertEqual(model.lamps.map(\.name).sorted(), ["LAMP_left", "LAMP_right"])
+        for lamp in model.lamps {
+            let side: Double = lamp.name == "LAMP_left" ? -1 : 1
+            XCTAssertEqual(lamp.position.x, side * 0.6, accuracy: 0.15)
+            XCTAssertEqual(lamp.position.z, 8.4, accuracy: 0.2)
+            // Forward (+v), tipped 20° down, splayed 32° out.
+            XCTAssertEqual(lamp.direction.z, -sin(20 * Double.pi / 180), accuracy: 1e-3)
+            XCTAssertEqual(atan2(lamp.direction.x, lamp.direction.y) * 180 / Double.pi, side * 32, accuracy: 0.1)
+            XCTAssertEqual(lamp.outerCone, 55 * Double.pi / 180, accuracy: 1e-3)
+            XCTAssertLessThan(lamp.innerCone, lamp.outerCone)
+        }
+        let p = model.mesh.vertices.map(\.position)
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(hi.z, 10.1, accuracy: 0.15)
+        XCTAssertEqual(model.colliders.count, 1)
+        // The panel's cells face up and to the front before turning (22° tilt).
+        let cells = model.mesh.vertices.filter { $0.material == .solar && $0.normal.z > 0.5 }
+        XCTAssertFalse(cells.isEmpty)
+        for c in cells {
+            XCTAssertEqual(Double(c.normal.z), cos(22 * Double.pi / 180), accuracy: 1e-3)
+            XCTAssertEqual(Double(c.normal.y), sin(22 * Double.pi / 180), accuracy: 1e-3)
+        }
+    }
+
     func testStructuresNameTheirModel() throws {
         let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
                              zones: [], properties: ["model": "avgas-tank"])

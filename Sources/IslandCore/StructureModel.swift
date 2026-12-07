@@ -13,10 +13,28 @@ import simd
 ///  * Nodes named COL_... are colliders: never drawn, their footprint fends the walker off.
 ///  * The patterns (block courses, rust streaks) are laid in metres by box projection, per
 ///    triangle, so models need no UVs.
+///  * Spot lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights.
+///  * Nodes named SUN_... (and everything under them) turn about their own origin, so their
+///    front faces the equator whichever way the structure is turned: solar panels.
 public struct StructureModel: Sendable {
     public var mesh: BuildingMesh
     /// The colliders' footprints in the structure's (u, v) frame.
     public var colliders: [(lo: SIMD2<Double>, hi: SIMD2<Double>)]
+    /// The model's spot lights, in the structure's frame.
+    public var lamps: [Lamp] = []
+    /// Vertices under SUN_ nodes, and where each such node's origin stands (u, v).
+    var sunParts: [(vertices: Range<Int>, pivot: SIMD2<Double>)] = []
+
+    /// A spot light: where it is and where it points (unit length) in the structure's frame
+    /// (u, v, up), and its cone's half angles (radians): full inside `innerCone`, dark past
+    /// `outerCone`.
+    public struct Lamp: Sendable, Equatable {
+        public var name: String
+        public var position: SIMD3<Double>
+        public var direction: SIMD3<Double>
+        public var innerCone: Double
+        public var outerCone: Double
+    }
 
     public enum LoadError: Error, CustomStringConvertible {
         case notGLB
@@ -42,6 +60,8 @@ public struct StructureModel: Sendable {
         case "steel": return .steel
         case "galvanised", "galvanized": return .galvanised
         case "rubber": return .rubber
+        case "solar": return .solar
+        case "lamp": return .lamp
         default: return .paint
         }
     }
@@ -59,10 +79,45 @@ public struct StructureModel: Sendable {
         }
     }
 
-    /// The model a structure names in its "model" property, or nil when it names none.
+    /// The model a structure names in its "model" property, or nil when it names none, its
+    /// SUN_ parts turned for the structure's heading.
     public init?(_ s: Structure) throws {
         guard let name = s.properties["model"] else { return nil }
-        self = try StructureModel.named(name)
+        self = try StructureModel.named(name).turned(for: s)
+    }
+
+    /// This model with its SUN_ parts turned so their front (+v, Blender's −Y) faces the
+    /// equator when it stands as `s`: south on a northern island.
+    public func turned(for s: Structure) -> StructureModel {
+        guard !sunParts.isEmpty else { return self }
+        // The front's compass bearing is the heading + 90°; turn it clockwise onto 180° (or 0°).
+        let target = SunPath.latitude >= 0 ? 180.0 : 0.0
+        let theta = (target - s.heading - 90) * Double.pi / 180
+        let c = cos(theta), sn = sin(theta)
+        // (u, v) is +u at bearing 0 and +v at 90° clockwise, so a clockwise turn is the usual
+        // rotation matrix in these coordinates.
+        func turn(_ d: SIMD2<Double>) -> SIMD2<Double> { SIMD2(d.x * c - d.y * sn, d.x * sn + d.y * c) }
+        var out = self
+        for part in sunParts {
+            for k in part.vertices {
+                var v = out.mesh.vertices[k]
+                let q = turn(SIMD2(Double(v.position.x), Double(v.position.y)) - part.pivot) + part.pivot
+                v.position = SIMD3(Float(q.x), Float(q.y), v.position.z)
+                let n = turn(SIMD2(Double(v.normal.x), Double(v.normal.y)))
+                v.normal = SIMD3(Float(n.x), Float(n.y), v.normal.z)
+                out.mesh.vertices[k] = v
+            }
+            // Patterns again, on the planes the turned triangles now face.
+            for t in stride(from: part.vertices.lowerBound, to: part.vertices.upperBound, by: 3) {
+                let p = (0..<3).map { SIMD3<Double>(out.mesh.vertices[t + $0].position) }
+                let face = simd_cross(p[2] - p[0], p[1] - p[0])
+                guard simd_length(face) > 1e-12 else { continue }
+                for k in 0..<3 {
+                    out.mesh.vertices[t + k].uv = SIMD2<Float>(Self.project(p[k], simd_normalize(face)))
+                }
+            }
+        }
+        return out
     }
 
     /// Wall lines round each collider's footprint, for the walker.
@@ -129,14 +184,34 @@ public struct StructureModel: Sendable {
             }
         }
 
-        // Every node under the scene's roots, with its transform from the model's root.
-        var stack: [(Int, simd_double4x4)] = (doc.scenes?[safe: doc.scene ?? 0]?.nodes ?? []).map { ($0, matrix_identity_double4x4) }
+        // Every node under the scene's roots, with its transform from the model's root and the
+        // origin of the SUN_ node it's under (if any).
+        var stack: [(Int, simd_double4x4, SIMD2<Double>?)] = (doc.scenes?[safe: doc.scene ?? 0]?.nodes ?? [])
+            .map { ($0, matrix_identity_double4x4, nil) }
         var visited = Set<Int>()
-        while let (n, parent) = stack.popLast() {
+        while let (n, parent, sunPivot) = stack.popLast() {
             guard let node = doc.nodes?[safe: n], visited.insert(n).inserted else { continue }
             let transform = parent * node.transform
-            for c in node.children ?? [] { stack.append((c, transform)) }
+            var pivot = sunPivot
+            if pivot == nil, (node.name ?? "").hasPrefix("SUN_") {
+                let o = Self.toStructure(SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z))
+                pivot = SIMD2(o.x, o.y)
+            }
+            for c in node.children ?? [] { stack.append((c, transform, pivot)) }
+            if let index = node.extensions?.KHR_lights_punctual?.light,
+               let light = doc.extensions?.KHR_lights_punctual?.lights[safe: index], light.type == "spot" {
+                let o = transform * SIMD4(0, 0, 0, 1)
+                let d = simd_normalize(Self.upperLeft(transform) * SIMD3(0, 0, -1))
+                lamps.append(Lamp(name: light.name ?? node.name ?? "lamp",
+                                  position: Self.toStructure(SIMD3(o.x, o.y, o.z)), direction: Self.toStructure(d),
+                                  innerCone: light.spot?.innerConeAngle ?? 0,
+                                  outerCone: light.spot?.outerConeAngle ?? Double.pi / 4))
+            }
             guard let meshIndex = node.mesh, let gmesh = doc.meshes?[safe: meshIndex] else { continue }
+            let firstVertex = mesh.vertices.count
+            defer {
+                if let pivot, mesh.vertices.count > firstVertex { sunParts.append((firstVertex..<mesh.vertices.count, pivot)) }
+            }
             let collider = (node.name ?? "").hasPrefix("COL_")
             let normalMatrix = simd_transpose(simd_inverse(Self.upperLeft(transform)))
             var lo = SIMD2(Double.infinity, .infinity), hi = -lo
@@ -231,6 +306,7 @@ struct GLTF: Decodable {
         var mesh: Int?
         var children: [Int]?
         var matrix: [Double]?
+        var extensions: NodeExtensions?
         var translation: [Double]?
         var rotation: [Double]?
         var scale: [Double]?
@@ -246,6 +322,20 @@ struct GLTF: Decodable {
             return simd_double4x4(SIMD4(rot.columns.0 * s[0], 0), SIMD4(rot.columns.1 * s[1], 0),
                                   SIMD4(rot.columns.2 * s[2], 0), SIMD4(t[0], t[1], t[2], 1))
         }
+    }
+    struct NodeExtensions: Decodable {
+        struct LightRef: Decodable { var light: Int }
+        var KHR_lights_punctual: LightRef?
+    }
+    struct Light: Decodable {
+        struct Spot: Decodable { var innerConeAngle: Double?; var outerConeAngle: Double? }
+        var type: String
+        var name: String?
+        var spot: Spot?
+    }
+    struct Extensions: Decodable {
+        struct Lights: Decodable { var lights: [Light] }
+        var KHR_lights_punctual: Lights?
     }
     struct Mesh: Decodable { var primitives: [Primitive] }
     struct Primitive: Decodable {
@@ -273,6 +363,7 @@ struct GLTF: Decodable {
         var byteStride: Int?
     }
     var scene: Int?
+    var extensions: Extensions?
     var scenes: [Scene]?
     var nodes: [Node]?
     var meshes: [Mesh]?
