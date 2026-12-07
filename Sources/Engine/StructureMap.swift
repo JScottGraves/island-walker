@@ -530,7 +530,7 @@ PavementCracks pavementCracks(float2 uv, float upkeep, float footprint, bool hai
     // Each crack opens and closes along its length.
     k.halfWidth *= 0.35 + 1.3 * structureNoise(uv / 0.31 + 4.7);
     // Hairline cracks branching across the blocks, only where a pixel can show a millimetre line.
-    if (hairlines && footprint < 0.012) {
+    if (hairlines && footprint < 0.006) {
         float hair = voronoiBorder(uv / 0.7 + 13.0, 53u, cell, pair) * 0.7;
         if (pair < 0.25 * neglect + 0.2 * k.heavy) k.hairline = hair;
     }
