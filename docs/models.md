@@ -89,12 +89,17 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
   root of the intensity for dimmer lamps (`Floodlights.range`): the door light at 2 reaches
   about 49 m, so it costs shadow rays only round the shack. Each lamp lights in its own colour;
   how monochrome the summed light is follows the strongest sodium lamp.
-- **Light.** After the sun rays, the `lampLight` pass lights every pixel's prepass surface
-  from each lamp (spot cone with a little spill past it, inverse square faded out by 220 m)
-  and traces a shadow ray to it against the buildings (hangar, tank, the pole itself), so the
-  hangar and the tank cast shadows across the apron. The shading pass adds albedo × that light
-  to the terrain, ground cover, trees and buildings. The rays stop 0.8 m short of the lamp:
-  going into the floodlight's own small, dense parts was most of their cost.
+- **Light.** After the sun rays, the `lampLight` pass traces a shadow ray from every pixel's
+  prepass surface to each lamp that reaches it against the buildings (hangar, tank, the pole
+  itself), so the hangar and the tank cast shadows across the apron, and keeps which lamps
+  each pixel sees, one channel per lamp. The rays stop 0.8 m short of the lamp: going into the
+  floodlight's own small, dense parts was most of their cost. The shading passes then light
+  their surfaces from the lamps they see themselves (`lampsSeen`, `lampsOn`: spot cone with a
+  little spill past it, inverse square faded out by 220 m) with their final normals, so
+  parallax relief (ground textures and rock, the asphalt's cracks, bark, block joints and
+  faces) and normal-mapped detail (the hangar's corrugated doors) show under the lamps as they
+  do in the sun. The relief's self-shadow marches towards the strongest lamp at each pixel as
+  well as the sun; light from the others isn't self-shadowed.
 - **Glass and halo.** `lamp` glass glows in its nearest lamp's colour, and a camera-facing halo
   is added round each lit lamp, strongest looking into its beam, smaller for a dimmer lamp.
 - **Cost.** Nothing by day (the pass isn't run). At night, about 1 ms at 2560×1440 on an M3

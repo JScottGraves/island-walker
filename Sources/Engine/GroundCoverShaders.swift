@@ -543,7 +543,11 @@ fragment float4 coverFragment(CoverOut in [[stage_in]], bool front [[front_facin
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, occlusion, cloudSun);
-    if (kRayTraced) color += lampAlbedo(u, albedo) * (lampAt(u, lampLit, in.position.xy) * occlusion);
+    if (kRayTraced) {
+        // Lit as a layer, wrapped like a leaf card's (no relief).
+        LampsSeen lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, true);
+        color += lampAlbedo(u, albedo) * (lampsOn(u, lamps, in.world, n, n, true, 1.0) * occlusion);
+    }
     // Sun through the blade looking towards a low sun.
     float back = saturate(dot(normalize(in.world - u.cameraPosition), l));
     float low = 1.0 - smoothstep(0.2, 0.7, l.z);

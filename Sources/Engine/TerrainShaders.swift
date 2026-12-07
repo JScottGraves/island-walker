@@ -297,11 +297,93 @@ float tracedSunAt(texture2d<float, access::read> traced, uint2 pixel) {
     return v.x * v.y * v.w;
 }
 
-// The floodlights' irradiance on the surface a pixel shows (lampLight, FloodlightShaders),
-// none by day. Shading adds albedo times this.
-float3 lampAt(constant Uniforms &u, texture2d<half, access::read> lamps, float2 position) {
-    if (u.lampLight.w < 0.5) return float3(0.0);
-    return float3(lamps.read(uint2(position)).rgb);
+// ---- The floodlights' light in shading (FloodlightShaders: lampLight) ----
+// The prepass leaves only which lamps the buildings hide from each pixel (one channel per
+// lamp, 1 where it is seen); every shading pass lights its surface itself with its own final
+// normal, so parallax relief (ground textures, the paving's cracks, bark, block joints)
+// shows under the lamps as it does in the sun, its self-shadow marched towards the strongest.
+
+// Lamp i's light on a point p before the surface's facing: its colour and intensity, the
+// beam, the inverse square and the fade out past its reach; the unit direction to it and its
+// distance through `toLamp` and `dist`.
+float3 lampBeam(constant Uniforms &u, int i, float3 p, thread float3 &toLamp, thread float &dist) {
+    float3 l = u.lampPosition[i].xyz - p;
+    float d2 = dot(l, l);
+    dist = sqrt(d2);
+    toLamp = l / max(dist, 1e-4);
+    // The beam, and a little spill past its edge off the reflector's rim and the glass, so
+    // the ground under the pole isn't cut off black.
+    float c = dot(-toLamp, u.lampDirection[i].xyz);
+    float cone = smoothstep(u.lampDirection[i].w, u.lampPosition[i].w, c);
+    cone = max(cone, 0.08 * smoothstep(-0.3, u.lampDirection[i].w, c));
+    float window = saturate(1.0 - pow(dist / lampReach(u, i), 4.0));
+    return u.lampColour[i].rgb * (u.lampColour[i].w * cone * window * window / max(d2, 1.0));
+}
+
+// How squarely a surface of normal n faces a lamp: Lambert, or wrapped like the sun's on
+// leaf cards.
+float lampFacing(float3 n, float3 toLamp, bool card) {
+    return card ? saturate((dot(n, toLamp) + 0.6) / 1.6) : saturate(dot(n, toLamp));
+}
+
+// The geometric surface's own terminator for a lamp: relief turned towards a lamp the
+// surface faces away from stays dark, faded over a few degrees so no line shows.
+float lampSide(float3 nGeometric, float3 toLamp, bool card) {
+    return card ? 1.0 : smoothstep(-0.1, 0.05, dot(nGeometric, toLamp));
+}
+
+// Which lamps light a pixel: the prepass's visibility per lamp (`seen`), and the strongest of
+// them there (-1 for none, and by day) with the direction to it, which the relief's
+// self-shadow marches towards.
+struct LampsSeen {
+    float4 seen;
+    int strongest;
+    float3 toStrongest;
+};
+
+// From the visibility, the point p and its geometric normal n (before any relief).
+LampsSeen lampsSeen(constant Uniforms &u, float4 seen, float3 p, float3 n, bool card) {
+    LampsSeen ls;
+    ls.seen = seen;
+    ls.strongest = -1;
+    ls.toStrongest = float3(0.0);
+    if (u.lampLight.w < 0.5) return ls;
+    float best = 1e-6;
+    for (int i = 0; i < int(u.lampLight.w); i++) {
+        if (seen[i] <= 0.0) continue;
+        float3 toLamp;
+        float dist;
+        float3 beam = lampBeam(u, i, p, toLamp, dist);
+        float strength = max(beam.r, max(beam.g, beam.b)) * seen[i] * lampFacing(n, toLamp, card);
+        if (strength > best) { best = strength; ls.strongest = i; }
+    }
+    if (ls.strongest >= 0) ls.toStrongest = normalize(u.lampPosition[ls.strongest].xyz - p);
+    return ls;
+}
+
+// The same from the prepass's texture at the pixel's position.
+LampsSeen lampsSeen(constant Uniforms &u, texture2d<half, access::read> lamps, float2 position, float3 p, float3 n,
+                    bool card) {
+    float4 seen = u.lampLight.w < 0.5 ? float4(0.0) : float4(lamps.read(uint2(position)));
+    return lampsSeen(u, seen, p, n, card);
+}
+
+// The lamps' irradiance on a surface at p: n the final shading normal (relief and all),
+// nGeometric the surface's own; `relief` the light the relief lets through towards the
+// strongest lamp (its self-shadow), 1 without. Shading adds lampAlbedo times this.
+float3 lampsOn(constant Uniforms &u, LampsSeen ls, float3 p, float3 n, float3 nGeometric, bool card, float relief) {
+    float3 e = float3(0.0);
+    if (u.lampLight.w < 0.5) return e;
+    for (int i = 0; i < int(u.lampLight.w); i++) {
+        if (ls.seen[i] <= 0.0) continue;
+        float3 toLamp;
+        float dist;
+        float3 beam = lampBeam(u, i, p, toLamp, dist);
+        float k = ls.seen[i] * lampFacing(n, toLamp, card) * lampSide(nGeometric, toLamp, card);
+        if (i == ls.strongest) k *= relief;
+        e += beam * k;
+    }
+    return min(e, float3(60000.0));
 }
 
 // What a surface of this albedo reflects of the lamps' light: under low-pressure sodium's
@@ -537,22 +619,27 @@ struct GroundMix {
 };
 
 // The ground's layers laid along one plane, with parallax: albedo (rgb, height in a) and
-// the shading normal in world space; the relief's sun through `sun`.
+// the shading normal in world space; the relief's sun through `sun`, and the light it lets
+// through from the strongest lamp (lampL, 0 without one) through `lamp`.
 GroundTexel groundOnPlane(texture2d_array<float> albedo, texture2d_array<float> normal, GroundMix m, GroundPlane g,
-                          float3 q, float3 dqx, float3 dqy, float3 n, float3 v, float3 l, float depth, float steps,
-                          float shadow, float jitter, thread float &sun) {
+                          float3 q, float3 dqx, float3 dqy, float3 n, float3 v, float3 l, float3 lampL, float depth,
+                          float steps, float shadow, float jitter, thread float &sun, thread float &lamp) {
     float2 p = planeCoords(g, q), dpx = planeCoords(g, dqx), dpy = planeCoords(g, dqy);
     // Parallax only where this plane carries most of the pixel: a blend of two shifted
     // planes would show both shifts.
     depth *= smoothstep(0.3, 0.7, g.weight);
     sun = 1.0;
+    lamp = 1.0;
     if (depth > 1e-4) {
         bool useWide = m.wide > 0.5;
         float hit;
         p += parallaxShift(normal, m.relief, g, p, useWide, dpx, dpy, v, n, depth, steps, jitter, hit);
-        if (shadow > 0.0)
+        if (shadow > 0.0) {
             sun = mix(1.0, parallaxShadow(normal, m.relief, g, p, useWide, dpx, dpy, l, n, depth, hit,
                                           fract(jitter + 0.5)), shadow);
+            lamp = mix(1.0, parallaxShadow(normal, m.relief, g, p, useWide, dpx, dpy, lampL, n, depth, hit,
+                                           fract(jitter + 0.5)), shadow);
+        }
     }
     GroundTexel t = groundLayer(albedo, normal, m.first, p, m.wide, dpx, dpy);
     if (m.share > 0.02) t = heightBlend(t, groundLayer(albedo, normal, m.second, p, m.wide, dpx, dpy), m.share);
@@ -574,8 +661,8 @@ GroundTexel groundOnPlane(texture2d_array<float> albedo, texture2d_array<float> 
 // Writes the shading normal through `n`.
 float3 groundTexture(texture2d_array<float> albedo, texture2d_array<float> normal, texture2d<float> w0,
                      texture2d<float> w1, texture2d<float> w2, float3 q, float uvScale, float above, float slope,
-                     thread float3 &n, float3 dqx, float3 dqy, float3 v, float3 l, float dist, float jitter,
-                     constant ParallaxParams &px, thread float &sun) {
+                     thread float3 &n, float3 dqx, float3 dqy, float3 v, float3 l, float3 lampL, float dist,
+                     float jitter, constant ParallaxParams &px, thread float &sun, thread float &lamp) {
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float2 p = q.xy;
     float2 uv = p * uvScale;
@@ -612,20 +699,23 @@ float3 groundTexture(texture2d_array<float> albedo, texture2d_array<float> norma
     GroundPlane wy = { float3(n.y > 0.0 ? 1.0 : -1.0, 0.0, 0.0), float3(0.0, 0.0, -1.0), side * (1.0 - xFacing) };
 
     float3 colour = 0.0, normalSum = 0.0;
-    float sunSum = 0.0, total = 0.0;
+    float sunSum = 0.0, lampSum = 0.0, total = 0.0;
     GroundPlane planes[3] = { top, wx, wy };
     for (int i = 0; i < 3; i++) {
         GroundPlane g = planes[i];
         if (g.weight < 0.01) continue;
-        float s;
-        GroundTexel t = groundOnPlane(albedo, normal, m, g, q, dqx, dqy, n, v, l, depth, px.steps, px.shadow, jitter, s);
+        float s, k;
+        GroundTexel t = groundOnPlane(albedo, normal, m, g, q, dqx, dqy, n, v, l, lampL, depth, px.steps, px.shadow,
+                                      jitter, s, k);
         colour += t.albedo.rgb * g.weight;
         normalSum += t.normal * g.weight;
         sunSum += s * g.weight;
+        lampSum += k * g.weight;
         total += g.weight;
     }
     colour /= max(total, 1e-4);
     sun = sunSum / max(total, 1e-4);
+    lamp = lampSum / max(total, 1e-4);
     n = normalize(normalSum);
     // Brightness drifting over a few metres, as wetness and litter do.
     return colour * (0.88 + 0.24 * groundNoise(p / 3.7 + 5.0));
@@ -1208,10 +1298,13 @@ float pavementSun(PavementCracks start, float2 shift, float depth, float2 sunDir
 // Abandoned paving near the camera has depth: the view ray is followed down into the cracks
 // and potholes (v: from the camera to the point, l: towards the sun, `relief` the ground
 // parallax's settings, so P and --parallax off switch this off too), their walls hide their
-// floors at a glance and the sun reaches into them only partway, through `sun`.
+// floors at a glance and the sun reaches into them only partway, through `sun`; the strongest
+// lamp's light the same through `lamp` (lampL: towards it, 0 without one).
 float3 builtSurface(int surface, StructureSample s, StructureZoneGPU z, float3 world, float3 dx, float3 dy, float distance,
-                    float3 v, float3 l, float jitter, ParallaxParams relief, thread float3 &n, thread float &sun) {
+                    float3 v, float3 l, float3 lampL, float jitter, ParallaxParams relief, thread float3 &n,
+                    thread float &sun, thread float &lamp) {
     sun = 1.0;
+    lamp = 1.0;
     float2 axis = z.a.zw, across = float2(axis.y, -axis.x);
     float2 f = float2(abs(dot(dx.xy, axis)) + abs(dot(dy.xy, axis)), abs(dot(dx.xy, across)) + abs(dot(dy.xy, across)));
     float2 p = world.xy;
@@ -1250,6 +1343,12 @@ float3 builtSurface(int surface, StructureSample s, StructureZoneGPU z, float3 w
                 float sunReach = length(sunDir);
                 if (sunReach > kPavementReach) sunDir *= kPavementReach / sunReach;
                 sun = mix(1.0, pavementSun(cracksAtQ, 0.0, sunk, sunDir), relief.shadow);
+            }
+            if (sunk > 0.0 && lampL.z > 0.02) {
+                float2 lampDir = float2(dot(lampL.xy, axis), dot(lampL.xy, across)) / lampL.z;
+                float lampRun = length(lampDir);
+                if (lampRun > kPavementReach) lampDir *= kPavementReach / lampRun;
+                lamp = mix(1.0, pavementSun(cracksAtQ, 0.0, sunk, lampDir), relief.shadow);
             }
         }
     }
@@ -1416,9 +1515,14 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float heightWidth = fwidth(h);
     // The ground's footprint per pixel, for the ground textures' mips under parallax.
     float3 groundDx = dfdx(in.world), groundDy = dfdy(in.world);
-    // Sun let through by the ground textures' relief (parallax self-shadowing).
-    float groundSun = 1.0;
+    // Sun let through by the ground textures' relief (parallax self-shadowing), and the
+    // strongest lamp's light the same.
+    float groundSun = 1.0, groundLamp = 1.0;
     float3 l = normalize(u.sunDirection);
+    // The lamps that light this pixel, from the mesh's normal; lit below with the final one.
+    float3 nGeometric = n;
+    LampsSeen lamps = { float4(0.0), -1, float3(0.0) };
+    if (kRayTraced) lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, false);
 
     float3 albedo;
     float3 surface = in.world;
@@ -1458,12 +1562,13 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             // Interleaved gradient noise, stepped by the frame, for the parallax searches' starts.
             float2 q = in.position.xy + 5.588238 * fmod(u.frame.z, 64.0);
             float jitter = fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
-            float reliefSun = 1.0;
+            float reliefSun = 1.0, reliefLamp = 1.0;
             float3 ground = groundTexture(groundAlbedo, groundNormal, groundWeights0, groundWeights1, groundWeights2,
                                           in.world, 1.0 / u.cloudLayer.w, h, slope, textured,
-                                          groundDx, groundDy, normalize(in.world - u.cameraPosition), l, d, jitter,
-                                          parallax, reliefSun);
+                                          groundDx, groundDy, normalize(in.world - u.cameraPosition), l,
+                                          lamps.toStrongest, d, jitter, parallax, reliefSun, reliefLamp);
             groundSun = mix(1.0, reliefSun, near);
+            groundLamp = mix(1.0, reliefLamp, near);
             // Where the ground cover thins out with distance (coverRange: its full-density
             // distance, its end, 1 if drawn), the texture takes the cover's colour, so the
             // edge of the blades doesn't show.
@@ -1484,12 +1589,13 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             // Interleaved gradient noise, stepped by the frame, for the crack search's start.
             float2 jq = in.position.xy + 5.588238 * fmod(u.frame.z, 64.0);
             float jitter = fract(52.9829189 * fract(0.06711056 * jq.x + 0.00583715 * jq.y));
-            float crackSun = 1.0;
+            float crackSun = 1.0, crackLamp = 1.0;
             float3 surfaceAlbedo = builtSurface(surface, built, structureZones(structures)[built.zone], in.world,
                                                 groundDx, groundDy, d, normalize(in.world - u.cameraPosition), l,
-                                                jitter, parallax, meshNormal, crackSun);
+                                                lamps.toStrongest, jitter, parallax, meshNormal, crackSun, crackLamp);
             float share = structurePaved(surface) ? 1.0 : mown;
             groundSun = mix(groundSun, crackSun, share);
+            groundLamp = mix(groundLamp, crackLamp, share);
             albedo = mix(albedo, surfaceAlbedo, share);
             n = normalize(mix(n, meshNormal, share));
         }
@@ -1674,7 +1780,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float shelter = buildingShelter(structures, in.world + float3(0.0, 0.0, 0.2));
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, skyVisibility, (1.0 - 0.5 * underCanopy) * shelter, cloudSun);
     float3 lamp = float3(0.0);
-    if (kRayTraced) lamp = lampAt(u, lampLit, in.position.xy);
+    if (kRayTraced) lamp = lampsOn(u, lamps, in.world, n, nGeometric, false, groundLamp);
     color += lampAlbedo(u, albedo) * lamp;
     if (forest > 0.0) {
         // Foliage colour: the community's canopy, and on pali the fern green outright,
@@ -1692,7 +1798,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                        sunVisibility * crowns.sun, skyVisibility, crowns.occlusion, cloudSun);
             canopy = mix(canopy, detail, crownDetail);
         }
-        canopy += lampAlbedo(u, plants * average.albedo) * lamp;
+        if (kRayTraced) canopy += lampAlbedo(u, plants * average.albedo)
+                                  * lampsOn(u, lamps, in.world, average.normal, nGeometric, false, 1.0);
         color = mix(color, canopy, forest);
     }
 

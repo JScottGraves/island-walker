@@ -645,10 +645,12 @@ struct BarkPoint {
     float height;           // there, 0…1
     float3 normal;
     float sun;              // sun let through by the furrows' walls
+    float lamp;             // the same for the strongest lamp's light
 };
 
 BarkPoint barkSurface(texture2d_array<float> bark, uint layer, BarkFrame f, float2 uv, float2 ux, float2 uy,
-                      float3 n, float3 v, float3 l, float relief, float fade, constant ParallaxParams &px, float jitter) {
+                      float3 n, float3 v, float3 l, float3 lampL, float relief, float fade, constant ParallaxParams &px,
+                      float jitter) {
     constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
     gradient2d g(ux, uy);
     // Thin branches have shallow furrows.
@@ -680,18 +682,24 @@ BarkPoint barkSurface(texture2d_array<float> bark, uint layer, BarkFrame f, floa
     tilt *= 1.0 / sqrt(1.0 + dot(tilt, tilt) / 1.5);
     o.normal = normalize(n - tilt);
 
+    // The furrows' walls shading their floors from the sun, and from the strongest lamp
+    // (lampL: 0 without one).
     o.sun = 1.0;
-    float ln = dot(l, n);
-    if (px.shadow > 0.0 && ln > 0.0 && o.height < 0.98) {
-        float2 toSun = barkDirection(f, l, n) * depth;
+    o.lamp = 1.0;
+    for (int which = 0; which < 2; which++) {
+        float3 towards = which == 0 ? l : lampL;
+        float ln = dot(towards, n);
+        if (px.shadow <= 0.0 || ln <= 0.0 || o.height >= 0.98) continue;
+        float2 step = barkDirection(f, towards, n) * depth;
         float block = 0.0;
         for (int i = 0; i < 4; i++) {
             float k = (float(i) + 0.2 + 0.8 * jitter) * 0.25;
             float rise = (1.0 - o.height) * k;
-            float h = bark.sample(s, o.uv + toSun * rise, layer, g).a;
+            float h = bark.sample(s, o.uv + step * rise, layer, g).a;
             block = max(block, (h - o.height - rise) * 4.0 * (1.0 - 0.6 * k));
         }
-        o.sun = 1.0 - px.shadow * fade * saturate(block);
+        float through = 1.0 - px.shadow * fade * saturate(block);
+        if (which == 0) o.sun = through; else o.lamp = through;
     }
     return o;
 }
@@ -722,7 +730,11 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
     float3 dx = dfdx(in.relative), dy = dfdy(in.relative);
     float2 ux = dfdx(in.uv), uy = dfdy(in.uv);
     float2 uv = in.uv;
-    float ao = in.ao, furrowSun = 1.0;
+    float3 nGeometric = n;
+    // The lamps that light this pixel, and the strongest's direction for the furrows' shadow.
+    LampsSeen lamps = { float4(0.0), -1, float3(0.0) };
+    if (kRayTraced) lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, card);
+    float ao = in.ao, furrowSun = 1.0, furrowLamp = 1.0;
     float3 shade = 1.0;
     float depth = kFloraRelief[in.material] * relief.depthScale;
     if (depth > 0.0) {
@@ -735,10 +747,12 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
             float2 q = in.position.xy + 5.588238 * fmod(u.frame.z, 64.0);
             float jitter = fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
             BarkPoint b = barkSurface(bark, uint(layer.x), frame, uv, ux, uy, n,
-                                      in.relative / dist, l, kFloraRelief[in.material], fade, relief, jitter);
+                                      in.relative / dist, l, lamps.toStrongest, kFloraRelief[in.material], fade, relief,
+                                      jitter);
             uv = b.uv;
             n = b.normal;
             furrowSun = b.sun;
+            furrowLamp = b.lamp;
             // Little sky reaches the furrows' floors, and they hold the darker, damp bark.
             ao *= mix(1.0, saturate(0.4 + 0.8 * b.height), fade);
             shade = mix(1.0, 0.65 + 0.5 * b.height, fade);
@@ -768,7 +782,7 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, ao, cloudSun);
-    if (kRayTraced) color += lampAlbedo(u, albedo) * (lampAt(u, lampLit, in.position.xy) * ao);
+    if (kRayTraced) color += lampAlbedo(u, albedo) * (lampsOn(u, lamps, in.world, n, nGeometric, card, furrowLamp) * ao);
     if (card) {
         // Sun through the leaves when looking towards it.
         float back = saturate(dot(normalize(-toEye), l));
@@ -1140,7 +1154,10 @@ fragment float4 floraImpostorFragment(FloraImpostorOut in [[stage_in]], constant
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, ao, cloudSun);
-    if (kRayTraced) color += lampAlbedo(u, albedo) * (lampAt(u, lampLit, in.position.xy) * ao);
+    if (kRayTraced) {
+        LampsSeen lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, leaf);
+        color += lampAlbedo(u, albedo) * (lampsOn(u, lamps, in.world, n, n, leaf, 1.0) * ao);
+    }
     if (leaf) {
         float back = saturate(dot(normalize(in.world - u.cameraPosition), l));
         color += albedo * u.sunRadiance * (0.25 * sunVisibility * back * back * ao);
