@@ -89,7 +89,8 @@ enum Snapshots {
     /// on the runway by the first aiming bar, looking 30° down at the paving; `airstrip-apron`
     /// standing on the apron's far side, looking across it and down the taxiway to the runway;
     /// `hangar` and `hangar-inside` at the apron's hangar; `fuel-tank`, `fuel-tank-close` and
-    /// `fuel-farm` at the fuel tank beside it.
+    /// `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
+    /// `pilot-shack…` at the pilot shack.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         // From the bundle even with `--structures off`, so the same spots can be compared.
         guard let s = IslandSource.bundle()?.structures().first(where: { $0.kind == "airstrip" }),
@@ -171,10 +172,29 @@ enum Snapshots {
                                                               pitch: 5 * radians), nil))
             }
         }
+        if let shack = IslandSource.bundle()?.structures().first(where: { $0.kind == "pilot-shack" }) {
+            // `pilot-shack` out on the apron 14 m in front of it, off to the door's side, the
+            // mast and the hangar beside it in view; `pilot-shack-door` 4 m out from the door,
+            // up a little at the lamp; `pilot-shack-apron` back across the apron from the
+            // runway side, the shack's door light and the floodlight both in view.
+            func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double)
+                -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = shack.world(u: from.u, v: from.v), b = shack.world(u: at.u, v: at.v)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                                pitch: pitch * radians), nil)
+            }
+            views.append(look("pilot-shack", from: (7, 14), at: (-1, 0), pitch: 8))
+            views.append(look("pilot-shack-door", from: (2.2, 5.5), at: (0.9, 1.5), pitch: 6))
+            // The hangar's side of the shack (it stands on either, as the apron is turned).
+            let toward: Double = (IslandSource.bundle()?.structures().first { $0.kind == "hangar" })
+                .map { shack.local(x: $0.x, y: $0.y).u < 0 ? 1 : -1 } ?? 1
+            views.append(look("pilot-shack-apron", from: (-8 * toward, 38), at: (-25 * toward, 0), pitch: 3))
+        }
         return views
     }
 
-    /// `--lamps off|hps|lps`: keep the floodlights dark, or light them with that lamp type.
+    /// `--lamps off|hps|lps`: keep the lamps dark, or light the sodium ones with that type
+    /// (the pilot shack's incandescent door bulb stays as it is).
     static func configureLamps(_ renderer: TerrainRenderer) {
         switch option("--lamps") {
         case "off": renderer.lampsOff = true

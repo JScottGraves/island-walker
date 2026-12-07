@@ -4,8 +4,7 @@
 /// Spliced in after the terrain's shaders (Uniforms, SunSurface, the structure map).
 let floodlightShaderSource = """
 // ---- Floodlights (Floodlights.swift) ----
-// Past this distance (m) a lamp's light is faded out (windowed inverse square).
-constant float kLampRange = 220.0;
+// A lamp's light is faded out past its reach (lampReach: 220 m for a floodlight).
 // Shadow rays end this far (m) short of a lamp: clear of its own floodlight.
 constant float kLampClearance = 0.8;
 
@@ -22,8 +21,8 @@ float3 lampIrradiance(constant Uniforms &u, int i, float3 p, float3 n, bool card
     float cone = smoothstep(u.lampDirection[i].w, u.lampPosition[i].w, c);
     cone = max(cone, 0.08 * smoothstep(-0.3, u.lampDirection[i].w, c));
     float nDotL = card ? saturate((dot(n, toLamp) + 0.6) / 1.6) : saturate(dot(n, toLamp));
-    float window = saturate(1.0 - pow(dist / kLampRange, 4.0));
-    return u.lampLight.rgb * (cone * nDotL * window * window / max(d2, 1.0));
+    float window = saturate(1.0 - pow(dist / lampReach(u, i), 4.0));
+    return u.lampColour[i].rgb * (u.lampColour[i].w * cone * nDotL * window * window / max(d2, 1.0));
 }
 
 kernel void lampLight(constant Uniforms &u [[buffer(0)]],
@@ -66,6 +65,8 @@ struct GlowOut {
     float4 position [[position]];
     float2 corner;
     float strength [[flat]];
+    float3 colour [[flat]];
+    float radius [[flat]];
 };
 
 constant float kGlowRadius = 1.8;
@@ -75,14 +76,17 @@ vertex GlowOut lampGlowVertex(uint vid [[vertex_id]], uint lamp [[instance_id]],
     float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
     float2 c = corners[vid];
     float3 p = u.lampPosition[lamp].xyz;
+    // A dimmer lamp's halo is smaller (a door bulb's against a floodlight's).
+    float scale = clamp(sqrt(u.lampColour[lamp].w / max(u.lampGlass.y, 1e-3)), 0.3, 1.0);
+    float radius = kGlowRadius * scale;
     float3 toEye = u.cameraPosition - p;
     float dist = length(toEye);
     float3 f = toEye / max(dist, 1e-3);
     float3 right = normalize(cross(float3(0.0, 0.0, 1.0), f));
     float3 up = cross(f, right);
     // Drawn 0.6 m towards the eye so the lamp's own housing doesn't hide it.
-    float3 centre = p + f * min(0.6, 0.5 * dist);
-    float3 world = centre + (right * c.x + up * c.y) * kGlowRadius;
+    float3 centre = p + f * min(0.6 * scale, 0.5 * dist);
+    float3 world = centre + (right * c.x + up * c.y) * radius;
     GlowOut o;
     o.position = u.viewProjection * float4(world - u.cameraPosition, 1.0);
     o.corner = c;
@@ -90,16 +94,19 @@ vertex GlowOut lampGlowVertex(uint vid [[vertex_id]], uint lamp [[instance_id]],
     float facing = dot(-f, u.lampDirection[lamp].xyz);
     float beam = smoothstep(u.lampDirection[lamp].w - 0.25, u.lampPosition[lamp].w, -facing);
     o.strength = 0.12 + beam;
+    o.colour = u.lampColour[lamp].rgb * u.lampGlass.x;
+    o.radius = radius;
     return o;
 }
 
 fragment float4 lampGlowFragment(GlowOut in [[stage_in]], constant Uniforms &u [[buffer(1)]]) {
+    // In the floodlight's metres, scaled to this lamp's halo.
     float r = length(in.corner) * kGlowRadius;
     if (r > kGlowRadius) discard_fragment();
     // A tight core and a wide soft skirt, faded to nothing at the quad's edge.
     float g = exp(-r * r / 0.008) * 2.0 + exp(-r / 0.18) * 0.12 + exp(-r / 0.55) * 0.012;
     g *= 1.0 - smoothstep(0.7 * kGlowRadius, kGlowRadius, r);
-    float3 glow = u.lampGlass.rgb * (g * in.strength) * u.exposure;
+    float3 glow = in.colour * (g * in.strength) * u.exposure;
     // The frame is already tone mapped: add the halo's own mapped value.
     return float4(1.0 - exp(-glow), 0.0);
 }

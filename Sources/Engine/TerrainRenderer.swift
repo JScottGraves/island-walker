@@ -46,12 +46,15 @@ public final class TerrainRenderer {
         var frame: SIMD4<Float>
         var jitter: SIMD4<Float>
         /// The floodlights (Floodlights): position (xyz) and cos inner cone (w); aim (xyz) and
-        /// cos outer cone (w); their light (rgb, renderer irradiance at 1 m) and how many are
-        /// lit (w, 0 by day); the glass's radiance (rgb) and how monochrome the light is (w).
+        /// cos outer cone (w); how many are lit (lampLight.w, 0 by day); a lit glass's radiance,
+        /// a floodlight's intensity (the reach's reference) and how monochrome their light is
+        /// (lampGlass x, y, w); each lamp's colour at its output (luminance, rgb) and
+        /// intensity (w, renderer irradiance at 1 m).
         var lampPosition: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
         var lampDirection: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
         var lampLight: SIMD4<Float> = .zero
         var lampGlass: SIMD4<Float> = .zero
+        var lampColour: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
     }
 
     /// How terrain casts sun shadows.
@@ -1095,22 +1098,25 @@ public final class TerrainRenderer {
     }
 
     /// Each lamp's light for this frame's uniforms: nothing by day (count 0), otherwise its
-    /// pose, cone and light at the photocell's warm-up for `hour` and `day`.
+    /// pose, cone, colour and intensity at the photocell's warm-up for `hour` and `day`.
     func setLamps(_ u: inout Uniforms) {
         u.lampLight = .zero
         u.lampGlass = .zero
-        guard !lampsOff, !floodlights.lamps.isEmpty,
-              let minutes = Photocell.minutesOn(hour: hour, day: day) else { return }
-        let type = lampType ?? floodlights.lamps[0].type
-        let (output, colour) = type.state(minutesOn: minutes)
+        u.lampColour = (.zero, .zero, .zero, .zero)
+        guard !lampsOff else { return }
+        let light = floodlights.light(hour: hour, day: day, override: lampType)
+        guard !light.isEmpty else { return }
         let lamps = floodlights.lamps
         func position(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].position, lamps[k].cosInner) : .zero }
         func direction(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].direction, lamps[k].cosOuter) : .zero }
+        func colour(_ k: Int) -> SIMD4<Float> {
+            k < lamps.count ? SIMD4(SIMD3<Float>(light[k].colour) * Float(light[k].output), lamps[k].intensity) : .zero
+        }
         u.lampPosition = (position(0), position(1), position(2), position(3))
         u.lampDirection = (direction(0), direction(1), direction(2), direction(3))
-        let c = SIMD3<Float>(colour) * Float(output)
-        u.lampLight = SIMD4(c * Floodlights.intensity, Float(lamps.count))
-        u.lampGlass = SIMD4(c * Floodlights.glassRadiance, Float(type.monochrome))
+        u.lampColour = (colour(0), colour(1), colour(2), colour(3))
+        u.lampLight = SIMD4(0, 0, 0, Float(lamps.count))
+        u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0, Float(floodlights.monochrome(override: lampType)))
     }
 
     func drawTerrain(_ enc: MTLRenderCommandEncoder, frame: FrameTerrain) {

@@ -107,3 +107,45 @@ public enum SodiumLamp: String, CaseIterable, Sendable {
         return t * t * (3 - 2 * t)
     }
 }
+
+/// What a structure's lamp is (its "lamp" property): sodium vapour, as on the apron's
+/// floodlight, or a plain incandescent bulb, as in the pilot shack's caged door light.
+public enum LampType: Equatable, Sendable {
+    case sodium(SodiumLamp)
+    /// A tungsten filament near 2,700 K: warm white, full the instant it's switched on.
+    case incandescent
+
+    /// "hps", "lps" or "incandescent"; nil for anything else.
+    public init?(property: String) {
+        if let sodium = SodiumLamp(rawValue: property) {
+            self = .sodium(sodium)
+        } else if property == "incandescent" {
+            self = .incandescent
+        } else {
+            return nil
+        }
+    }
+
+    /// Linear sRGB with luminance 1.
+    public var colour: SIMD3<Double> {
+        switch self {
+        case .sodium(let s): return s.colour
+        // 2,700 K on the Planckian locus (CIE 1931 x 0.4599, y 0.4106).
+        case .incandescent: return SodiumLamp.normalised(SodiumLamp.rgb(x: 0.4599, y: 0.4106))
+        }
+    }
+
+    /// How far colours collapse to one hue under it (SodiumLamp.monochrome).
+    public var monochrome: Double {
+        if case .sodium(let s) = self { return s.monochrome }
+        return 0
+    }
+
+    /// Output (0–1 of full) and colour (luminance 1) `minutesOn` minutes after switching on.
+    public func state(minutesOn m: Double) -> (output: Double, colour: SIMD3<Double>) {
+        switch self {
+        case .sodium(let s): return s.state(minutesOn: m)
+        case .incandescent: return (1, colour)
+        }
+    }
+}

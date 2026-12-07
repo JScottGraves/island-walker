@@ -13,7 +13,8 @@ final class FloodlightPlacementTests: XCTestCase {
         let lamps = Floodlights.lamps([pole])
         XCTAssertEqual(lamps.count, model.lamps.count)
         for (lamp, local) in zip(lamps, model.lamps) {
-            XCTAssertEqual(lamp.type, .lowPressure)
+            XCTAssertEqual(lamp.type, .sodium(.lowPressure))
+            XCTAssertEqual(lamp.intensity, Floodlights.intensity)
             XCTAssertEqual(Double(lamp.position.x), 1000 + local.position.x, accuracy: 1e-3)
             XCTAssertEqual(Double(lamp.position.y), 2000 - local.position.y, accuracy: 1e-3)
             XCTAssertEqual(Double(lamp.position.z), 30 + local.position.z, accuracy: 1e-3)
@@ -31,7 +32,7 @@ final class FloodlightPlacementTests: XCTestCase {
         XCTAssertTrue(Floodlights.lamps([tank]).isEmpty)
         var other = pole
         other.properties["lamp"] = "xenon"
-        XCTAssertEqual(Floodlights.lamps([other]).first?.type, .highPressure)
+        XCTAssertEqual(Floodlights.lamps([other]).first?.type, .sodium(.highPressure))
     }
 
     /// The lamps' light for the shaders: off by day (no cost), on at night with the lamp's
@@ -49,5 +50,31 @@ final class FloodlightPlacementTests: XCTestCase {
         XCTAssertLessThan(start.output, 0.05)
         XCTAssertLessThan(start.colour.y / start.colour.x, 0.1)
         XCTAssertNil(Floodlights(structures: []).state(hour: 22, day: 288))
+    }
+
+    /// The shack's door lamp beside the floodlight: its own bulb and its own, much smaller
+    /// intensity, and a reach cut to where its light still shows, so it costs rays only near it.
+    func testDoorLampBesideTheFloodlight() throws {
+        let pole = Structure(id: "floodlight-1", kind: "floodlight", x: 0, y: 0, heading: 0, elevation: 0,
+                             slope: 0, zones: [], properties: ["model": "floodlight-pole", "lamp": "hps"])
+        let shack = Structure(id: "pilot-shack-1", kind: "pilot-shack", x: 50, y: 20, heading: 0, elevation: 0,
+                              slope: 0, zones: [], properties: ["model": "pilot-shack", "lamp": "incandescent",
+                                                                "lampIntensity": "1.5"])
+        let lights = Floodlights(structures: [pole, shack])
+        XCTAssertEqual(lights.lamps.count, 3)
+        let door = try XCTUnwrap(lights.lamps.last)
+        XCTAssertEqual(door.type, .incandescent)
+        XCTAssertEqual(door.intensity, 1.5)
+        XCTAssertEqual(Floodlights.range(intensity: Floodlights.intensity), 220, accuracy: 1e-3)
+        XCTAssertLessThan(Floodlights.range(intensity: 1.5), 50)
+        XCTAssertGreaterThan(Floodlights.range(intensity: 1.5), 25)
+        // Each lamp's light for the shaders in its own colour; overriding the lamps' type
+        // (--lamps lps) changes only the sodium ones.
+        let night = lights.light(hour: 22, day: 288, override: .lowPressure)
+        XCTAssertEqual(night.count, 3)
+        XCTAssertEqual(night[0].colour, SodiumLamp.lowPressure.colour)
+        XCTAssertEqual(night[2].colour, LampType.incandescent.colour)
+        XCTAssertEqual(night[2].output, 1)
+        XCTAssertTrue(lights.light(hour: 12, day: 288, override: nil).isEmpty)
     }
 }

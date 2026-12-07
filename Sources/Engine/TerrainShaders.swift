@@ -101,9 +101,16 @@ struct Uniforms {
     float4 jitter;          // this frame's sub-pixel jitter (px, y down) in viewProjection; render scale
     float4 lampPosition[4]; // floodlights (Floodlights): world position (m), cos of the inner cone
     float4 lampDirection[4];// their aim (unit), cos of the outer cone
-    float4 lampLight;       // their light (rgb: irradiance at 1 m on axis), how many are lit (0 by day)
-    float4 lampGlass;       // the lamps' glass, lit (rgb radiance); 1 for monochromatic light (low-pressure sodium)
+    float4 lampLight;       // how many are lit (w; 0 by day)
+    float4 lampGlass;       // lit glass's radiance (x), a floodlight's intensity (y: lampReach), 1 for monochromatic light (w)
+    float4 lampColour[4];   // each lamp's colour at its output (luminance), its intensity (w: irradiance at 1 m on axis)
 };
+
+// How far lamp i reaches (m): 220 for a floodlight, less as the square root of a
+// dimmer lamp's intensity (Floodlights.range).
+float lampReach(constant Uniforms &u, int i) {
+    return 220.0 * sqrt(u.lampColour[i].w / max(u.lampGlass.y, 1e-3));
+}
 
 // Where a clip-space position from viewProjection falls on screen without this frame's
 // jitter (UV, y down): with previousViewProjection's UV, a pixel's motion for upscaling.

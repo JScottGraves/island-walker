@@ -2,7 +2,9 @@
 
 Props and small buildings can be modelled in Blender and placed on the island as structures.
 The first one was the airstrip's avgas tank beside the hangar; the apron floodlight (a solar
-pole with two sodium floodlights, `models/floodlight_pole.py`) is the first with lamps.
+pole with two sodium floodlights, `models/floodlight_pole.py`) is the first with lamps, and
+the pilot shack beside the hangar (`models/pilot_shack.py`: a block hut with a radio mast and
+a caged incandescent safety light over its door) the second.
 
 ```
 models/NAME.blend ──(models/export.py)──▶ Sources/IslandCore/Models/NAME.glb
@@ -72,26 +74,41 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
 
 - **Switching.** A photocell (`Photocell`, IslandCore) turns them on when the sun sinks 2°
   below the horizon and off when it rises past that, from the moving time of day.
-- **Sodium.** The structure's `lamp` property picks the lamp: `hps` (high-pressure sodium,
+- **Lamp types.** The structure's `lamp` property picks the lamp (`LampType`): `hps` (high-pressure sodium,
   golden orange near 2,100 K, full in about 4½ minutes after a dim bluish-white start) or
   `lps` (low-pressure sodium, the single 589 nm line: everything a shade of orange, starting as
   a dim neon-red glow and full after about 10 minutes). `SodiumLamp` holds their colours and
-  warm-up; `--lamps off|hps|lps` overrides them in the app.
+  warm-up; or `incandescent`, a plain bulb near 2,700 K that is full the moment it is switched
+  on (the pilot shack's door light). `--lamps off|hps|lps` overrides the sodium lamps in the
+  app (the bulb stays a bulb).
+- **Brightness and reach.** The structure's `lampIntensity` property sets its lamps' intensity
+  (renderer irradiance at 1 m on the axis; `Floodlights.intensity`, 40, when it has none). A
+  lamp's light is faded out past its reach, 220 m for a floodlight and shorter by the square
+  root of the intensity for dimmer lamps (`Floodlights.range`): the door light at 2 reaches
+  about 49 m, so it costs shadow rays only round the shack. Each lamp lights in its own colour;
+  how monochrome the summed light is follows the strongest sodium lamp.
 - **Light.** After the sun rays, the `lampLight` pass lights every pixel's prepass surface
   from each lamp (spot cone with a little spill past it, inverse square faded out by 220 m)
   and traces a shadow ray to it against the buildings (hangar, tank, the pole itself), so the
   hangar and the tank cast shadows across the apron. The shading pass adds albedo × that light
   to the terrain, ground cover, trees and buildings. The rays stop 0.8 m short of the lamp:
   going into the floodlight's own small, dense parts was most of their cost.
-- **Glass and halo.** `lamp` glass glows in the lamp's colour, and a camera-facing halo is
-  added round each lit lamp, strongest looking into its beam.
+- **Glass and halo.** `lamp` glass glows in its nearest lamp's colour, and a camera-facing halo
+  is added round each lit lamp, strongest looking into its beam, smaller for a dimmer lamp.
 - **Cost.** Nothing by day (the pass isn't run). At night, about 1 ms at 2560×1440 on an M3
   with the pole in view, over three runs each with `--lamps off` / on: `floodlight-apron`
-  18.3–19.7 → 19.9–20.1 ms, `fuel-farm` 17.5–19.1 → 18.9–19.1 ms; less when it's far off. Without ray tracing (`--shadows horizon`)
+  18.3–19.7 → 19.9–20.1 ms, `fuel-farm` 17.5–19.1 → 18.9–19.1 ms; less when it's far off.
+  With the pilot shack's door light as well (three runs each, lamps on / `--lamps off`):
+  `pilot-shack` 20.4–20.6 / 17.2–19.6, `pilot-shack-apron` 20.9–21.1 / 19.2–19.6, and the worst,
+  `pilot-shack-door` (the shack filling the frame), 24.9–25.5 / 15.6–16.3 ms: there every pixel
+  traces rays to both the door light and the floodlight, the latter grazing along the
+  hangar's front. Without ray tracing (`--shadows horizon`)
   only the glass and the halo light up.
 - **Brightness.** `Floodlights.intensity` is far above a real floodlight's: the renderer's
   eye adapts to the night only 8× (SunPath's exposure cap), so this is what reads as a lit apron.
 
 Views: `floodlight` (across the apron at the pole, the hangar's door and the tank),
 `floodlight-apron` (beside the pole along its beam), `floodlight-pole` (up at the heads and
-the panel).
+the panel); `pilot-shack` (on the apron in front of it, the mast and the hangar beside it),
+`pilot-shack-door` (at the door and its lamp), `pilot-shack-apron` (back across the apron at
+the shack, the hangar and the floodlight).

@@ -288,9 +288,18 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
     if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampAt(u, lampLit, in.position.xy);
     // A lit lamp's glass: brightest looking into it, the reflector's glow at an angle.
+    // Its lamp is the nearest one: each lamp glows in its own colour.
     if (in.material == kLamp && u.lampLight.w > 0.5) {
         float3 v = normalize(-in.relative);
-        color += u.lampGlass.rgb * (0.35 + 0.65 * saturate(dot(n, v)));
+        float3 world = in.relative + u.cameraPosition;
+        int nearest = 0;
+        float best = 1e30;
+        for (int i = 0; i < int(u.lampLight.w); i++) {
+            float3 d = u.lampPosition[i].xyz - world;
+            float d2 = dot(d, d);
+            if (d2 < best) { best = d2; nearest = i; }
+        }
+        color += u.lampColour[nearest].rgb * u.lampGlass.x * (0.35 + 0.65 * saturate(dot(n, v)));
     }
     if (look.shine > 0.0) {
         float3 v = normalize(-in.relative);
