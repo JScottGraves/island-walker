@@ -1,29 +1,13 @@
-/// The floodlights at night (Floodlights): `lampLight` lights every pixel's surface from the
-/// prepass (spot cone, inverse square, the buildings' ray-traced shadows) into a texture the
-/// shading pass adds in, and `lampGlow` draws a halo round each lamp in the moist air.
+/// The floodlights at night (Floodlights): `lampLight` traces the buildings' shadows on every
+/// pixel's surface from the prepass, one channel per lamp, which the shading passes light
+/// with their own final normals (TerrainShaders: lampsSeen, lampsOn), and `lampGlow` draws a
+/// halo round each lamp in the moist air.
 /// Spliced in after the terrain's shaders (Uniforms, SunSurface, the structure map).
 let floodlightShaderSource = """
 // ---- Floodlights (Floodlights.swift) ----
 // A lamp's light is faded out past its reach (lampReach: 220 m for a floodlight).
 // Shadow rays end this far (m) short of a lamp: clear of its own floodlight.
 constant float kLampClearance = 0.8;
-
-// Irradiance from lamp `i` on a surface at p with normal n (cards wrap like the sun's).
-float3 lampIrradiance(constant Uniforms &u, int i, float3 p, float3 n, bool card, thread float3 &toLamp,
-                      thread float &dist) {
-    float3 l = u.lampPosition[i].xyz - p;
-    float d2 = dot(l, l);
-    dist = sqrt(d2);
-    toLamp = l / max(dist, 1e-4);
-    // The beam, and a little spill past its edge off the reflector's rim and the glass, so
-    // the ground under the pole isn't cut off black.
-    float c = dot(-toLamp, u.lampDirection[i].xyz);
-    float cone = smoothstep(u.lampDirection[i].w, u.lampPosition[i].w, c);
-    cone = max(cone, 0.08 * smoothstep(-0.3, u.lampDirection[i].w, c));
-    float nDotL = card ? saturate((dot(n, toLamp) + 0.6) / 1.6) : saturate(dot(n, toLamp));
-    float window = saturate(1.0 - pow(dist / lampReach(u, i), 4.0));
-    return u.lampColour[i].rgb * (u.lampColour[i].w * cone * nDotL * window * window / max(d2, 1.0));
-}
 
 // Which lamps the buildings hide from a pass 1 pixel, from the pass 0 pixels of the 2×2
 // blocks touching it (their masks, one per block: the lamps hidden + 16 × the lamps traced).
@@ -71,7 +55,8 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
     if (any(g >= size)) return;
     if (pass == 1u && all((g & 1u) == 0u)) return;
     SunSurface s = sunSurface(surface, depth, g);
-    float3 e = float3(0.0);
+    // 1 for each lamp the buildings don't hide; 0 where it is hidden or doesn't reach.
+    float4 seen = float4(0.0);
     int count = int(u.lampLight.w);
     uint hidden = 0u, traced = 0u, known = 0u, shared = 0u;
     if (!s.sky) {
@@ -79,8 +64,11 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
         for (int i = 0; i < count; i++) {
             float3 toLamp;
             float dist;
-            float3 lit = lampIrradiance(u, i, s.p, s.n, s.tree, toLamp, dist);
-            if (max(lit.r, max(lit.g, lit.b)) < 1e-5) continue;
+            float3 beam = lampBeam(u, i, s.p, toLamp, dist);
+            // Traced a little past the surface's own terminator (lampSide fades the light
+            // out there), where relief turned towards the lamp may still catch it.
+            float facing = s.tree ? 1.0 : smoothstep(-0.1, 0.05, dot(s.n, toLamp));
+            if (max(beam.r, max(beam.g, beam.b)) * facing < 1e-5) continue;
             uint bit = 1u << uint(i);
             if (kBuildingShadows && (known & bit) != 0u) {
                 if ((shared & bit) != 0u) continue;
@@ -96,10 +84,10 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
                 traced |= bit;
                 if (isect.intersect(r, buildings).type != intersection_type::none) { hidden |= bit; continue; }
             }
-            e += lit;
+            seen[i] = 1.0;
         }
     }
-    out.write(half4(half3(min(e, float3(60000.0))), 1.0h), g);
+    out.write(half4(seen), g);
     if (pass == 0u) masks.write(uint4(hidden + 16u * traced), gid);
 }
 

@@ -416,11 +416,16 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         if (g.c.y != 0.0) { eaves = g.b.w; break; }   // the first one with a roof
     }
     float3 l = normalize(u.sunDirection);
+    // The lamps that light this pixel, and the strongest's direction for the relief's shadow.
+    LampsSeen lamps = { float4(0.0), -1, float3(0.0) };
+    if (kRayTraced) lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, false);
+    float3 lampL = kRayTraced ? lamps.toStrongest : float3(0.0);
+    bool lampRelief = kRayTraced && lamps.strongest >= 0;
     // Block walls close up: the view ray followed into the joints (the ground's
     // parallax settings: P and --parallax off switch it off too), which then shade
-    // themselves from the sun and the sky.
+    // themselves from the sun, the strongest lamp and the sky.
     float3 pattern = in.pattern;
-    float reliefSun = 1.0, cavity = 1.0;
+    float reliefSun = 1.0, reliefLamp = 1.0, cavity = 1.0;
     if (in.material == kBlock && relief.depthScale > 0.0) {
         // A grazing view stretches a pixel along the line of sight while it stays narrow
         // across it: judge by the geometric mean.
@@ -444,6 +449,13 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
                     if (sunReach > kBlockReach) sunDir *= kBlockReach / sunReach;
                     reliefSun = mix(1.0, blockSun(pattern.xy + shift, sunk, sunDir), relief.shadow * fade);
                 }
+                float lampLn = dot(lampL, n);
+                if (lampRelief && lampLn > 0.0 && relief.shadow > 0.0) {
+                    float2 lampDir = float2(dot(lampL, tangent), dot(lampL, bitangent)) / max(lampLn, 0.05);
+                    float lampRun = length(lampDir);
+                    if (lampRun > kBlockReach) lampDir *= kBlockReach / lampRun;
+                    reliefLamp = mix(1.0, blockSun(pattern.xy + shift, sunk, lampDir), relief.shadow * fade);
+                }
                 // Little sky reaches down into a joint.
                 cavity = 1.0 - 0.5 * fade * saturate((sunk - 0.002) / 0.01);
                 pattern.xy += shift * fade;
@@ -461,6 +473,13 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
             float sunReach = length(sunDir);
             if (sunReach > kBlockReach) sunDir *= kBlockReach / sunReach;
             reliefSun *= mix(1.0, blockFaceSun(pattern.xy, look.faceDepth, sunDir), relief.shadow * look.faceWeight);
+        }
+        float lampLn = dot(lampL, n);
+        if (lampRelief && lampLn > 0.0 && relief.shadow > 0.0) {
+            float2 lampDir = float2(dot(lampL, tangent), dot(lampL, bitangent)) / max(lampLn, 0.05);
+            float lampRun = length(lampDir);
+            if (lampRun > kBlockReach) lampDir *= kBlockReach / lampRun;
+            reliefLamp *= mix(1.0, blockFaceSun(pattern.xy, look.faceDepth, lampDir), relief.shadow * look.faceWeight);
         }
         cavity *= 1.0 - 0.4 * look.faceWeight * saturate(look.faceDepth / kBlockFace);
     }
@@ -489,7 +508,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
     occlusion *= cavity;
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
-    if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampAt(u, lampLit, in.position.xy) * cavity;
+    if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampsOn(u, lamps, in.world, nm, n, false, reliefLamp) * cavity;
     // A lit lamp's glass: brightest looking into it, the reflector's glow at an angle.
     // Its lamp is the nearest one: each lamp glows in its own colour.
     if (in.material == kLamp && u.lampLight.w > 0.5) {

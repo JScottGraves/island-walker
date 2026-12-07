@@ -146,7 +146,8 @@ public final class TerrainRenderer {
         let resolved: [MTLTexture]
         let depth: MTLTexture
         /// With ray tracing: each pixel's surface position and normal, and its sun visibility;
-        /// with lamps as well, their light on it (lampLight), and which lamps the buildings hide
+        /// with lamps as well, which of them it sees past the buildings (lampLight, one channel
+        /// per lamp; shading lights it with its own normals), and which lamps the buildings hide
         /// from every other pixel's 2×2 block (lampMasks, half size).
         let surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
         let clouds: MTLTexture, cloudDistance: MTLTexture
@@ -273,7 +274,8 @@ public final class TerrainRenderer {
     /// Overrides every lamp's type (a structure's "lamp" property), or `lampsOff` keeps them dark.
     public var lampType: SodiumLamp?
     public var lampsOff = false
-    /// Lamp light on each pixel's surface (lampLight) and the halo pass; with ray tracing and lamps.
+    /// The buildings' shadows from each lamp on every pixel's surface (lampLight) and the halo
+    /// pass; with ray tracing and lamps.
     let lampLightPipeline: MTLComputePipelineState?
     let lampGlowPipeline: MTLRenderPipelineState?
     let lampGlowDepthState: MTLDepthStencilState
@@ -1320,7 +1322,7 @@ public final class TerrainRenderer {
             rays.endEncoding()
         }
 
-        // The floodlights' light on every pixel's surface, at night.
+        // Which floodlights every pixel's surface sees past the buildings, at night.
         let lampsLit = u.lampLight.w > 0.5
         if lampsLit, let lampLightPipeline, let surface = targets.surface, let lamp = targets.lamp, let masks = targets.lampMasks,
            let enc = lampsCmd.makeComputeCommandEncoder() {
