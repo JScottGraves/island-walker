@@ -75,6 +75,8 @@ struct BuildingLook {
     float3 albedo;
     float3 normal;
     float shine;        // share of bare metal that glints in the sun
+    float faceDepth;    // blocks: the face's texture depth below its grains' tops (m)
+    float faceWeight;   // how much of that shows (0 once a pixel spans the grains)
 };
 
 // Galvanised iron gone to rust: patchy, heaviest along the laps and the lower edges, in
@@ -98,31 +100,192 @@ float buildingCorrugation(float x, float footprint) {
     return 0.0095 * 2.0 * M_PI_F / pitch * cos(x / pitch * 2.0 * M_PI_F) * fade;
 }
 
+// ---- Block relief ----
+// Concrete block walls close up have depth: the mortar joints are eroded back between the
+// blocks and the view ray is followed down into them (parallax occlusion, like the paving's
+// cracks: TerrainShaders' pavementParallax). The block faces are the top of that relief and
+// stay put, so only the joints pay for the march; the faces' own coarse texture (blockFace),
+// a few millimetres deep, tilts the normal and shades itself. Everything it changes fades
+// with the pixel's size, so once a pixel spans a joint the wall is as it was without it.
+
+// 400 × 200 mm block in running bond, the joints' centre lines on the cells' edges.
+struct BlockCell {
+    float2 f;       // from the cell's corner (m)
+    float2 id;      // column, course
+};
+BlockCell blockCell(float2 q) {
+    BlockCell c;
+    float row = floor(q.y / 0.2);
+    float shift = fmod(abs(row), 2.0) * 0.2;
+    float a = q.x + shift;
+    float col = floor(a / 0.4);
+    c.f = float2(a - col * 0.4, q.y - row * 0.2);
+    c.id = float2(col, row);
+    return c;
+}
+
+constant float kBlockDepth = 0.018;     // the deepest the relief goes (m)
+constant float kBlockJoint = 0.005;     // the mortar's half width
+constant float kBlockRound = 0.002;     // the arrises worn round this far
+constant float kBlockFace = 0.0058;     // the faces' deepest pores below their grains' tops
+// The longest run along the wall per metre into it: past it, grazing rays step so far between
+// samples that the joints' edges stair-step.
+constant float kBlockReach = 6.0;
+
+// How far below the block faces the wall is at q (m, 0 on a face).
+float blockDepth(float2 q) {
+    BlockCell c = blockCell(q);
+    float2 e2 = min(c.f, float2(0.4, 0.2) - c.f);
+    float s = min(e2.x, e2.y) - kBlockJoint;    // into the block from its arris (under 0: mortar)
+    if (s >= kBlockRound) return 0.0;
+    if (s < 0.0) {
+        // Mortar weathered back 4–16 mm, unevenly, washed out in places; a little hollowed.
+        float jd = 0.004 + 0.012 * smoothstep(0.3, 0.95, structureNoise(q / 0.13 + 3.7));
+        return jd * (0.8 + 0.2 * saturate(-s / kBlockJoint));
+    }
+    // The arrises worn round.
+    return kBlockRound * (1.0 - smoothstep(0.0, kBlockRound, s));
+}
+
+// The block face's coarse, open texture: how far below its grains' tops the face is at q (m,
+// 0…kBlockFace) and that depth's slope along the pattern axes. Rounded grains of aggregate a
+// couple of centimetres across, grit on them, and pores between.
+float blockFace(float2 q, thread float2 &slope) {
+    // Each noise turned its own way, so no grid shows in the pores' shapes.
+    const float2x2 r1 = float2x2(float2(0.80, 0.60), float2(-0.60, 0.80));
+    const float2x2 r2 = float2x2(float2(0.28, -0.96), float2(0.96, 0.28));
+    const float2x2 r3 = float2x2(float2(-0.53, 0.85), float2(-0.85, -0.53));
+    float2 ga, gb, gp, gr;
+    float a = structureNoise(r1 * q / 0.018 + 1.3, ga);
+    float b = structureNoise(r2 * q / 0.006 + 7.7, gb);
+    float p = 0.6 * structureNoise(r3 * q / 0.009 + 4.1, gp) + 0.4 * structureNoise(r1 * q / 0.0045 + 2.2, gr);
+    float t = saturate((p - 0.62) / 0.16);
+    float pore = t * t * (3.0 - 2.0 * t);
+    // Gradients back to the pattern's axes (the transpose turns them back).
+    float2 dp = transpose(r3) * gp * (0.6 / 0.009) + transpose(r1) * gr * (0.4 / 0.0045);
+    slope = -0.003 * (transpose(r1) * ga) / 0.018 - 0.0008 * (transpose(r2) * gb) / 0.006
+          + 0.002 * (6.0 * t * (1.0 - t) / 0.16) * dp;
+    return 0.003 * (1.0 - a) + 0.0008 * (1.0 - b) + 0.002 * pore;
+}
+float blockFace(float2 q) {
+    float2 slope;
+    return blockFace(q, slope);
+}
+
+// Sun on a point of the face `depth` below its grains' tops: blocked where the grains beside
+// it rise over the ray towards the sun (sunDir: run along the wall per metre out of it).
+float blockFaceSun(float2 q, float depth, float2 sunDir) {
+    if (depth <= 0.0003) return 1.0;
+    float block = 0.0;
+    for (int i = 1; i <= 3; i++) {
+        float rise = depth * (float(i) - 0.5) / 3.0;
+        block = max(block, saturate((depth - rise - blockFace(q + sunDir * rise) - 0.0001) / 0.0005));
+    }
+    return 1.0 - block;
+}
+
+// 1 while a pixel is a few millimetres across, falling smoothly to 0 by 12 mm (a joint's width).
+float blockReliefFade(float footprint) { return 1.0 - smoothstep(0.004, 0.012, footprint); }
+
+// Parallax through the joints: dir is the view ray's run along the wall per metre
+// it goes in, in pattern axes. Returns the shift of q to where the ray meets the wall, and
+// through `depthOut` how deep that is (m). A point on a block face stays put.
+float2 blockParallax(float2 q, float2 dir, float jitter, thread float &depthOut) {
+    depthOut = 0.0;
+    float d0 = blockDepth(q);
+    if (d0 <= 0.0) return 0.0;
+    // In even drops to the deepest the relief goes, then halved between the last two: a
+    // block's side is a step, which a straight-line guess would land short of.
+    const int count = 8;
+    float dt = kBlockDepth / float(count);
+    float t = 0.0, prevT = 0.0, gap = d0;
+    for (int i = 0; i <= count && gap > 0.0; i++) {
+        prevT = t;
+        t = dt * (float(i) + jitter);
+        gap = blockDepth(q + dir * t) - t;    // the ray above the wall while positive
+    }
+    if (gap > 0.0) { depthOut = t; return dir * t; }
+    for (int i = 0; i < 4; i++) {
+        float mid = 0.5 * (prevT + t);
+        if (blockDepth(q + dir * mid) - mid > 0.0) prevT = mid; else t = mid;
+    }
+    float hit = 0.5 * (prevT + t);
+    depthOut = hit;
+    return dir * hit;
+}
+
+// Sun on a point `depth` metres down in a joint: blocked where the wall beside it
+// rises over the ray towards the sun (sunDir: run along the wall per metre out of it).
+float blockSun(float2 q, float depth, float2 sunDir) {
+    if (depth <= 0.001) return 1.0;
+    float block = 0.0;
+    const int count = 4;
+    for (int i = 1; i <= count; i++) {
+        float rise = depth * (float(i) - 0.5) / float(count);
+        float wall = blockDepth(q + sunDir * rise);
+        // A quarter of a millimetre's allowance, so the floor the point sits on doesn't shade itself.
+        block = max(block, saturate((depth - rise - wall - 0.00025) / 0.00075));
+    }
+    return 1.0 - block;
+}
+
 BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent, float3 bitangent,
                           float footprint, float eaves, bool underside, float3 tint) {
     BuildingLook look;
     look.normal = n;
     look.shine = 0.0;
+    look.faceDepth = 0.0;
+    look.faceWeight = 0.0;
     float2 q = pattern.xy;
     float h = pattern.z;
     if (material == kBlock) {
-        // 400 × 200 mm block in running bond, 10 mm mortar joints.
-        float row = floor(q.y / 0.2);
-        float shift = fmod(abs(row), 2.0) * 0.2;
-        float a = q.x + shift;
-        float col = floor(a / 0.4);
-        float2 f = float2(a - col * 0.4, q.y - row * 0.2);
+        // 400 × 200 mm block in running bond, 10 mm mortar joints (q: where the view ray met
+        // the wall, after the joints' parallax).
+        BlockCell c = blockCell(q);
+        float2 f = c.f;
         float joint = min(min(f.x, 0.4 - f.x), min(f.y, 0.2 - f.y));
         float w = max(footprint, 0.002);
-        float mortar = 1.0 - smoothstep(0.005 - w, 0.005 + w, joint);
+        float mortar = 1.0 - smoothstep(kBlockJoint - w, kBlockJoint + w, joint);
         mortar = mix(mortar, 0.07, smoothstep(0.02, 0.06, footprint));
-        float tint = 0.9 + 0.2 * buildingHash(float2(col, row));
+        float tint = 0.9 + 0.2 * buildingHash(c.id);
         float3 block = float3(0.34, 0.33, 0.30) * tint * (0.92 + 0.16 * structureNoise(q / 0.09));
-        // Whitewash, flaked off in patches, most of it gone near the ground.
-        float wash = smoothstep(0.42, 0.62, buildingNoise(q / 1.6 + 2.2) + 0.25 * smoothstep(0.5, 2.5, h)
-                                + 0.1 * structureNoise(q / 0.25));
-        float3 albedo = mix(block, float3(0.60, 0.58, 0.52), 0.85 * wash);
-        albedo = mix(albedo, float3(0.25, 0.24, 0.22), mortar);
+        // Close up: the joints (blockDepth) tilt the normal, and the face's coarse texture
+        // (blockFace) tilts it, darkens its pores and keeps the whitewash out of them, gone
+        // once a pixel spans the grains.
+        float near = 1.0 - smoothstep(0.008, 0.02, footprint);
+        float3 tilt = 0.0;
+        if (near > 0.0 && joint < kBlockJoint + kBlockRound) {
+            float e = max(0.001, 0.5 * footprint);
+            float d0 = blockDepth(q);
+            float2 slope = (float2(blockDepth(q + float2(e, 0.0)), blockDepth(q + float2(0.0, e))) - d0) / e;
+            tilt = tangent * slope.x + bitangent * slope.y;
+            // Steep sides eased off, so the joints' edges don't turn to black lines.
+            tilt *= near / sqrt(1.0 + dot(tilt, tilt) / 1.5);
+        }
+        float fine = 1.0 - smoothstep(0.003, 0.012, footprint);
+        float pores = 0.0;
+        if (fine > 0.0) {
+            float2 slope;
+            float d = blockFace(q, slope);
+            float3 grain = tangent * slope.x + bitangent * slope.y;
+            tilt += grain * (fine / sqrt(1.0 + dot(grain, grain) / 2.0));
+            pores = fine * smoothstep(0.0025, 0.0045, d);
+            block *= 1.0 - 0.3 * pores;
+            look.faceDepth = d;
+            look.faceWeight = fine;
+        }
+        look.normal = normalize(n + tilt);
+        // Whitewash, flaked off in patches (ragged edges close up), most of it gone near the
+        // ground, never down in the pores.
+        float wash = smoothstep(0.5, 0.66, buildingNoise(q / 1.6 + 2.2) + 0.15 * smoothstep(0.5, 2.5, h)
+                                + 0.1 * structureNoise(q / 0.25) + 0.06 * fine * structureNoise(q / 0.035 + 1.9));
+        float3 albedo = mix(block, float3(0.60, 0.58, 0.52), 0.85 * wash * (1.0 - 0.7 * pores));
+        // The mortar: darker from afar, where it stands for the joints' shade too.
+        albedo = mix(albedo, mix(float3(0.25, 0.24, 0.22), float3(0.33, 0.32, 0.29), near), mortar);
+        // Mildew in grey-green blotches, worst low down where the wall stays damp.
+        float mildew = smoothstep(0.48, 0.78, buildingNoise(q / 0.9 + 11.3) + 0.15 * structureNoise(q / 0.12 + 4.4))
+                     * (0.45 + 0.55 * (1.0 - smoothstep(0.4, 2.2, h)));
+        albedo = mix(albedo, float3(0.15, 0.16, 0.12), 0.6 * mildew);
         // Grime run down from the eaves and the window sills, and rising damp with black
         // algae along the foot.
         float runs = structureNoise(float2(q.x * 2.2, q.y * 0.18) + 4.1);
@@ -130,13 +293,6 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
         albedo *= 1.0 - 0.45 * saturate(fromTop * smoothstep(0.35, 0.75, runs));
         float damp = 1.0 - smoothstep(0.15, 0.7 + 0.6 * buildingNoise(q / 1.3 + 7.0), h);
         albedo = mix(albedo, float3(0.075, 0.08, 0.055), 0.75 * damp);
-        // Recessed joints: the block faces' edges tilt into them, close up.
-        if (footprint < 0.02) {
-            float2 g = float2(f.x < 0.2 ? -1.0 : 1.0, f.y < 0.1 ? -1.0 : 1.0);
-            float2 dist = float2(min(f.x, 0.4 - f.x), min(f.y, 0.2 - f.y));
-            float2 tilt = g * (1.0 - smoothstep(0.004, 0.012, dist)) * 0.6 * (1.0 - smoothstep(0.008, 0.02, footprint));
-            look.normal = normalize(n + tangent * tilt.x + bitangent * tilt.y);
-        }
         look.albedo = albedo;
     } else if (material == kRoofIron || material == kCladding) {
         // Roof sheets: corrugations run down the arch (the profile varies along the depth,
@@ -237,6 +393,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
                                  texture2d<float, access::read> tracedSun [[texture(5), function_constant(kRayTraced)]],
                                  texture2d<float> skyVisibility [[texture(8)]],
                                  texture2d_array<float, access::read> horizons [[texture(9)]],
+                                 constant ParallaxParams &relief [[buffer(4)]],
                                  const device uchar *structures [[buffer(20)]],
                                  texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
     float3 n = buildingFacingNormal(in);
@@ -258,11 +415,56 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         BuildingGPU g = structureBuilding(structures, i);
         if (g.c.y != 0.0) { eaves = g.b.w; break; }   // the first one with a roof
     }
-    BuildingLook look = buildingLook(in.material, in.pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2,
+    float3 l = normalize(u.sunDirection);
+    // Block walls close up: the view ray followed into the joints (the ground's
+    // parallax settings: P and --parallax off switch it off too), which then shade
+    // themselves from the sun and the sky.
+    float3 pattern = in.pattern;
+    float reliefSun = 1.0, cavity = 1.0;
+    if (in.material == kBlock && relief.depthScale > 0.0) {
+        // A grazing view stretches a pixel along the line of sight while it stays narrow
+        // across it: judge by the geometric mean.
+        float2 across = abs(duv1) + abs(duv2);
+        float fade = blockReliefFade(sqrt(across.x * across.y));
+        if (fade > 0.0) {
+            float3 v = normalize(in.relative);
+            float2 dir = float2(dot(v, tangent), dot(v, bitangent)) / max(-dot(v, n), 0.05);
+            float reach = length(dir);
+            if (reach > kBlockReach) dir *= kBlockReach / reach;
+            // Interleaved gradient noise, stepped by the frame, as the ground's search has it.
+            float2 jq = in.position.xy + 5.588238 * fmod(u.frame.z, 64.0);
+            float jitter = fract(52.9829189 * fract(0.06711056 * jq.x + 0.00583715 * jq.y));
+            float sunk;
+            float2 shift = blockParallax(pattern.xy, dir, jitter, sunk);
+            if (sunk > 0.0) {
+                float ln = dot(l, n);
+                if (ln > 0.0 && relief.shadow > 0.0) {
+                    float2 sunDir = float2(dot(l, tangent), dot(l, bitangent)) / max(ln, 0.05);
+                    float sunReach = length(sunDir);
+                    if (sunReach > kBlockReach) sunDir *= kBlockReach / sunReach;
+                    reliefSun = mix(1.0, blockSun(pattern.xy + shift, sunk, sunDir), relief.shadow * fade);
+                }
+                // Little sky reaches down into a joint.
+                cavity = 1.0 - 0.5 * fade * saturate((sunk - 0.002) / 0.01);
+                pattern.xy += shift * fade;
+            }
+        }
+    }
+    BuildingLook look = buildingLook(in.material, pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2,
                                      in.tint);
     float3 nm = look.normal;
+    // The block face's grains shade its pores from a low sun, and the sky reaches less of them.
+    if (look.faceWeight > 0.0 && relief.depthScale > 0.0) {
+        float ln = dot(l, n);
+        if (ln > 0.0 && relief.shadow > 0.0) {
+            float2 sunDir = float2(dot(l, tangent), dot(l, bitangent)) / max(ln, 0.05);
+            float sunReach = length(sunDir);
+            if (sunReach > kBlockReach) sunDir *= kBlockReach / sunReach;
+            reliefSun *= mix(1.0, blockFaceSun(pattern.xy, look.faceDepth, sunDir), relief.shadow * look.faceWeight);
+        }
+        cavity *= 1.0 - 0.4 * look.faceWeight * saturate(look.faceDepth / kBlockFace);
+    }
 
-    float3 l = normalize(u.sunDirection);
     float nDotL = saturate(dot(nm, l));
     float cloudSun = cloudSunlight(u, cloudShadows, in.world);
     float sunVisibility = 0.0;
@@ -278,15 +480,16 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
             sunVisibility = smoothstep(0.0, 1.0, saturate((margin + 0.01) / 0.02));
         }
     }
-    sunVisibility *= cloudSun;
+    sunVisibility *= cloudSun * reliefSun;
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     // Indoors (a step off the surface along its facing normal is under the roof): only what
     // the door lets in. Outdoors, darker into the corner with the ground.
     float occlusion = buildingShelter(structures, in.world + n * 0.2);
     occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
+    occlusion *= cavity;
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
-    if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampAt(u, lampLit, in.position.xy);
+    if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampAt(u, lampLit, in.position.xy) * cavity;
     // A lit lamp's glass: brightest looking into it, the reflector's glow at an angle.
     // Its lamp is the nearest one: each lamp glows in its own colour.
     if (in.material == kLamp && u.lampLight.w > 0.5) {

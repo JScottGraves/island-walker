@@ -17,7 +17,7 @@ import Walker
 // `--view coast` starts at that snapshot viewpoint (summit, ridge, coast, pali), `--camera X,Y,YAW,PITCH`
 // (metres, degrees) at that spot, and `--flora off` draws no trees. `--cover off` draws no grasses and
 // sedges; `--cover-range M` (default 50) and `--cover-density X` (default 1) tune them.
-// `--parallax off` draws the ground textures and the near trunks' bark flat; P toggles that live (ISLAND_PARALLAX
+// `--parallax off` draws the ground textures, the near trunks' bark and the block walls' joints flat; P toggles that live (ISLAND_PARALLAX
 // and ISLAND_BARK_PARALLAX tune them). `--bark-parallax off` flattens only the bark.
 // R puts the walker on the airstrip, on the centreline short of the runway looking down it (on foot).
 // `--view airstrip` (or `--camera airstrip`) starts at the runway's threshold looking down it; `--structures off`
