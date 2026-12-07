@@ -136,6 +136,9 @@ enum Snapshots {
             let door = shed.doorSide, half = shed.depth / 2
             views.append(look("hangar", from: (12, door * (half + 45)), at: (0, 0), pitch: 4))
             views.append(look("hangar-inside", from: (-5, -door * (half - 4)), at: (2, door * half), pitch: 7))
+            // `hangar-wall` 2 m out from the side wall by the shack, along the blockwork at a glance.
+            let side = shed.span / 2
+            views.append(look("hangar-wall", from: (side + 2, door * (half - 3)), at: (side - 3, door * (half - 14)), pitch: 2))
         }
         if let tank = IslandSource.bundle()?.structures().first(where: { $0.kind == "fuel-tank" }) {
             // `fuel-tank` out on the apron 14 m in front of it, off to one side; `fuel-tank-close`
@@ -185,6 +188,8 @@ enum Snapshots {
             }
             views.append(look("pilot-shack", from: (7, 14), at: (-1, 0), pitch: 8))
             views.append(look("pilot-shack-door", from: (2.2, 5.5), at: (0.9, 1.5), pitch: 6))
+            // `pilot-shack-wall` off the front's window end, along the blockwork past the window.
+            views.append(look("pilot-shack-wall", from: (-2.9, 3.0), at: (0.5, 1.5), pitch: 0))
             // The hangar's side of the shack (it stands on either, as the apron is turned).
             let toward: Double = (IslandSource.bundle()?.structures().first { $0.kind == "hangar" })
                 .map { shack.local(x: $0.x, y: $0.y).u < 0 ? 1 : -1 } ?? 1
