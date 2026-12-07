@@ -5,6 +5,8 @@ The first one was the airstrip's avgas tank beside the hangar; the apron floodli
 pole with two sodium floodlights, `models/floodlight_pole.py`) is the first with lamps, and
 the pilot shack beside the hangar (`models/pilot_shack.py`: a block hut with a radio mast and
 a caged incandescent safety light over its door) the second.
+The wheel chocks and tow bar (`models/chocks_towbar.py`) are the first loose props: left on the
+concrete in front of the hangar's door, flat on the floor, with no colliders.
 
 ```
 models/NAME.blend ──(models/export.py)──▶ Sources/IslandCore/Models/NAME.glb
@@ -49,8 +51,8 @@ structures.json: { kind, x, y, heading,         ▼
 | Normals | Exported as Blender has them: shade smooth, with sharp edges by angle, for round things. |
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
-| Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. |
-| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568. |
+| Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
+| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004. |
 
 ## In the engine
 
@@ -106,6 +108,10 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
   only the glass and the halo light up.
 - **Brightness.** `Floodlights.intensity` is far above a real floodlight's: the renderer's
   eye adapts to the night only 8× (SunPath's exposure cap), so this is what reads as a lit apron.
+
+Loose props such as the chocks need no zone of their own: they lie on the apron's concrete
+(`Airstrip.chocks`, a structure with `zones: []`, level with the apron's grade line). They cost
+about 0.1 ms at 2560×1440 with them filling the view (`chocks`, `chocks-door`, day and night).
 
 Views: `floodlight` (across the apron at the pole, the hangar's door and the tank),
 `floodlight-apron` (beside the pole along its beam), `floodlight-pole` (up at the heads and

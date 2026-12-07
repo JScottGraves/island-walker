@@ -293,6 +293,48 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(shack.elevation, runway.gradeHeight(u: runway.local(x: shack.x, y: shack.y).u), accuracy: 1e-6)
     }
 
+    /// The wheel chocks and tow bar: left on the apron a few metres out from the hangar's
+    /// door, where a plane last stood, clear of the tank, the pole and the pilot shack.
+    func testChocksInFrontOfTheHangarDoor() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let runway = structures.first { $0.kind == "airstrip" }!
+        let apron = try XCTUnwrap(structures.first { $0.kind == "apron" })
+        let shed = try XCTUnwrap(structures.first { $0.kind == "hangar" })
+        let tank = try XCTUnwrap(structures.first { $0.kind == "fuel-tank" })
+        let pole = try XCTUnwrap(structures.first { $0.kind == "floodlight" })
+        let shack = try XCTUnwrap(structures.first { $0.kind == "pilot-shack" })
+        let chocks = try XCTUnwrap(structures.first { $0.kind == "chocks" })
+        XCTAssertEqual(chocks.id, "chocks-1")
+        XCTAssertEqual(chocks.properties["model"], "chocks-towbar")
+        let hangar = try XCTUnwrap(Hangar(shed))
+        // Out in front of the door, within its width, a few metres from it.
+        let h = shed.local(x: chocks.x, y: chocks.y)
+        let out = h.v * hangar.doorSide - hangar.depth / 2
+        XCTAssertGreaterThan(out, 3)
+        XCTAssertLessThan(out, 15)
+        XCTAssertLessThan(abs(h.u), hangar.span / 2 - 2)
+        // On the apron, well clear of the tank, the pole and the pilot shack.
+        let a = apron.local(x: chocks.x, y: chocks.y)
+        XCTAssertLessThan(abs(a.u), apron.zones[0].halfLength - 3)
+        XCTAssertLessThan(abs(a.v), apron.zones[0].halfWidth - 3)
+        for other in [tank, pole, shack] {
+            let d = ((other.x - chocks.x) * (other.x - chocks.x) + (other.y - chocks.y) * (other.y - chocks.y)).squareRoot()
+            XCTAssertGreaterThan(d, 8, other.kind)
+        }
+        // Lying on the apron's grade line, tilted with it along the runway.
+        let along = runway.local(x: chocks.x, y: chocks.y).u
+        XCTAssertEqual(chocks.elevation, runway.gradeHeight(u: along), accuracy: 1e-6)
+        XCTAssertEqual(chocks.heading, runway.heading, accuracy: 1e-9)
+        XCTAssertEqual(chocks.slope, runway.slope, accuracy: 1e-12)
+        // The concrete under them stays the apron's: they add no pad of their own.
+        XCTAssertTrue(chocks.zones.isEmpty)
+        let map = StructureMap(structures)
+        XCTAssertEqual(map.sample(x: chocks.x, y: chocks.y).surface, .concrete)
+    }
+
     func testRunwayRunsCloseToTheTradeWind() {
         var p = Airstrip.Params()
         p.spacing = 300
