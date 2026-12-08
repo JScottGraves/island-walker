@@ -279,6 +279,58 @@ final class GaitTests: XCTestCase {
         }
         print("widest joint turns:", widest.sorted { $0.key < $1.key }.map { "\($0.key) \(Int($0.value))°" }.joined(separator: ", "))
     }
+
+    /// On a 60° slope, up, down and across it, walking and scrambling, no part turns much
+    /// faster than it does running on the flat, nor snaps from one frame to the next. (Up a
+    /// steep slope the strides had grown quick and short, the trunk dropped and popped back
+    /// as feet landed and lifted, and knees flipped from side to side: 7,500–10,000°/s.)
+    func testSteepSlopesDoNotJerkTheJoints() throws {
+        let s = try Skeleton.robotMacaque()
+        func turn(_ a: simd_double4x4, _ b: simd_double4x4) -> Double {
+            func r(_ m: simd_double4x4) -> simd_double3x3 {
+                simd_double3x3(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z), SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+                               SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+            }
+            let q = r(a).transpose * r(b)
+            return acos(Swift.min(Swift.max((q.columns.0.x + q.columns.1.y + q.columns.2.z - 1) / 2, -1), 1)) * 180 / .pi
+        }
+        // Fastest and largest change from frame to frame (deg/s, at 60 frames a second).
+        func fastest(slope: Double, heading: Double, speed: Double) -> (speed: Double, snap: Double, part: String) {
+            let k = tan(slope * Double.pi / 180)
+            let ground: (Double, Double) -> Double = { _, y in y * k }
+            let d = SIMD2(sin(heading), cos(heading)), dt = 1.0 / 60
+            var p = SIMD2<Double>(0, 0)
+            var gait = Gait(skeleton: s, position: .zero, heading: heading, ground: ground)
+            var last: [simd_double4x4]?, lastRate: [Double]?
+            var top = (speed: 0.0, snap: 0.0, part: "")
+            for i in 0..<300 {
+                p += d * speed * dt
+                let pose = gait.update(dt: dt, position: SIMD3(p.x, p.y, ground(p.x, p.y)), heading: heading, velocity: d * speed, ground: ground)
+                if let last {
+                    let rate = s.names.indices.map { turn(last[$0], pose.parts[$0]) / dt }
+                    if i > 60, let lastRate {
+                        for j in rate.indices {
+                            if rate[j] > top.speed { top.speed = rate[j]; top.part = s.names[j] }
+                            top.snap = Swift.max(top.snap, abs(rate[j] - lastRate[j]))
+                        }
+                    }
+                    lastRate = rate
+                }
+                last = pose.parts
+            }
+            return top
+        }
+        let flat = fastest(slope: 0, heading: 0, speed: 4.5)
+        for heading in [0.0, 90, 180] {
+            for speed in [0.8, 1.6, 2.25] {
+                let steep = fastest(slope: 60, heading: heading * Double.pi / 180, speed: speed)
+                print(String(format: "60° heading %3.0f° %.1f m/s: fastest %4.0f°/s (%@), largest change %4.0f°/s; running on the flat %4.0f, %4.0f",
+                             heading, speed, steep.speed, steep.part, steep.snap, flat.speed, flat.snap))
+                XCTAssertLessThan(steep.speed, 2 * flat.speed, "60° heading \(heading)° at \(speed) m/s: \(steep.part)")
+                XCTAssertLessThan(steep.snap, 2 * flat.snap, "60° heading \(heading)° at \(speed) m/s")
+            }
+        }
+    }
 }
 
 private func XCTAssertEqual(_ a: SIMD3<Double>, _ b: SIMD3<Double>, accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {

@@ -96,11 +96,26 @@ stride of about 1.25 m at about 1.3 Hz, against 1.95 m at 0.82 Hz for a scaled m
 Duty factor, limb phase and footfall order — what makes the walk read as a primate's — are as
 measured. (In the code the stride comes out at 1.19 m at 1.34 Hz, from the computed sweep.)
 
-On slopes, primates climbing or descending take shorter, more frequent strides with longer
-contact. The model shortens the stride by 1 + 1.2 × tan(slope) and raises the stride
-frequency by the same amount, keeping the speed. Without this, on a 30° uphill the hind
-feet, which plant lower behind the hips, run out of reach late in stance and slide. The
-body pitches by half the slope.
+On slopes the gait is timed for the speed along the ground (the map speed over the cosine of
+the slope along the way of travel, at most 70°), its stride as long along the ground and so
+shorter across the map. The trunk pitches and rolls with 60 % of a gentle slope (within a
+macaque's hip range up to 30°), rising to 90 % past 60°. Each foot's resting spot is where the
+leg's modelled line from its hip, turned with the trunk, meets the ground: up a slope from
+straight below, so the legs stand square to the trunk. The trunk is lowered at the hips or
+shoulders, or rolled, where a planted foot is out of reach, and raised (up to 0.45 m) where a
+foot would fold its leg up against its hip; eased in 0.06 s down, 0.12 s up, the roll in
+0.4 s. Each knee and elbow bends as at rest, carried round by the shortest turn from the leg's
+modelled line to its posed one.
+
+An earlier version (December 2026) placed the feet straight below their rest spots, rolled the
+trunk against a cross slope (a sign error), pitched it with half the slope, and shortened the
+stride across the map by 1 + 1.2 × tan(slope) with the frequency raised to match. On steep
+slopes the uphill feet came up past their hips and the downhill ones out of reach: the trunk
+dropped and popped back up to 1.7 m from frame to frame, knees flipped from side to side as
+the foot passed in line with the pole they aimed at, and strides ran at up to 3.7 Hz. Joints
+turned at 7,500–10,800°/s from 40° up (1,900°/s on the flat, from toes snapping at lift-off).
+Now the fastest joint turns at 460°/s walking on the flat, 700–1,000°/s on 60° slopes up,
+down and across, and 1,090°/s running on the flat (tested: `testSteepSlopesDoNotJerkTheJoints`).
 
 Setting off, speeding up: a planted foot that lags more than 0.65 of its stance sweep behind
 its neutral spot lifts off early and swings, more slowly, to land at its timed touchdown.
