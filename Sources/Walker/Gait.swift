@@ -83,6 +83,9 @@ public struct Gait: Sendable {
     /// lower than the modelled stance the hips and shoulders are carried (the measured
     /// crouched, compliant walk).
     static let reachUse = 0.96
+    /// How far behind its neutral spot a planted foot may lag (share of its stance sweep)
+    /// before it lifts off its timing.
+    static let lagLimit = 0.65
     /// How much a slope shortens the stride: 1 + this × tan(slope).
     static let slopeShortening = 1.2
     static let crouchHind = 0.05
@@ -173,6 +176,11 @@ public struct Gait: Sendable {
         var planted: SIMD3<Double>
         /// Where it is now (world).
         var contact: SIMD3<Double>
+        /// How far through its swing (0...1) while in the air.
+        var swing = 0.0
+        /// Lifted early, off its timing (left too far behind, setting off): the limb's phase
+        /// when it lifted; it comes down at its timed touchdown.
+        var early: Double?
     }
     var feet: [Foot]
     /// Body height and tilt from the ground under the feet, eased.
@@ -264,25 +272,47 @@ public struct Gait: Sendable {
             let landing = Frame(position: ahead, heading: heading)
             var target = landing.world(skeleton.neutralBall[l] + SIMD3(0, halfSweep, 0))
             target.z = ground(target.x, target.y)
-            if stance {
-                if !feet[l].stance {
-                    // Touchdown (early if the timing moved under it): where it came down.
-                    var down = feet[l].contact
-                    down.z = ground(down.x, down.y)
-                    feet[l].planted = down
-                    feet[l].stance = true
-                }
-                feet[l].contact = feet[l].planted
-            } else {
-                if feet[l].stance {
-                    feet[l].stance = false   // lift-off from where it was planted
-                }
-                let s = (p - duty) / Swift.max(1 - duty, 1e-6)
+            var f = feet[l]
+            func swingTo(_ s: Double, _ target: SIMD3<Double>) {
                 let e = s * s * (3 - 2 * s)
-                var c = feet[l].planted + (target - feet[l].planted) * e
+                var c = f.planted + (target - f.planted) * e
                 c.z = Swift.max(c.z, ground(c.x, c.y)) + clearance * sin(Double.pi * s)
-                feet[l].contact = c
+                f.contact = c
+                f.swing = s
             }
+            func touchDown() {
+                var down = f.contact
+                down.z = ground(down.x, down.y)
+                f.planted = down
+                f.contact = down
+                f.stance = true
+                f.swing = 0
+            }
+            if let lifted = f.early {
+                // Swinging since it lifted off at phase `lifted`, slower than a timed swing,
+                // to come down at its timed touchdown.
+                if p < lifted {
+                    touchDown()
+                    f.early = nil
+                } else {
+                    swingTo((p - lifted) / Swift.max(1 - lifted, 1e-6), target)
+                }
+            } else if stance {
+                // Touchdown (early if the timing moved under it): where it came down.
+                if !f.stance { touchDown() }
+                f.contact = f.planted
+            } else {
+                f.stance = false   // lift-off from where it was planted
+                swingTo((p - duty) / Swift.max(1 - duty, 1e-6), target)
+            }
+            // A planted foot left further behind than its stance ever takes it (setting off,
+            // speeding up): lifted now rather than dragging the body down to reach it.
+            if f.stance, moving, -(frame.body(f.planted) - skeleton.neutralBall[l]).y > Self.lagLimit * Self.sweep[l] {
+                f.stance = false
+                f.early = p
+                f.swing = 0
+            }
+            feet[l] = f
         }
 
         // The body: lifted and tilted to the ground under where the feet stand at rest, eased,
@@ -383,7 +413,7 @@ public struct Gait: Sendable {
                 let x = Swift.min(Swift.max((p / duty - 0.55) / 0.45, 0), 1)
                 heel = lift * x * x * (3 - 2 * x)
             } else {
-                let sw = (p - duty) / Swift.max(1 - duty, 1e-6)
+                let sw = foot.swing
                 heel = lift * pow(1 - sw, 1.6) - 6 * Double.pi / 180 * sw
                 curl = 30 * Double.pi / 180 * sin(Double.pi * Swift.min(sw * 1.3, 1))
                 base = matrix_identity_double3x3 + (base - matrix_identity_double3x3) * (1 - sw)
@@ -406,7 +436,8 @@ public struct Gait: Sendable {
         // further than the stride allows (a long stride on a slope).
         for _ in 0..<2 {
             var drop = [0.0, 0.0]
-            for (l, limb) in s.limbs.enumerated() {
+            // Only planted feet hold the body down; a swinging one is drawn in towards the hip.
+            for (l, limb) in s.limbs.enumerated() where feet[l].stance {
                 let joint = Self.apply(root, s.pivots[limb.upper])
                 let ankle = ends[l].7
                 let a = simd_distance(s.pivots[limb.upper], s.pivots[limb.lower]), b = simd_distance(s.pivots[limb.lower], s.pivots[limb.end])

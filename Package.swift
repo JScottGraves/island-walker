@@ -25,7 +25,7 @@ let package = Package(
         .testTarget(name: "IslandCoreTests", dependencies: ["IslandCore"]),
         .testTarget(name: "IslandGenTests", dependencies: ["IslandCore", "IslandGen"]),
         .testTarget(name: "FloraTests", dependencies: ["IslandCore", "Flora"]),
-        .testTarget(name: "EngineTests", dependencies: ["IslandCore", "Engine"]),
+        .testTarget(name: "EngineTests", dependencies: ["IslandCore", "Engine", "Walker"]),
         .testTarget(name: "WalkerTests", dependencies: ["Walker"]),
     ]
 )

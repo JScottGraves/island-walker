@@ -1,12 +1,94 @@
 import Metal
 import XCTest
 import simd
+import IslandCore
+import Walker
 @testable import Engine
 
 /// The walker's sun shadow is the drawn body's: the ground points the shader
-/// (walkerVisibility) finds in shadow are those whose ray to the sun passes through the
-/// drawn mesh, at any heading and sun.
+/// (walkerVisibility) finds in shadow are mostly those whose ray to the sun passes through
+/// the drawn robot macaque (its parts' boxes stand in for it), at any heading, sun and pose.
 final class WalkerShadowTests: XCTestCase {
+    /// The drawn mesh's triangle corners for a pose (world).
+    static func posedMesh(_ pose: WalkerBodyPose) -> [SIMD3<Double>] {
+        WalkerBodyRenderer.mesh().map { v in
+            let rest = SIMD4(Double(v.position.x), Double(v.position.y), Double(v.position.z), 1)
+            let k = Int(v.pattern.w)
+            let posed = pose.parts.isEmpty ? rest : pose.parts[k] * rest
+            return pose.rotation * SIMD3(posed.x, posed.y, posed.z) + pose.position
+        }
+    }
+
+    /// Poses to test: standing as modelled, and mid-stride walking and galloping on flat ground.
+    static func poses(heading: Double) throws -> [(String, WalkerBodyPose)] {
+        var out = [("rest", WalkerBodyPose(position: .zero, heading: heading))]
+        for (name, speed, time) in [("walk", 1.6, 2.3), ("gallop", 4.5, 2.1)] {
+            var gait = Gait(skeleton: try Skeleton.robotMacaque(), position: .zero, heading: heading, ground: { _, _ in 0 })
+            var position = SIMD3<Double>(0, 0, 0)
+            let velocity = SIMD2(sin(heading), cos(heading)) * speed
+            var pose: Gait.Pose?
+            var t = 0.0
+            while t < time {
+                position += SIMD3(velocity.x, velocity.y, 0) / 60
+                pose = gait.update(dt: 1.0 / 60, position: position, heading: heading, velocity: velocity, ground: { _, _ in 0 })
+                t += 1.0 / 60
+            }
+            var p = WalkerBodyPose(position: position, heading: heading)
+            p.parts = pose?.parts ?? []
+            p.position = .zero   // the probe's grid stays round the origin
+            out.append((name, p))
+        }
+        return out
+    }
+
+    /// The model's parts are drawn: every vertex names its part, every engine material the
+    /// model uses is there, and a pose with every part where it was modelled draws the rest
+    /// pose.
+    func testMeshIsTheRobotMacaque() throws {
+        let mesh = WalkerBodyRenderer.mesh()
+        let parts = WalkerBodyRenderer.partCount
+        XCTAssertEqual(parts, 22)
+        XCTAssertGreaterThan(mesh.count, 18_000 * 3)
+        XCTAssertTrue(mesh.allSatisfy { Int($0.pattern.w) >= 0 && Int($0.pattern.w) < parts })
+        let materials = Set(mesh.map { Int($0.position.w) })
+        // Painted (orange and gunmetal), stainless, rusted steel frame, rubber, the light bar
+        // and the eye lenses.
+        XCTAssertEqual(materials, [10, 11, 4, 7, 12, 13])
+        // Standing on its feet, facing +y: toes at the ground, the head forward and highest.
+        let z = mesh.map { $0.position.z }
+        XCTAssertEqual(Double(z.min() ?? 1), 0, accuracy: 0.01)
+        XCTAssertEqual(Double(z.max() ?? 0), 1.27, accuracy: 0.03)
+        let lamp = mesh.filter { $0.position.w == 12 }
+        XCTAssertGreaterThan(Double(lamp.map { $0.position.y }.min() ?? 0), 0.5, "the light bar is on the brow, at the front")
+        let rest = WalkerBodyPose(position: SIMD3(3, 4, 5), heading: 0.3)
+        var same = rest
+        same.parts = Array(repeating: matrix_identity_double4x4, count: parts)
+        XCTAssertEqual(Self.posedMesh(rest).count, Self.posedMesh(same).count)
+        for (a, b) in zip(Self.posedMesh(rest), Self.posedMesh(same)) { XCTAssertLessThan(simd_distance(a, b), 1e-9) }
+    }
+
+    /// The matrices drawn are the pose's: each part's model matrix moves its rest vertices to
+    /// where the pose puts them, relative to the eye; last frame's are the last pose's.
+    func testDrawMatricesArePerPart() throws {
+        var poses = try Self.poses(heading: 0.7)
+        poses[1].1.position = SIMD3(10, 20, 3)
+        poses[2].1.position = SIMD3(10.1, 20.2, 3)
+        var m = WalkerBodyRenderer.Matrices()
+        let eye = SIMD3<Double>(8, 18, 4)
+        _ = m.draw(pose: poses[1].1, eye: eye, historyValid: false)
+        let d = m.draw(pose: poses[2].1, eye: eye + SIMD3(0.1, 0, 0), historyValid: true)
+        XCTAssertEqual(d.info.y, 1)
+        let mesh = WalkerBodyRenderer.mesh()
+        let now = Self.posedMesh(poses[2].1), before = Self.posedMesh(poses[1].1)
+        for i in stride(from: 0, to: mesh.count, by: 997) {
+            let v = mesh[i], k = Int(v.pattern.w)
+            let rest = SIMD4<Float>(v.position.x, v.position.y, v.position.z, 1)
+            let a = d.now[k] * rest, b = d.before[k] * rest
+            XCTAssertLessThan(simd_distance(SIMD3(Double(a.x), Double(a.y), Double(a.z)), now[i] - eye - SIMD3(0.1, 0, 0)), 1e-4)
+            XCTAssertLessThan(simd_distance(SIMD3(Double(b.x), Double(b.y), Double(b.z)), before[i] - eye), 1e-4)
+        }
+    }
+
     static let probeSource = """
     kernel void walkerShadowProbe(constant WalkerShadow &w [[buffer(0)]],
                                   constant float4 &sun [[buffer(1)]],
@@ -46,14 +128,14 @@ final class WalkerShadowTests: XCTestCase {
         let library = try device.makeLibrary(source: terrainShaderSource + Self.probeSource, options: MTLCompileOptions())
         let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "walkerShadowProbe")))
         let queue = try XCTUnwrap(device.makeCommandQueue())
-        let mesh = WalkerBodyRenderer.mesh().map { SIMD3(Double($0.position.x), Double($0.position.y), Double($0.position.z)) }
         let side = 96, cell = 0.05
         let out = try XCTUnwrap(device.makeBuffer(length: side * side * 4, options: .storageModeShared))
         var worst = 0.0
         for heading in [0.0, 45, 90, 200] {
+          for (name, pose) in try Self.poses(heading: heading * .pi / 180) {
+            let world = Self.posedMesh(pose)
             for (azimuth, elevation) in [(100.0, 20.0), (250.0, 25.0), (180.0, 60.0)] {
-                let pose = WalkerBodyPose(position: SIMD3(0, 0, 0), heading: heading * .pi / 180)
-                var shadow = WalkerBodyRenderer.shadow(pose)
+                let shadow = WalkerBodyRenderer.shadow(pose)
                 let az = azimuth * .pi / 180, el = elevation * .pi / 180
                 let d = SIMD3(sin(az) * cos(el), cos(az) * cos(el), sin(el))
                 var sun = SIMD4<Float>(Float(d.x), Float(d.y), Float(d.z), 0)
@@ -61,7 +143,7 @@ final class WalkerShadowTests: XCTestCase {
                 let cmd = try XCTUnwrap(queue.makeCommandBuffer())
                 let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
                 enc.setComputePipelineState(pipeline)
-                enc.setBytes(&shadow, length: MemoryLayout<WalkerBodyRenderer.Shadow>.stride, index: 0)
+                enc.setWalkerShadow(shadow, index: 0)
                 enc.setBytes(&sun, length: 16, index: 1)
                 enc.setBytes(&grid, length: 16, index: 2)
                 enc.setBuffer(out, offset: 0, index: 3)
@@ -70,32 +152,29 @@ final class WalkerShadowTests: XCTestCase {
                 cmd.commit()
                 cmd.waitUntilCompleted()
                 let gpu = out.contents().bindMemory(to: Float.self, capacity: side * side)
-                let world = mesh.map { pose.rotation * $0 + pose.position }
                 var differ = 0, shaded = 0
                 for j in 0..<side {
                     for i in 0..<side {
                         let p = SIMD3(Double(grid.x) + (Double(i) + 0.5) * cell, Double(grid.y) + (Double(j) + 0.5) * cell, 0.02)
-                        // Right under the body the ground is hidden by it.
-                        let local = pose.rotation.transpose * (p - pose.position)
-                        if abs(local.x) < 0.25, abs(local.y) < 0.55 { continue }
                         let expected = Self.hitsMesh(world, p, d)
                         let got = gpu[j * side + i] < 0.5
-                        if expected { shaded += 1 }
+                        if expected || got { shaded += 1 }
                         if expected != got { differ += 1 }
                     }
                 }
                 let share = Double(differ) / Double(max(shaded, 1))
                 worst = max(worst, share)
-                XCTAssertGreaterThan(shaded, 50, "heading \(heading) sun \(azimuth)/\(elevation): no shadow")
-                // Only the mesh's facets against the true rounding, a cell or so round the edge.
-                XCTAssertLessThan(share, 0.08, "heading \(heading) sun \(azimuth)/\(elevation): \(differ) of \(shaded) differ")
+                XCTAssertGreaterThan(shaded, 50, "\(name) heading \(heading) sun \(azimuth)/\(elevation): no shadow")
+                // Boxes round limbs and plates: a band round the outline differs, and the
+                // gaps between legs the boxes fill.
+                XCTAssertLessThan(share, 0.28, "\(name) heading \(heading) sun \(azimuth)/\(elevation): \(differ) of \(shaded) differ")
             }
+          }
         }
         print("walker shadow vs mesh: worst \(worst)")
     }
 
-    /// With the sun high the ground right under the body, where it shows below its rounded
-    /// edges, is in its shadow (it was lit: taken for a point on the body).
+    /// With the sun high the ground right under the trunk is in its shadow.
     func testGroundUnderTheBodyIsShaded() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let library = try device.makeLibrary(source: terrainShaderSource + Self.probeSource, options: MTLCompileOptions())
@@ -103,14 +182,14 @@ final class WalkerShadowTests: XCTestCase {
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let side = 64, cell = 0.025
         let out = try XCTUnwrap(device.makeBuffer(length: side * side * 4, options: .storageModeShared))
-        var shadow = WalkerBodyRenderer.shadow(WalkerBodyPose(position: .zero, heading: 0))
+        let shadow = WalkerBodyRenderer.shadow(WalkerBodyPose(position: .zero, heading: 0))
         var sun = SIMD4<Float>(0, 0.02, 1, 0)
         sun = SIMD4(simd_normalize(SIMD3(sun.x, sun.y, sun.z)), 0)
         var grid = SIMD4<Float>(Float(-Double(side) * cell / 2), Float(-Double(side) * cell / 2), Float(cell), Float(side))
         let cmd = try XCTUnwrap(queue.makeCommandBuffer())
         let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
         enc.setComputePipelineState(pipeline)
-        enc.setBytes(&shadow, length: MemoryLayout<WalkerBodyRenderer.Shadow>.stride, index: 0)
+        enc.setWalkerShadow(shadow, index: 0)
         enc.setBytes(&sun, length: 16, index: 1)
         enc.setBytes(&grid, length: 16, index: 2)
         enc.setBuffer(out, offset: 0, index: 3)
@@ -123,12 +202,12 @@ final class WalkerShadowTests: XCTestCase {
         for j in 0..<side {
             for i in 0..<side {
                 let x = Double(grid.x) + (Double(i) + 0.5) * cell, y = Double(grid.y) + (Double(j) + 0.5) * cell
-                guard abs(x) < 0.27, abs(y) < 0.57 else { continue }
+                guard abs(x) < 0.12, y > -0.3, y < 0.35 else { continue }
                 under += 1
                 if gpu[j * side + i] > 0.5 { lit += 1 }
             }
         }
-        XCTAssertGreaterThan(under, 100)
+        XCTAssertGreaterThan(under, 50)
         XCTAssertEqual(lit, 0, "\(lit) of \(under) points under the body are lit")
     }
 }

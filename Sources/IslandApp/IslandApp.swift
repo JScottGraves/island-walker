@@ -145,6 +145,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
     var body: Body?
     var camera = ChaseCamera(yaw: 0, pitch: -0.12)
     var scene: WalkerScene?
+    var animator = BodyAnimator()
     var debugOverlay = false
     var vWasDown = false
     var gWasDown = false
@@ -405,7 +406,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
         b.update(move: move, running: view.shift, faceTravel: !camera.firstPerson, yaw: camera.yaw, dt: dt, world: world)
         body = b
         let shot = camera.update(body: b, world: world, running: view.shift && simd_length(move) > 0, dt: dt)
-        renderer.walkerPose = WalkerScene.pose(b, world: world, opacity: shot.bodyOpacity)
+        renderer.walkerPose = animator.pose(b, world: world, opacity: shot.bodyOpacity, dt: dt)
         lastEye = shot.eye
         let f = shot.forward
         renderer.draw(in: view, eye: shot.eye, forward: SIMD3(Float(f.x), Float(f.y), Float(f.z)))

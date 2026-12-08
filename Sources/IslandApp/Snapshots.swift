@@ -31,7 +31,7 @@ import Walker
 /// `--walk V` walks the camera along its view at V m/s through a sequence (for popping).
 /// `--third-person` stands the walker's body at each view's camera and renders the chase
 /// camera behind it (camera yaw = view yaw; with `--walk V` the body walks), and adds the
-/// third-person test views (ThirdPerson.views: tp-lawn, tp-beach, tp-pali, tp-hangar-door,
+/// third-person test views (ThirdPerson.views: tp-lawn, tp-slope, tp-beach, tp-pali, tp-hangar-door,
 /// tp-forest, tp-apron). `--body off` keeps those cameras but leaves the body out (A/B timing).
 /// Each view's GPU frame time, and its passes timed one by one, are printed and written to timings.csv.
 enum Snapshots {

@@ -1252,9 +1252,10 @@ public final class TerrainRenderer {
         setLamps(&u)
         // The walker's body: this frame's matrices (and last frame's, for its motion) and its
         // boxes for the sun and lamp rays.
-        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
-        if walkerPose == nil { walkerBody.previous = nil }
-        var walkerShadow = WalkerBodyRenderer.shadow(walkerPose)
+        let sunElevation = asin(Double(Swift.max(-1, Swift.min(1, simd_normalize(u.sunDirection).z))))
+        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid, sunElevation: sunElevation) }
+        if walkerPose == nil { walkerBody.matrices.previous = nil }
+        let walkerShadow = WalkerBodyRenderer.shadow(walkerPose)
         u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
@@ -1364,7 +1365,7 @@ public final class TerrainRenderer {
                 var origin = buildings.accelOrigin
                 rays.setBytes(&origin, length: 12, index: 5)
             }
-            rays.setBytes(&walkerShadow, length: MemoryLayout<WalkerBodyRenderer.Shadow>.stride, index: 7)
+            rays.setWalkerShadow(walkerShadow, index: 7)
             // The terrain at one pixel per 2×2 block, then the rest where those disagree.
             var pass: UInt32 = 0
             rays.setBytes(&pass, length: 4, index: 2)
@@ -1383,7 +1384,7 @@ public final class TerrainRenderer {
             enc.setComputePipelineState(lampLightPipeline)
             enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             enc.setTextures([surface, targets.depth, lamp, masks], range: 0..<4)
-            enc.setBytes(&walkerShadow, length: MemoryLayout<WalkerBodyRenderer.Shadow>.stride, index: 7)
+            enc.setWalkerShadow(walkerShadow, index: 7)
             if let buildings, let accel = buildings.accel {
                 enc.setAccelerationStructure(accel, bufferIndex: 4)
                 var origin = buildings.accelOrigin

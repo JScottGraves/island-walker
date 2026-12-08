@@ -181,6 +181,66 @@ final class GaitTests: XCTestCase {
             XCTAssertLessThan(simd_distance(SIMD2(p.ball[l].x, p.ball[l].y), world), 0.2, "limb \(l)")
         }
     }
+
+    /// Setting off from standing as the body does (10 m/s² up to a walk or a run), the trunk
+    /// keeps its height: no limb is left so far behind that the body drops to reach it.
+    func testSettingOffKeepsItsHeight() throws {
+        let skeleton = try Skeleton.robotMacaque()
+        for top in [1.6, 4.5] {
+            var gait = Gait(skeleton: skeleton, position: .zero, heading: 0, ground: Self.flat)
+            var y = 0.0, v = 0.0, lowest = Double.infinity, when = 0.0
+            let dt = 1.0 / 120
+            for k in 0..<Int(3 * 120) {
+                v = Swift.min(v + 10 * dt, top)
+                y += v * dt
+                let pose = gait.update(dt: dt, position: SIMD3(0, y, 0), heading: 0, velocity: SIMD2(0, v), ground: Self.flat)
+                let chest = pose.parts[skeleton.chest] * SIMD4(skeleton.pivots[skeleton.chest], 1)
+                let hips = pose.parts[skeleton.pelvis] * SIMD4(skeleton.pivots[skeleton.pelvis], 1)
+                let h = Swift.min(chest.z - skeleton.pivots[skeleton.chest].z, hips.z - skeleton.pivots[skeleton.pelvis].z)
+                if h < lowest { lowest = h; when = Double(k) * dt }
+            }
+            XCTAssertGreaterThan(lowest, -0.15, "at \(top) m/s the trunk drops \(lowest) m at \(when) s")
+        }
+    }
+
+    /// Run steadily, each limb's measured share of the stride on the ground and its touchdown
+    /// (phase after the left hind's) are the data's. With GAIT_CSV=path set it writes the
+    /// footfalls for scripts/gait_diagram.py: speed, time, stride phase, four contacts.
+    func testFootfallsFollowTheData() throws {
+        var csv = "speed,time,phase,lh,rh,lf,rf\n"
+        for speed in [1.6, 4.5] {
+            let target = Gait.parameters(speed: speed)
+            var contacts: [(Double, [Bool])] = []
+            try stride(speed: speed, seconds: 6, ground: Self.flat) { t, _, pose in
+                guard t >= 3 else { return }
+                contacts.append((t, pose.contact))
+            }
+            let period = 1 / target.frequency
+            // Touchdowns: a limb's contact turning on.
+            var downs = [[Double]](repeating: [], count: 4)
+            for k in 1..<contacts.count {
+                for l in 0..<4 where contacts[k].1[l] && !contacts[k - 1].1[l] { downs[l].append(contacts[k].0) }
+            }
+            for l in 0..<4 {
+                let duty = Double(contacts.filter { $0.1[l] }.count) / Double(contacts.count)
+                XCTAssertEqual(duty, target.duty[l], accuracy: 0.04, "\(speed) m/s limb \(l) duty")
+                let first = try XCTUnwrap(downs[0].first)
+                let mine = try XCTUnwrap(downs[l].first { $0 >= first })
+                var offset = ((mine - first) / period).truncatingRemainder(dividingBy: 1)
+                let expected = target.touchdown[l]
+                if offset - expected > 0.5 { offset -= 1 }
+                XCTAssertEqual(offset, expected, accuracy: 0.04, "\(speed) m/s limb \(l) touchdown")
+            }
+            for (t, c) in contacts {
+                let phase = ((t - (downs[0].first ?? 0)) / period).truncatingRemainder(dividingBy: 1)
+                csv += String(format: "%.1f,%.4f,%.4f,", speed, t, phase < 0 ? phase + 1 : phase)
+                csv += c.map { $0 ? "1" : "0" }.joined(separator: ",") + "\n"
+            }
+        }
+        if let path = ProcessInfo.processInfo.environment["GAIT_CSV"] {
+            try csv.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
 }
 
 private func XCTAssertEqual(_ a: SIMD3<Double>, _ b: SIMD3<Double>, accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {
