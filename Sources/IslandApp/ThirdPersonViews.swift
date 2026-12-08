@@ -173,7 +173,8 @@ enum ThirdPerson {
         }
         if let f = forest { cam("tp-forest", f.x, f.y, yaw: f.yaw) }
 
-        if let apron = named.first(where: { $0.name == "airstrip-apron" })?.camera {
+        // In the floodlight's pool when there is one (at night the body is lit and casts its shadow).
+        if let apron = (named.first(where: { $0.name == "floodlight-apron" }) ?? named.first(where: { $0.name == "airstrip-apron" }))?.camera {
             cam("tp-apron", apron.x, apron.y, yaw: apron.yaw)
         }
         return out

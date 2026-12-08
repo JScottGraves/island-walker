@@ -32,7 +32,7 @@ import Walker
 /// `--third-person` stands the walker's body at each view's camera and renders the chase
 /// camera behind it (camera yaw = view yaw; with `--walk V` the body walks), and adds the
 /// third-person test views (ThirdPerson.views: tp-lawn, tp-beach, tp-pali, tp-hangar-door,
-/// tp-forest, tp-apron).
+/// tp-forest, tp-apron). `--body off` keeps those cameras but leaves the body out (A/B timing).
 /// Each view's GPU frame time, and its passes timed one by one, are printed and written to timings.csv.
 enum Snapshots {
     static func option(_ name: String) -> String? {
@@ -351,7 +351,8 @@ enum Snapshots {
                     c.y = shot.eye.y
                     c.z = shot.eye.z
                     forward = shot.forward
-                    renderer.walkerPose = shot.pose
+                    // `--body off`: the same camera without the body (for timing what it costs).
+                    renderer.walkerPose = option("--body") == "off" ? nil : shot.pose
                     if renderer.walkSpeed != 0 {
                         renderer.rig = ThirdPerson.rig(from: (shot.body, shot.camera), yaw: view.camera.yaw,
                                                        speed: renderer.walkSpeed, scene: scene)
