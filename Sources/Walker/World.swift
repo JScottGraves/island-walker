@@ -1,0 +1,122 @@
+import Foundation
+
+/// What the walker's body and the chase camera bump into, in world metres (x east, y north,
+/// z up): the ground, the sea, building walls, structure colliders and tree trunks.
+/// Pure data and closures, so the controller runs (and is tested) without a renderer.
+public struct WalkerWorld {
+    /// Ground height under a point (the renderer's fine detail in the app).
+    public var terrain: (Double, Double) -> Double
+    /// The sea's surface height (0 m): water deeper than `Body.deepestWading` stops the body.
+    public var seaLevel: Double
+    /// Walls that block at any height (a hangar's walls, its door leaves).
+    public var walls: [WallSegment]
+    /// Structure colliders: stood on or hopped onto when low, walls when tall.
+    public var boxes: [ColliderBox]
+    /// Tree trunks near the body.
+    public var trunks: [Trunk]
+
+    public init(terrain: @escaping (Double, Double) -> Double, seaLevel: Double = 0,
+                walls: [WallSegment] = [], boxes: [ColliderBox] = [], trunks: [Trunk] = []) {
+        self.terrain = terrain
+        self.seaLevel = seaLevel
+        self.walls = walls
+        self.boxes = boxes
+        self.trunks = trunks
+    }
+
+    /// The surface the body stands on at (x, y) for a body whose feet are at `feet`: the
+    /// terrain, or the top of a collider there low enough to step or hop onto (within
+    /// `reach` of the feet; a taller one is a wall, `blocking`).
+    public func ground(_ x: Double, _ y: Double, feet: Double, reach: Double = Body.highestHop) -> Double {
+        var h = terrain(x, y)
+        for b in boxes where b.contains(x, y) && b.top <= feet + reach + 1e-6 && b.top > h {
+            h = b.top
+        }
+        return h
+    }
+
+    /// Whether a collider is a wall for a body with feet at `feet`: its top beyond a hop, and
+    /// its bottom below the body's back.
+    public func blocks(_ b: ColliderBox, feet: Double, height: Double = Body.height) -> Bool {
+        b.top > feet + Body.highestHop + 1e-6 && b.bottom < feet + height
+    }
+
+    /// Water depth over the ground at (x, y) (≤ 0 on dry land).
+    public func depth(_ x: Double, _ y: Double) -> Double { seaLevel - terrain(x, y) }
+}
+
+/// A wall's centre line and half thickness, world xy.
+public struct WallSegment: Sendable, Equatable {
+    public var a: SIMD2<Double>
+    public var b: SIMD2<Double>
+    public var halfThickness: Double
+    /// Its top (m above the sea); walls are taller than anything the body climbs.
+    public var top: Double
+
+    public init(a: SIMD2<Double>, b: SIMD2<Double>, halfThickness: Double, top: Double = .infinity) {
+        self.a = a
+        self.b = b
+        self.halfThickness = halfThickness
+        self.top = top
+    }
+
+    /// The nearest point of the centre line to p.
+    public func closest(_ p: SIMD2<Double>) -> SIMD2<Double> {
+        let d = b - a
+        let t = Swift.min(Swift.max(((p - a) * d).sum() / Swift.max((d * d).sum(), 1e-12), 0), 1)
+        return a + d * t
+    }
+}
+
+/// A structure collider: an upright box turned about z, world coordinates.
+public struct ColliderBox: Sendable, Equatable {
+    public var centre: SIMD2<Double>
+    /// Unit vector along the box's first axis (its structure's axis).
+    public var axis: SIMD2<Double>
+    /// Half extents along `axis` and across it.
+    public var half: SIMD2<Double>
+    public var bottom: Double
+    public var top: Double
+
+    public init(centre: SIMD2<Double>, axis: SIMD2<Double>, half: SIMD2<Double>, bottom: Double, top: Double) {
+        self.centre = centre
+        self.axis = axis
+        self.half = half
+        self.bottom = bottom
+        self.top = top
+    }
+
+    /// p in the box's frame (along the axis, across it).
+    func local(_ p: SIMD2<Double>) -> SIMD2<Double> {
+        let d = p - centre
+        return SIMD2((d * axis).sum(), d.x * axis.y - d.y * axis.x)
+    }
+
+    func world(_ q: SIMD2<Double>) -> SIMD2<Double> {
+        centre + axis * q.x + SIMD2(axis.y, -axis.x) * q.y
+    }
+
+    public func contains(_ x: Double, _ y: Double) -> Bool {
+        let q = local(SIMD2(x, y))
+        return abs(q.x) <= half.x && abs(q.y) <= half.y
+    }
+
+    /// The nearest point of the box (its footprint, filled) to p.
+    public func closest(_ p: SIMD2<Double>) -> SIMD2<Double> {
+        let q = local(p)
+        return world(SIMD2(Swift.min(Swift.max(q.x, -half.x), half.x), Swift.min(Swift.max(q.y, -half.y), half.y)))
+    }
+}
+
+/// A tree trunk at its base: centre and radius (m).
+public struct Trunk: Sendable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var radius: Double
+
+    public init(x: Double, y: Double, radius: Double) {
+        self.x = x
+        self.y = y
+        self.radius = radius
+    }
+}
