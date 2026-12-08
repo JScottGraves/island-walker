@@ -102,6 +102,17 @@ frequency by the same amount, keeping the speed. Without this, on a 30° uphill 
 feet, which plant lower behind the hips, run out of reach late in stance and slide. The
 body pitches by half the slope.
 
+Setting off, speeding up: a planted foot that lags more than 0.65 of its stance sweep behind
+its neutral spot lifts off early and swings, more slowly, to land at its timed touchdown.
+Only planted feet can lower the trunk to reach them; a swinging foot is drawn in towards its
+hip instead. Without this the trunk dropped about half a metre in the first half second from
+standing.
+
+`scripts/gait_diagram.py` draws the simulated footfalls against the published patterns
+(`GAIT_CSV=… swift test … --filter WalkerTests.GaitTests/testFootfallsFollowTheData` writes
+them). `testFootfallsFollowTheData` checks every limb's duty factor and touchdown against the
+model's data within 0.04 of a stride.
+
 ## Motion-capture data
 
 - **BigMaQ** (Martini et al., ICLR 2026): 3D pose (joint rotations) of rhesus macaques in over
