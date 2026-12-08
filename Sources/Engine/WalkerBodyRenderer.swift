@@ -4,7 +4,7 @@ import simd
 import IslandCore
 
 /// Where the walker's body stands and how it sits, for the renderer (the Walker module's
-/// Body.Pose, with how solid the camera leaves it).
+/// Body.Pose and its Gait's parts, with how solid the camera leaves it).
 public struct WalkerBodyPose: Sendable, Equatable {
     /// The feet's centre (m, world).
     public var position: SIMD3<Double>
@@ -14,13 +14,18 @@ public struct WalkerBodyPose: Sendable, Equatable {
     public var roll: Double
     /// 1 solid, 0 not drawn (its shadow stays); dithered between.
     public var opacity: Double
+    /// Each of the model's parts' rigid transform in the body frame (Walker's Gait.Pose):
+    /// from where it was modelled to where it is now. Empty: stood as modelled.
+    public var parts: [simd_double4x4]
 
-    public init(position: SIMD3<Double>, heading: Double, pitch: Double = 0, roll: Double = 0, opacity: Double = 1) {
+    public init(position: SIMD3<Double>, heading: Double, pitch: Double = 0, roll: Double = 0, opacity: Double = 1,
+                parts: [simd_double4x4] = []) {
         self.position = position
         self.heading = heading
         self.pitch = pitch
         self.roll = roll
         self.opacity = opacity
+        self.parts = parts
     }
 
     /// Body frame (x right, y forward, z up) → world directions.
@@ -33,39 +38,258 @@ public struct WalkerBodyPose: Sendable, Equatable {
         let lean = simd_double3x3(columns: (SIMD3(cr, 0, -sr), SIMD3(0, 1, 0), SIMD3(sr, 0, cr)))
         return turn * nose * lean
     }
+
+    /// Part k's transform from its modelled place in the body frame to the world.
+    func world(_ k: Int) -> simd_double4x4 {
+        let r = rotation
+        let place = simd_double4x4(columns: (SIMD4(r.columns.0, 0), SIMD4(r.columns.1, 0), SIMD4(r.columns.2, 0),
+                                             SIMD4(position, 1)))
+        return k < parts.count ? place * parts[k] : place
+    }
 }
 
-/// The walker's stand-in body (a grey robot-macaque-sized block for now): a rounded box a
-/// metre tall, 1.2 m long and 0.6 m wide with a head block at the front. Drawn like the
-/// buildings (their shading, kWalker: grey painted metal) from a small mesh in its own frame
-/// moved by a matrix each frame; in the depth prepass it writes the surface the sun and lamp
-/// rays trace from and its own motion for the temporal antialiasing; its shadows are traced
-/// from its two rounded boxes (TerrainShaders: walkerVisibility, a march through their distance).
+/// The walker's body: the robot macaque modelled in Blender (models/robot_macaque.py,
+/// Models/robot-macaque.glb), one rigid mesh per part, each moved by its own matrix every
+/// frame (one draw; each vertex names its part). Shaded like the buildings: its orange and
+/// gunmetal paint worn through to stainless steel (kWalker), its stainless rams, rusted frame,
+/// rubber, its eyes' lenses and the light bar on its brow, lit from dusk. In the depth prepass
+/// it writes the surface the sun and lamp rays trace from and its own motion for the temporal
+/// antialiasing; its shadows are traced from a rounded box round each part (TerrainShaders:
+/// walkerVisibility).
 final class WalkerBodyRenderer {
-    /// WalkerDraw in MSL.
+    /// The most parts drawn (kWalkerParts in MSL) and shadow boxes (kWalkerBoxes).
+    static let maxParts = 24
+    static let maxBoxes = 20
+
+    /// WalkerDraw in MSL: each part's matrix from its modelled place to camera-relative space,
+    /// this frame and last frame (to last frame's camera); opacity, whether last frame is
+    /// known, the light bar's radiance.
     struct Draw {
-        var model: simd_float4x4
-        var previous: simd_float4x4
+        var now: [simd_float4x4]
+        var before: [simd_float4x4]
         var info: SIMD4<Float>
+
+        /// The bytes of WalkerDraw.
+        var bytes: [SIMD4<Float>] {
+            var out: [SIMD4<Float>] = []
+            out.reserveCapacity(WalkerBodyRenderer.maxParts * 8 + 1)
+            for list in [now, before] {
+                for k in 0..<WalkerBodyRenderer.maxParts {
+                    let m = k < list.count ? list[k] : (list.first ?? matrix_identity_float4x4)
+                    out += [m.columns.0, m.columns.1, m.columns.2, m.columns.3]
+                }
+            }
+            out.append(info)
+            return out
+        }
     }
 
-    /// WalkerShadow in MSL.
+    /// WalkerShadow in MSL: a rounded box round each part (centre and rounding; unit axes and
+    /// half extents), a sphere round them all and how many there are.
     struct Shadow {
-        var centre: (SIMD4<Float>, SIMD4<Float>)
-        var axisX: (SIMD4<Float>, SIMD4<Float>)
-        var axisY: (SIMD4<Float>, SIMD4<Float>)
-        var axisZ: (SIMD4<Float>, SIMD4<Float>)
-        var bounds: SIMD4<Float>
-        var round: (Float, Float)
-        static let none = Shadow(centre: (.zero, .zero), axisX: (.zero, .zero), axisY: (.zero, .zero), axisZ: (.zero, .zero),
-                                 bounds: .zero, round: (0, 0))
+        var centre = [SIMD4<Float>](repeating: .zero, count: WalkerBodyRenderer.maxBoxes)
+        var axisX = [SIMD4<Float>](repeating: .zero, count: WalkerBodyRenderer.maxBoxes)
+        var axisY = [SIMD4<Float>](repeating: .zero, count: WalkerBodyRenderer.maxBoxes)
+        var axisZ = [SIMD4<Float>](repeating: .zero, count: WalkerBodyRenderer.maxBoxes)
+        var bounds = SIMD4<Float>.zero
+        var count = 0
+        static let none = Shadow()
+
+        var bytes: [SIMD4<Float>] { centre + axisX + axisY + axisZ + [bounds, SIMD4(Float(count), 0, 0, 0)] }
     }
 
-    /// The body's boxes in its frame: centre, half extents and the rounding of their edges.
-    static let boxes: [(centre: SIMD3<Double>, half: SIMD3<Double>, round: Double)] = [
-        (SIMD3(0, 0, 0.51), SIMD3(0.3, 0.6, 0.49), 0.1),       // body: 1.2 × 0.6 × 0.98 m on the feet
-        (SIMD3(0, 0.72, 0.82), SIMD3(0.16, 0.15, 0.15), 0.05),  // head, at the front
-    ]
+    // ---- The model ----
+
+    /// A part's box for the shadows, in the body frame as modelled: centre, axes (columns),
+    /// half extents and the rounding of its edges.
+    struct Box {
+        var part: Int
+        var centre: SIMD3<Double>
+        var axes: simd_double3x3
+        var half: SIMD3<Double>
+        var round: Double
+    }
+
+    struct Model {
+        var vertices: [BuildingRenderer.Vertex] = []
+        var names: [String] = []
+        var boxes: [Box] = []
+        var trunk: [Int] = []   // pelvis, abdomen, chest: the sky's occluders
+    }
+
+    static let model: Model = (try? load()) ?? Model()
+    static var partCount: Int { model.names.count }
+
+    /// Engine material codes of the walker's own surfaces (BuildingShaders).
+    enum Code {
+        static let paint: Float = 10, stainless: Float = 11, light: Float = 12, lens: Float = 13
+    }
+
+    /// The robot macaque's mesh in the body frame (x right, y forward, z up, feet's centre on
+    /// the ground at the origin; StructureModel's (u, v, up) is (x, −y, z)), each vertex's part
+    /// in pattern w; its pattern laid in metres on the part as modelled, so wear stays put on
+    /// a moving part.
+    static func load() throws -> Model {
+        let source = try StructureModel.named("robot-macaque")
+        var out = Model()
+        out.names = source.parts.map(\.name)
+        var partOf = [Int](repeating: 0, count: source.mesh.vertices.count)
+        for (k, p) in source.parts.enumerated() { for i in p.vertices { partOf[i] = k } }
+        var points = [[SIMD3<Double>]](repeating: [], count: source.parts.count)
+        for i in source.mesh.indices {
+            let v = source.mesh.vertices[Int(i)]
+            let p = SIMD3<Float>(v.position.x, -v.position.y, v.position.z)
+            let n = SIMD3<Float>(v.normal.x, -v.normal.y, v.normal.z)
+            let k = partOf[Int(i)]
+            points[k].append(SIMD3<Double>(p))
+            let code: Float
+            switch v.material {
+            case .galvanised: code = Code.stainless
+            case .steel: code = 4
+            case .rubber: code = 7
+            case .lamp: code = Code.light
+            default: code = v.colour.max() < 0.03 ? Code.lens : Code.paint
+            }
+            let a = abs(n)
+            let uv = a.x > a.y && a.x > a.z ? SIMD2(p.y, p.z) : a.y > a.z ? SIMD2(p.x, p.z) : SIMD2(p.x, p.y)
+            out.vertices.append(BuildingRenderer.Vertex(position: SIMD4(p, code),
+                                                        normal: SIMD4(n, BuildingRenderer.packColour(v.colour)),
+                                                        pattern: SIMD4(uv.x, uv.y, p.z, Float(k))))
+        }
+        // Boxes round the parts (fingers and toes are too small to matter).
+        for (k, name) in out.names.enumerated() where !name.hasSuffix("fingers") && !name.hasSuffix("toes") {
+            if let box = fit(points[k], part: k) { out.boxes.append(box) }
+        }
+        out.boxes = Array(out.boxes.prefix(maxBoxes))
+        out.trunk = ["pelvis", "abdomen", "chest"].compactMap { out.names.firstIndex(of: $0) }
+        return out
+    }
+
+    /// A box round the points along their principal axes, its edges rounded by half its
+    /// thinnest half extent (a limb's box rounds towards its cylinder).
+    static func fit(_ points: [SIMD3<Double>], part: Int) -> Box? {
+        guard points.count >= 4 else { return nil }
+        let mean = points.reduce(.zero, +) / Double(points.count)
+        var cov = simd_double3x3()
+        for p in points {
+            let d = p - mean
+            cov = cov + simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
+        }
+        let axes = eigenvectors(cov)
+        var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+        for p in points {
+            let q = axes.transpose * (p - mean)
+            lo = simd_min(lo, q)
+            hi = simd_max(hi, q)
+        }
+        let half = (hi - lo) / 2
+        return Box(part: part, centre: mean + axes * ((hi + lo) / 2), axes: axes, half: half,
+                   round: 0.5 * half.min())
+    }
+
+    /// The eigenvectors of a symmetric matrix (columns, right-handed), by Jacobi rotations.
+    static func eigenvectors(_ m: simd_double3x3) -> simd_double3x3 {
+        var a = m, v = matrix_identity_double3x3
+        for _ in 0..<32 {
+            for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+                let apq = a[q][p]
+                if abs(apq) < 1e-15 { continue }
+                let theta = (a[q][q] - a[p][p]) / (2 * apq)
+                let t = (theta >= 0 ? 1 : -1) / (abs(theta) + (theta * theta + 1).squareRoot())
+                let c = 1 / (t * t + 1).squareRoot(), s = t * c
+                var r = matrix_identity_double3x3
+                r[p][p] = c; r[q][q] = c; r[q][p] = s; r[p][q] = -s
+                a = r.transpose * a * r
+                v = v * r
+            }
+        }
+        if simd_dot(simd_cross(v.columns.0, v.columns.1), v.columns.2) < 0 { v.columns.2 = -v.columns.2 }
+        return v
+    }
+
+    /// The robot's mesh as drawn.
+    static func mesh() -> [BuildingRenderer.Vertex] { model.vertices }
+
+    // ---- Per frame ----
+
+    /// This frame's matrices, and the pose remembered for the next frame's motion.
+    struct Matrices {
+        var previous: (parts: [simd_double4x4], eye: SIMD3<Double>)?
+
+        /// This frame's matrices for the pose seen from `eye`; `light` is the light bar's
+        /// radiance (0 by day).
+        mutating func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool, light: Double = 0) -> Draw {
+            let count = Swift.max(WalkerBodyRenderer.partCount, 1)
+            let world = (0..<count).map { pose.world($0) }
+            func relative(_ m: simd_double4x4, _ eye: SIMD3<Double>) -> simd_float4x4 {
+                var r = m
+                r.columns.3 -= SIMD4(eye, 0)
+                let c = r.columns
+                return simd_float4x4(columns: (SIMD4<Float>(c.0), SIMD4<Float>(c.1), SIMD4<Float>(c.2), SIMD4<Float>(c.3)))
+            }
+            let now = world.map { relative($0, eye) }
+            var before = now
+            var known: Float = 0
+            if historyValid, let p = previous, p.parts.count == count {
+                before = p.parts.map { relative($0, p.eye) }
+                known = 1
+            }
+            previous = (world, eye)
+            return Draw(now: now, before: before, info: SIMD4(Float(pose.opacity), known, Float(light), 0))
+        }
+    }
+
+    // ---- Lights and shadows ----
+
+    /// The light bar: cool white LEDs, on from when the sun is 2° below the horizon (as the
+    /// floodlights' photocell), their glass's radiance.
+    static let lightColour = SIMD3<Double>(0.86, 0.94, 1.08)
+    static let lightRadiance = 5.0
+    static func light(sunElevation: Double) -> Double {
+        let on = Photocell.elevation
+        let s = Swift.min(Swift.max((on + 0.5 * .pi / 180 - sunElevation) / (.pi / 180), 0), 1)
+        return lightRadiance * s * s * (3 - 2 * s)
+    }
+
+    /// Three spheres in the trunk (pelvis, abdomen, chest) for its occlusion of the sky.
+    static func occluders(_ pose: WalkerBodyPose?) -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
+        guard let pose, model.trunk.count == 3 else { return (.zero, .zero, .zero) }
+        func sphere(_ k: Int) -> SIMD4<Float> {
+            guard let box = model.boxes.first(where: { $0.part == k }) else { return .zero }
+            let c = pose.world(k) * SIMD4(box.centre, 1)
+            return SIMD4(Float(c.x), Float(c.y), Float(c.z), 0.3)
+        }
+        return (sphere(model.trunk[0]), sphere(model.trunk[1]), sphere(model.trunk[2]))
+    }
+
+    /// The pose's boxes for the sun and lamp rays.
+    static func shadow(_ pose: WalkerBodyPose?) -> Shadow {
+        guard let pose, !model.boxes.isEmpty else { return .none }
+        var s = Shadow()
+        var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+        for (i, box) in model.boxes.enumerated() {
+            let w = pose.world(box.part)
+            let r = simd_double3x3(SIMD3(w.columns.0.x, w.columns.0.y, w.columns.0.z),
+                                   SIMD3(w.columns.1.x, w.columns.1.y, w.columns.1.z),
+                                   SIMD3(w.columns.2.x, w.columns.2.y, w.columns.2.z))
+            let c4 = w * SIMD4(box.centre, 1)
+            let c = SIMD3(c4.x, c4.y, c4.z)
+            let axes = r * box.axes
+            func f4(_ v: SIMD3<Double>, _ w: Double) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), Float(v.z), Float(w)) }
+            s.centre[i] = f4(c, box.round)
+            s.axisX[i] = f4(axes.columns.0, box.half.x)
+            s.axisY[i] = f4(axes.columns.1, box.half.y)
+            s.axisZ[i] = f4(axes.columns.2, box.half.z)
+            let reach = simd_length(box.half)
+            lo = simd_min(lo, c - SIMD3(repeating: reach))
+            hi = simd_max(hi, c + SIMD3(repeating: reach))
+        }
+        s.count = model.boxes.count
+        s.bounds = SIMD4(SIMD3<Float>((lo + hi) / 2), Float(simd_length(hi - lo) / 2))
+        return s
+    }
+
+    // ---- Drawing ----
 
     let vertices: MTLBuffer
     let vertexCount: Int
@@ -73,12 +297,12 @@ final class WalkerBodyRenderer {
     let fadePrepass: MTLRenderPipelineState
     let shadePipeline: MTLRenderPipelineState
     let shadeDepthState: MTLDepthStencilState
-    /// Last frame's pose and camera, for the motion vectors.
-    var previous: (rotation: simd_double3x3, position: SIMD3<Double>, eye: SIMD3<Double>)?
+    var matrices = Matrices()
 
     init(device: MTLDevice, library: MTLLibrary, constants: MTLFunctionConstantValues, colorFormat: MTLPixelFormat,
          depthFormat: MTLPixelFormat, rayTraced: Bool, motion: Bool) throws {
         let mesh = Self.mesh()
+        guard !mesh.isEmpty else { throw RendererError.setup("walker model (Models/robot-macaque.glb)") }
         guard let vb = device.makeBuffer(bytes: mesh, length: mesh.count * MemoryLayout<BuildingRenderer.Vertex>.stride,
                                          options: .storageModeShared) else { throw RendererError.setup("walker mesh") }
         vb.label = "walker body"
@@ -104,134 +328,42 @@ final class WalkerBodyRenderer {
         shadeDepthState = ds
     }
 
-    /// Rounded boxes: each face a grid whose points are pulled in to the box shrunk by the
-    /// rounding and pushed back out along their direction from it.
-    static func mesh() -> [BuildingRenderer.Vertex] {
-        var out: [BuildingRenderer.Vertex] = []
-        let colour = BuildingRenderer.packColour(SIMD3(0.5, 0.5, 0.5))
-        for box in boxes {
-            let n = 8
-            let inner = box.half - SIMD3(repeating: box.round)
-            func point(_ q: SIMD3<Double>) -> (p: SIMD3<Double>, n: SIMD3<Double>) {
-                let s = q * box.half
-                let c = simd_clamp(s, -inner, inner)
-                var d = s - c
-                let l = simd_length(d)
-                d = l > 1e-9 ? d / l : SIMD3(0, 0, 1)
-                return (box.centre + c + d * box.round, d)
-            }
-            // Six faces: (axis, sign); u and v span the face so u × v points out.
-            for axis in 0..<3 {
-                for sign in [-1.0, 1.0] {
-                    let a = (axis + 1) % 3, b = (axis + 2) % 3
-                    func corner(_ i: Int, _ j: Int) -> SIMD3<Double> {
-                        var q = SIMD3<Double>(repeating: 0)
-                        q[axis] = sign
-                        q[a] = -1 + 2 * Double(i) / Double(n)
-                        q[b] = (-1 + 2 * Double(j) / Double(n)) * sign
-                        return q
-                    }
-                    for j in 0..<n {
-                        for i in 0..<n {
-                            let quad = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)].map(point)
-                            for k in [0, 1, 2, 0, 2, 3] {
-                                let v = quad[k]
-                                // Box-projected pattern coordinates (m), height above the feet.
-                                let dominant = abs(v.n.x) > abs(v.n.y) ? (abs(v.n.x) > abs(v.n.z) ? 0 : 2) : (abs(v.n.y) > abs(v.n.z) ? 1 : 2)
-                                let uv = dominant == 0 ? SIMD2(v.p.y, v.p.z) : dominant == 1 ? SIMD2(v.p.x, v.p.z) : SIMD2(v.p.x, v.p.y)
-                                out.append(BuildingRenderer.Vertex(
-                                    position: SIMD4(Float(v.p.x), Float(v.p.y), Float(v.p.z), 10),   // kWalker
-                                    normal: SIMD4(Float(v.n.x), Float(v.n.y), Float(v.n.z), colour),
-                                    pattern: SIMD4(Float(uv.x), Float(uv.y), Float(v.p.z), 0)))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Wound so the front faces are counter-clockwise from outside (the draws cull nothing,
-        // but keep it tidy).
-        return out
-    }
-
-    /// This frame's matrices for the pose seen from `eye`, and the pose remembered for the next.
-    func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool) -> Draw {
-        let r = pose.rotation
-        func matrix(_ rotation: simd_double3x3, _ translation: SIMD3<Double>) -> simd_float4x4 {
-            let c = rotation.columns
-            return simd_float4x4(columns: (SIMD4(Float(c.0.x), Float(c.0.y), Float(c.0.z), 0),
-                                           SIMD4(Float(c.1.x), Float(c.1.y), Float(c.1.z), 0),
-                                           SIMD4(Float(c.2.x), Float(c.2.y), Float(c.2.z), 0),
-                                           SIMD4(Float(translation.x), Float(translation.y), Float(translation.z), 1)))
-        }
-        let model = matrix(r, pose.position - eye)
-        var known: Float = 0
-        var before = model
-        if historyValid, let p = previous {
-            before = matrix(p.rotation, p.position - p.eye)
-            known = 1
-        }
-        previous = (r, pose.position, eye)
-        return Draw(model: model, previous: before, info: SIMD4(Float(pose.opacity), known, 0, 0))
-    }
-
-    /// Three spheres along the body (back, middle, front) for its occlusion of the sky.
-    static func occluders(_ pose: WalkerBodyPose?) -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
-        guard let pose else { return (.zero, .zero, .zero) }
-        let r = pose.rotation
-        func sphere(_ y: Double) -> SIMD4<Float> {
-            let c = pose.position + r * SIMD3(0, y, 0.5)
-            return SIMD4(Float(c.x), Float(c.y), Float(c.z), 0.36)
-        }
-        return (sphere(-0.36), sphere(0), sphere(0.36))
-    }
-
-    /// The pose's boxes for the sun and lamp rays.
-    static func shadow(_ pose: WalkerBodyPose?) -> Shadow {
-        guard let pose else { return .none }
-        let r = pose.rotation
-        var s = Shadow.none
-        func f4(_ v: SIMD3<Double>, _ w: Double) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), Float(v.z), Float(w)) }
-        var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
-        var parts: [(SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)] = []
-        for box in boxes {
-            let c = pose.position + r * box.centre
-            parts.append((f4(c, 1), f4(r.columns.0, box.half.x), f4(r.columns.1, box.half.y), f4(r.columns.2, box.half.z)))
-            lo = simd_min(lo, c - SIMD3(repeating: simd_length(box.half)))
-            hi = simd_max(hi, c + SIMD3(repeating: simd_length(box.half)))
-        }
-        s.centre = (parts[0].0, parts[1].0)
-        s.axisX = (parts[0].1, parts[1].1)
-        s.axisY = (parts[0].2, parts[1].2)
-        s.axisZ = (parts[0].3, parts[1].3)
-        s.bounds = f4((lo + hi) / 2, simd_length(hi - lo) / 2)
-        s.round = (Float(boxes[0].round), Float(boxes[1].round))
-        return s
+    func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool, sunElevation: Double) -> Draw {
+        matrices.draw(pose: pose, eye: eye, historyValid: historyValid, light: Self.light(sunElevation: sunElevation))
     }
 
     /// Last in the depth prepass but for the sea (same uniforms bound): solid, it writes its
     /// own motion into `motion`; fading, dithered, the camera's motion stands in.
     func drawPrepass(_ enc: MTLRenderCommandEncoder, draw: Draw, motion: MTLTexture?) {
-        var d = draw
-        let solid = d.info.x >= 0.999 && motion != nil
+        let bytes = draw.bytes
+        let solid = draw.info.x >= 0.999 && motion != nil
         enc.setRenderPipelineState(solid ? solidPrepass : fadePrepass)
         enc.setVertexBuffer(vertices, offset: 0, index: 2)
-        enc.setVertexBytes(&d, length: MemoryLayout<Draw>.stride, index: 15)
-        enc.setFragmentBytes(&d, length: MemoryLayout<Draw>.stride, index: 15)
+        bytes.withUnsafeBytes {
+            enc.setVertexBytes($0.baseAddress!, length: $0.count, index: 15)
+            enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 15)
+        }
         if solid, let motion { enc.setFragmentTexture(motion, index: 10) }
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount)
     }
 
     /// In the shading pass after the buildings (their textures and structure map still bound).
     func drawShading(_ enc: MTLRenderCommandEncoder, draw: Draw, skyVisibility: MTLTexture, horizons: MTLTexture) {
-        var d = draw
+        let bytes = draw.bytes
         enc.setRenderPipelineState(shadePipeline)
         enc.setDepthStencilState(shadeDepthState)
         enc.setFragmentTexture(skyVisibility, index: 8)
         enc.setFragmentTexture(horizons, index: 9)
         enc.setVertexBuffer(vertices, offset: 0, index: 2)
-        enc.setVertexBytes(&d, length: MemoryLayout<Draw>.stride, index: 15)
+        bytes.withUnsafeBytes { enc.setVertexBytes($0.baseAddress!, length: $0.count, index: 15) }
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount)
+    }
+}
+
+extension MTLComputeCommandEncoder {
+    /// Binds the walker's shadow boxes (WalkerShadow).
+    func setWalkerShadow(_ s: WalkerBodyRenderer.Shadow, index: Int) {
+        s.bytes.withUnsafeBytes { setBytes($0.baseAddress!, length: $0.count, index: index) }
     }
 }
 #endif

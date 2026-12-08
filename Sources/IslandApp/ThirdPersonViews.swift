@@ -11,6 +11,10 @@ import Walker
 /// island for the body's cases (`views`).
 enum ThirdPerson {
     static var enabled: Bool { CommandLine.arguments.contains("--third-person") }
+    /// `--orbit DEG`: the chase camera that far clockwise round the body from behind it (90:
+    /// from its left side, to see its gait); `--chase M` stands it M metres back.
+    static var orbit: Double { (Snapshots.option("--orbit").flatMap(Double.init) ?? 0) * .pi / 180 }
+    static var chase: Double? { Snapshots.option("--chase").flatMap(Double.init) }
 
     typealias View = (name: String, camera: GroundView.Camera, eye: Double?)
 
@@ -24,12 +28,16 @@ enum ThirdPerson {
         // One still step: settles the body's state, slope and depth where it stands.
         body.update(move: .zero, running: false, faceTravel: true, yaw: c.yaw, dt: 1.0 / 60, world: world)
         body.heading = c.yaw
-        var camera = ChaseCamera(yaw: c.yaw, pitch: Swift.min(c.pitch, 0.1) - 0.12)
+        var camera = ChaseCamera(yaw: c.yaw + orbit, pitch: Swift.min(c.pitch, 0.1) - 0.12)
+        if let chase { camera.distance = chase }
         var view = camera.update(body: body, world: world, running: false, dt: 1.0 / 60)
         for _ in 0..<180 { view = camera.update(body: body, world: world, running: false, dt: 1.0 / 60) }
         let f = view.forward
-        return (view.eye, SIMD3(Float(f.x), Float(f.y), Float(f.z)),
-                WalkerScene.pose(body, world: world, opacity: view.bodyOpacity), body, camera)
+        // Its feet set down and settled where it stands.
+        var animator = BodyAnimator()
+        var pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: 0)
+        for _ in 0..<30 { pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: 1.0 / 60) }
+        return (view.eye, SIMD3(Float(f.x), Float(f.y), Float(f.z)), pose, body, camera)
     }
 
     /// For a sequence (`--sequence` with `--walk V`): the body walks (or runs, over 2 m/s) the
@@ -37,26 +45,31 @@ enum ThirdPerson {
     static func rig(from start: (body: Body, camera: ChaseCamera), yaw: Double, speed: Double, scene: WalkerScene)
         -> (Double) -> (eye: SIMD3<Double>, forward: SIMD3<Float>, body: WalkerBodyPose?) {
         var body = start.body, camera = start.camera
+        var animator = BodyAnimator()
+        var pose: WalkerBodyPose?
         var simulated = 0.0
         let move = speed > 0 ? SIMD2(sin(yaw), cos(yaw)) : SIMD2<Double>(0, 0)
         return { t in
             let world = scene.world(near: body.position.x, body.position.y)
-            var view = camera.update(body: body, world: world, running: speed > 2, dt: 0)
+            var view = camera.update(body: body, world: world, running: speed > 2 && orbit == 0, dt: 0)
+            if pose == nil { pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: 0) }
             while simulated < t - 1e-9 {
                 let dt = Swift.min(1.0 / 60, t - simulated)
                 body.update(move: move, running: speed > 2, faceTravel: true, yaw: camera.yaw, dt: dt, world: world)
-                view = camera.update(body: body, world: world, running: speed > 2, dt: dt)
+                // Orbiting, the camera stays at its angle (running would swing it behind).
+                view = camera.update(body: body, world: world, running: speed > 2 && orbit == 0, dt: dt)
+                pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: dt)
                 simulated += dt
             }
             let f = view.forward
-            return (view.eye, SIMD3(Float(f.x), Float(f.y), Float(f.z)),
-                    WalkerScene.pose(body, world: world, opacity: view.bodyOpacity))
+            pose?.opacity = view.bodyOpacity
+            return (view.eye, SIMD3(Float(f.x), Float(f.y), Float(f.z)), pose)
         }
     }
 
     /// Test views for the body, found on this island: `tp-lawn` on the airstrip's grass,
     /// `tp-beach` 60 cm deep off a gentle beach, `tp-pali` on a ~60° slope below the cliffs,
-    /// `tp-hangar-door` in the hangar's doorway looking in, `tp-forest` among trunks and
+    /// `tp-slope` facing up a ~25° slope near it, `tp-hangar-door` in the hangar's doorway looking in, `tp-forest` among trunks and
     /// `tp-apron` on the apron (render it at 21:00 for the lamps).
     static func views(renderer: TerrainRenderer, scene: WalkerScene, overview: Grid,
                       named: [View]) -> [View] {
@@ -116,6 +129,7 @@ enum ThirdPerson {
             // Clear of trees (a crown over the slope would fill the chase camera's view).
             let trees = renderer.trunks(x: q.x, y: q.y, radius: 40)
             var best: (x: Double, y: Double, error: Double, uphill: Double)?
+            var moderate: (x: Double, y: Double, error: Double, uphill: Double)?
             for j in -40...40 {
                 for i in -40...40 {
                     let x = q.x + Double(i) * 0.75, y = q.y + Double(j) * 0.75
@@ -126,9 +140,16 @@ enum ThirdPerson {
                        !trees.contains(where: { hypot($0.x - x, $0.y - y) < 7 }) {
                         best = (x, y, error, atan2(gx, gy))
                     }
+                    // A walkable slope near 25° for the gait.
+                    let gentle = abs(slope - 25)
+                    if gentle < (moderate?.error ?? .infinity), ground(x, y) > sea + 1,
+                       !trees.contains(where: { hypot($0.x - x, $0.y - y) < 7 }) {
+                        moderate = (x, y, gentle, atan2(gx, gy))
+                    }
                 }
             }
             if let b = best { cam("tp-pali", b.x, b.y, yaw: b.uphill, pitch: 0.15) }
+            if let b = moderate { cam("tp-slope", b.x, b.y, yaw: b.uphill, pitch: 0.1) }
         }
 
         // The hangar's doorway: where the door leaves leave the widest gap, just inside the

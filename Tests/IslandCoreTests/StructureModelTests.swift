@@ -345,4 +345,36 @@ final class StructureModelTests: XCTestCase {
                                zones: [])
         XCTAssertNil(try StructureModel(runway))
     }
+
+    /// The walker's robot macaque: every Blender object is a part, its vertices together, its
+    /// pivot (node origin) at its joint and its parent the part it hangs from.
+    func testRobotMacaqueParts() throws {
+        let model = try StructureModel.named("robot-macaque")
+        XCTAssertEqual(model.parts.count, 22)
+        XCTAssertTrue(model.boxes.isEmpty)
+        // Ranges tile the vertices.
+        var next = 0
+        for part in model.parts.sorted(by: { $0.vertices.lowerBound < $1.vertices.lowerBound }) {
+            XCTAssertEqual(part.vertices.lowerBound, next, part.name)
+            XCTAssertFalse(part.vertices.isEmpty, part.name)
+            next = part.vertices.upperBound
+        }
+        XCTAssertEqual(next, model.mesh.vertices.count)
+        func part(_ name: String) throws -> StructureModel.Part {
+            try XCTUnwrap(model.parts.first { $0.name == name }, name)
+        }
+        // Blender (x, y, z) is the structure's (u, −v, up).
+        let shank = try part("l_shank")
+        XCTAssertEqual(shank.pivot.x, 0.19, accuracy: 1e-4)
+        XCTAssertEqual(shank.pivot.y, 0.10, accuracy: 1e-4)
+        XCTAssertEqual(shank.pivot.z, 0.46, accuracy: 1e-4)
+        XCTAssertEqual(shank.parent, "l_thigh")
+        XCTAssertEqual(try part("l_thigh").parent, "pelvis")
+        XCTAssertNil(try part("pelvis").parent)
+        XCTAssertEqual(try part("head").parent, "neck")
+        XCTAssertEqual(try part("r_fingers").parent, "r_hand")
+        // The lamps on its brow are lamp glass.
+        let head = try part("head")
+        XCTAssertTrue(model.mesh.vertices[head.vertices].contains { $0.material == .lamp })
+    }
 }

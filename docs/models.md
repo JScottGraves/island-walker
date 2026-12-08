@@ -123,3 +123,22 @@ Views: `floodlight` (across the apron at the pole, the hangar's door and the tan
 the panel); `pilot-shack` (on the apron in front of it, the mast and the hangar beside it),
 `pilot-shack-door` (at the door and its lamp), `pilot-shack-apron` (back across the apron at
 the shack, the hangar and the floodlight).
+
+## Articulated models: the robot macaque
+
+`models/robot_macaque.py` builds the walker's body (`Models/robot-macaque.glb`) as one glTF
+node per rigid part (pelvis, abdomen, chest, neck, head, battery, and per limb thigh/shank/
+foot/toes or upper arm/forearm/hand/fingers), each with its origin at its joint and parented
+down the chain. Export it with:
+
+    blender -b --factory-startup --python models/robot_macaque.py -- export Sources/IslandCore/Models/robot-macaque.glb
+
+`StructureModel.parts` lists every drawn node with its vertices, pivot and parent. The
+Walker module's `Skeleton` reads them in the body frame (x right, y forward, z up: the
+structure frame's (u, −v, up)), and `Gait` poses them. `WalkerBodyRenderer` draws the parts
+in one draw, each vertex naming its part. Material names map as usual, with the walker's own
+codes: paint → kWalker (worn through to stainless), a near-black paint → the eyes' lenses,
+galvanised → brushed stainless, lamp → the brow's light bar (lit from dusk).
+Shadows come from a rounded box fitted round each part (fingers and toes left out).
+Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
+missing.

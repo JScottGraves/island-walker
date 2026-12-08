@@ -18,10 +18,12 @@ struct BuildingOut {
     float3 pattern;
     float3 tint [[flat]];   // paint colour
     int material [[flat]];
+    int walker [[flat]];    // 1 on the walker's body (WalkerBodyRenderer)
 };
 
 constant int kBlock = 0, kRoofIron = 1, kCladding = 2, kCastConcrete = 3, kSteel = 4, kPaint = 5, kGalvanised = 6,
-             kRubber = 7, kSolar = 8, kLamp = 9, kWalker = 10;
+             kRubber = 7, kSolar = 8, kLamp = 9, kWalker = 10, kStainless = 11, kWalkerLight = 12,
+             kWalkerLens = 13;
 
 vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
                                   constant Uniforms &u [[buffer(1)]],
@@ -35,6 +37,7 @@ vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
     o.normal = v.normal.xyz;
     o.pattern = v.pattern.xyz;
     o.material = int(v.position.w);
+    o.walker = 0;
     uint c = uint(v.normal.w);
     o.tint = float3(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u)) * (1.0 / 255.0);
     return o;
@@ -375,9 +378,31 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
         // Black rubber gone grey and crazed in the sun.
         look.albedo = mix(float3(0.03), float3(0.075, 0.075, 0.07), buildingNoise(q / 0.2 + 1.1));
     } else if (material == kWalker) {
-        // The walker's stand-in body: grey painted metal, satin, a little uneven.
-        look.albedo = float3(0.34, 0.345, 0.35) * (0.93 + 0.1 * buildingNoise(q / 0.5 + 4.2));
-        look.shine = 0.3;
+        // The walker's paint (orange or gunmetal, the vertex's colour), satin, worn through to
+        // its stainless steel in scuffed patches and chips, scuffed most on the up-facing
+        // plates; dust kicked up on its legs. q is laid on the part as modelled, so the wear
+        // moves with it.
+        float3 paint = tint * (0.9 + 0.15 * buildingNoise(q / 0.11 + 2.6));
+        float scuff = smoothstep(0.76, 0.8, buildingNoise(q / 0.06 + 7.3) + 0.1 * saturate(n.z));
+        float near = 1.0 - smoothstep(0.004, 0.015, footprint);
+        float flecks = smoothstep(0.88, 0.93, structureNoise(q / 0.012 + 1.7));
+        float bare = max(scuff, flecks * near + 0.03 * (1.0 - near));
+        float3 steel = float3(0.52, 0.53, 0.54) * (0.85 + 0.2 * structureNoise(float2(q.x * 60.0, q.y * 2.0)));
+        float dust = (1.0 - smoothstep(0.05, 0.45, h)) * (0.4 + 0.3 * buildingNoise(q / 0.07));
+        look.albedo = mix(mix(paint, steel, bare), float3(0.22, 0.19, 0.15), dust * 0.6);
+        look.shine = mix(0.25, 0.8, bare) * (1.0 - dust);
+    } else if (material == kStainless) {
+        // Brushed stainless: the rams' rods and the fittings, light grey, the grain along q.x.
+        look.albedo = float3(0.55, 0.56, 0.57) * (0.88 + 0.18 * structureNoise(float2(q.x * 80.0, q.y * 3.0)));
+        look.shine = 0.85;
+    } else if (material == kWalkerLight) {
+        // The light bar's lenses: frosted, pale (buildingFragment adds their glow at night).
+        look.albedo = float3(0.5, 0.52, 0.55);
+        look.shine = 0.6;
+    } else if (material == kWalkerLens) {
+        // The eyes' lenses: black glass.
+        look.albedo = float3(0.01, 0.012, 0.015);
+        look.shine = 1.0;
     } else if (material == kCastConcrete) {
         float stain = buildingNoise(q / 1.1 + 6.6);
         look.albedo = float3(0.43, 0.42, 0.39) * (0.8 + 0.3 * stain);
@@ -512,7 +537,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
     occlusion *= cavity;
     // The walker's body darkens the floors and walls beside it (not itself).
-    if (in.material != kWalker) occlusion *= walkerSkyOcclusion(u, in.world, n);
+    if (in.walker == 0) occlusion *= walkerSkyOcclusion(u, in.world, n);
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
     if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampsOn(u, lamps, in.world, nm, n, false, reliefLamp) * cavity;
     // A lit lamp's glass: brightest looking into it, the reflector's glow at an angle.
@@ -529,6 +554,11 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         }
         color += u.lampColour[nearest].rgb * u.lampGlass.x * (0.35 + 0.65 * saturate(dot(n, v)));
     }
+    // The walker's light bar, lit from dusk (its colour times its radiance is the tint).
+    if (in.material == kWalkerLight) {
+        float3 v = normalize(-in.relative);
+        color += in.tint * (0.4 + 0.6 * saturate(dot(n, v)));
+    }
     if (look.shine > 0.0) {
         float3 v = normalize(-in.relative);
         float3 hv = normalize(l + v);
@@ -544,10 +574,12 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
 // frame's camera, for its own motion vectors (it moves with the camera, so the camera's
 // motion alone would smear it). Shaded as a building (kWalker), its shadows traced
 // analytically (walkerSun).
+constant int kWalkerParts = 24;
 struct WalkerDraw {
-    float4x4 model;         // body → camera-relative, this frame
-    float4x4 previous;      // body → last frame's camera-relative, last frame
-    float4 info;            // opacity (1 solid, dithered out below), 1 if last frame's pose is known
+    float4x4 now[kWalkerParts];     // each part, modelled → camera-relative, this frame
+    float4x4 before[kWalkerParts];  // each part, modelled → last frame's camera-relative, last frame
+    float4 info;                    // opacity (1 solid, dithered out below), 1 if last frame's pose is known,
+                                    // the light bar's radiance
 };
 
 struct WalkerPrepassOut {
@@ -564,15 +596,16 @@ vertex WalkerPrepassOut walkerPrepassVertex(uint vid [[vertex_id]],
                                             const device BuildingVertex *vertices [[buffer(2)]],
                                             constant WalkerDraw &w [[buffer(15)]]) {
     BuildingVertex v = vertices[vid];
+    int k = clamp(int(v.pattern.w), 0, kWalkerParts - 1);
     float4 local = float4(v.position.xyz, 1.0);
-    float3 relative = (w.model * local).xyz;
+    float3 relative = (w.now[k] * local).xyz;
     WalkerPrepassOut o;
     o.position = u.viewProjection * float4(relative, 1.0);
     o.world = relative + u.cameraPosition;
     o.relative = relative;
-    o.normal = (w.model * float4(v.normal.xyz, 0.0)).xyz;
+    o.normal = (w.now[k] * float4(v.normal.xyz, 0.0)).xyz;
     o.now = o.position;
-    o.before = w.info.y > 0.5 ? u.previousViewProjection * float4((w.previous * local).xyz, 1.0) : float4(0.0);
+    o.before = w.info.y > 0.5 ? u.previousViewProjection * float4((w.before[k] * local).xyz, 1.0) : float4(0.0);
     return o;
 }
 
@@ -581,15 +614,20 @@ vertex BuildingOut walkerShadeVertex(uint vid [[vertex_id]],
                                      const device BuildingVertex *vertices [[buffer(2)]],
                                      constant WalkerDraw &w [[buffer(15)]]) {
     BuildingVertex v = vertices[vid];
-    float3 relative = (w.model * float4(v.position.xyz, 1.0)).xyz;
+    int k = clamp(int(v.pattern.w), 0, kWalkerParts - 1);
+    float3 relative = (w.now[k] * float4(v.position.xyz, 1.0)).xyz;
     BuildingOut o;
     o.position = u.viewProjection * float4(relative, 1.0);
     o.world = relative + u.cameraPosition;
     o.relative = relative;
-    o.normal = (w.model * float4(v.normal.xyz, 0.0)).xyz;
+    o.normal = (w.now[k] * float4(v.normal.xyz, 0.0)).xyz;
     o.pattern = v.pattern.xyz;
     o.material = int(v.position.w);
-    o.tint = float3(1.0);
+    uint c = uint(v.normal.w);
+    o.tint = float3(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u)) * (1.0 / 255.0);
+    // The light bar's cool white LEDs (WalkerBodyRenderer.lightColour) at their radiance.
+    o.walker = 1;
+    if (o.material == kWalkerLight) o.tint = float3(0.86, 0.94, 1.08) * w.info.z;
     return o;
 }
 

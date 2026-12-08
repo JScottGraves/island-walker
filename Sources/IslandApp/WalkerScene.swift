@@ -58,10 +58,32 @@ final class WalkerScene {
                            walls: walls, boxes: boxes, trunks: trunks)
     }
 
-    /// The renderer's pose for the body, as the camera leaves it.
+    /// The renderer's pose for the body, stood still as modelled, as the camera leaves it.
     static func pose(_ body: Body, world: WalkerWorld, opacity: Double) -> WalkerBodyPose {
         let p = body.pose(world: world)
         return WalkerBodyPose(position: p.position, heading: p.heading, pitch: p.pitch, roll: p.roll, opacity: opacity)
+    }
+}
+
+/// The body's limbs, stepped with it (Walker's Gait: the robot macaque's walk and gallop from
+/// the measured macaque gaits), its feet on the ground it stands on.
+struct BodyAnimator {
+    static let skeleton = try? Skeleton.robotMacaque()
+    private var gait: Gait?
+    private var last: SIMD3<Double>?
+
+    /// The renderer's pose for the body after `dt` seconds more of its gait.
+    mutating func pose(_ body: Body, world: WalkerWorld, opacity: Double, dt: Double) -> WalkerBodyPose {
+        guard let skeleton = Self.skeleton else { return WalkerScene.pose(body, world: world, opacity: opacity) }
+        let feet = body.position.z
+        let ground = { (x: Double, y: Double) in world.ground(x, y, feet: feet) }
+        // Set down afresh where it starts, or when it has jumped (a teleport, a new view).
+        if gait == nil || last.map({ simd_distance($0, body.position) > 3 }) ?? true {
+            gait = Gait(skeleton: skeleton, position: body.position, heading: body.heading, ground: ground)
+        }
+        last = body.position
+        let g = gait!.update(dt: dt, position: body.position, heading: body.heading, velocity: body.velocity, ground: ground)
+        return WalkerBodyPose(position: body.position, heading: body.heading, opacity: opacity, parts: g.parts)
     }
 }
 #endif
