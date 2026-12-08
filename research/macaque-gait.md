@@ -19,8 +19,15 @@ The controller's speeds were kept:
 |---|---|---|---|
 | walk | 1.6 m/s | **0.35** | 1.06 m/s at L = 0.33 m: the measured walks were 0.85–1.13 m/s at Fr 0.25–0.37 |
 | run | 4.5 m/s | **2.75** | 3.0 m/s: a gallop (primates gallop above Fr ≈ 2.5) |
+| sprint | 6.3 m/s | **5.4** | 4.2 m/s: a flat-out gallop |
 
-So the walk speed sits inside the measured range, and the run speed is a gallop.
+So the walk speed sits inside the measured range, and the run speed is a gallop. The sprint
+(Shift tapped twice and held) is a scaled-up macaque's top speed: no measured macaque sprint
+was found (the studies report walks, runs and skips of 1–2 m/s), so it takes quadrupeds'
+sprinting Froude numbers, about 3–8, and their middle. A real animal scaled up that much would
+be relatively weaker (its weight growing faster than its muscles' strength) and nearer the low
+end; the robot isn't bound by that. Its gallop keeps the run's footfall order with duty factors
+falling on (0.30 → 0.23 hind, 0.34 → 0.27 fore by Fr 5.5) and a longer stride.
 
 ## Walking: a diagonal-sequence walk
 

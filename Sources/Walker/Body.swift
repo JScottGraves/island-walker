@@ -40,6 +40,14 @@ public struct Body: Sendable {
     public static let height = 1.0
     public static let walkSpeed = 1.6
     public static let runSpeed = 4.5
+    /// The sprint (Shift double-tapped and held): a macaque's flat-out gallop scaled up to the
+    /// robot by its Froude number, v² / (g L). Quadrupeds sprint at Fr 3–8; at Fr 5.4 a
+    /// 0.33 m macaque leg runs about 4 m/s, and the robot's 0.75 m leg 6.3 m/s (the run, 4.5,
+    /// is Fr 2.75, where primates settle into a gallop). Only on ground up to `sprintSlope`,
+    /// reached at `sprintAcceleration` above the run (about a second), turning wider.
+    public static let sprintSpeed = 6.3
+    public static let sprintSlope = 25.0
+    public static let sprintAcceleration = 2.0
     /// Scrambling speed, a share of the walk's: this at `walkableSlope`, falling to
     /// `slowestScramble` at `steepestClimb`.
     public static let scrambleFactor = 0.5
@@ -104,16 +112,20 @@ public struct Body: Sendable {
     /// One frame. `move`: the wanted direction in world xy (length ≤ 1, camera-relative input
     /// already turned into the world); `faceTravel`: the body turns towards its travel (third
     /// person), else it faces `yaw` (first person, following the mouse).
-    public mutating func update(move: SIMD2<Double>, running: Bool, faceTravel: Bool, yaw: Double, dt: Double,
-                                world: WalkerWorld) {
+    /// `sprinting`: Shift double-tapped and held (`SprintTrigger`), on top of `running`.
+    public mutating func update(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, faceTravel: Bool, yaw: Double,
+                                dt: Double, world: WalkerWorld) {
         guard dt > 0 else { return }
         // Small substeps: the probe and collisions see at most a few centimetres of travel.
-        let steps = Swift.max(1, Int((dt * 120).rounded(.up)), Int((Body.runSpeed * dt / 0.04).rounded(.up)))
+        let steps = Swift.max(1, Int((dt * 120).rounded(.up)), Int((Body.sprintSpeed * dt / 0.04).rounded(.up)))
         let h = dt / Double(steps)
-        for _ in 0..<steps { step(move: move, running: running, faceTravel: faceTravel, yaw: yaw, h: h, world: world) }
+        for _ in 0..<steps {
+            step(move: move, running: running, sprinting: sprinting, faceTravel: faceTravel, yaw: yaw, h: h, world: world)
+        }
     }
 
-    mutating func step(move: SIMD2<Double>, running: Bool, faceTravel: Bool, yaw: Double, h: Double, world: WalkerWorld) {
+    mutating func step(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, faceTravel: Bool, yaw: Double, h: Double,
+                       world: WalkerWorld) {
         if var hop {
             hop.elapsed += h
             let s = Swift.min(hop.elapsed / hop.duration, 1)
@@ -156,6 +168,10 @@ public struct Body: Sendable {
             return
         }
 
+        // Sprinting only on gentle ground, walking (not scrambling or wading).
+        let sprint = sprinting && state == .walking && slope <= Body.sprintSlope
+        let pace = sprint ? Body.sprintSpeed : running ? Body.runSpeed : Body.walkSpeed
+
         // Turn towards the travel (or the wanted travel, starting off).
         if faceTravel {
             let wanted = (move * move).sum() > 0.01 ? move : (speed > 0.05 ? velocity : .zero)
@@ -163,7 +179,9 @@ public struct Body: Sendable {
                 let target = atan2(wanted.x, wanted.y)
                 var diff = (target - heading).truncatingRemainder(dividingBy: 2 * .pi)
                 if diff > .pi { diff -= 2 * .pi } else if diff < -.pi { diff += 2 * .pi }
-                heading += diff * (1 - exp(-Body.turnRate * h))
+                // Sprinting it turns wider: its turn rate falls with the square of its pace.
+                let wide = sprint ? pow(Body.runSpeed / Body.sprintSpeed, 2) : 1
+                heading += diff * (1 - exp(-Body.turnRate * wide * h))
                 heading = heading.truncatingRemainder(dividingBy: 2 * .pi)
                 if heading < 0 { heading += 2 * .pi }
             }
@@ -173,11 +191,11 @@ public struct Body: Sendable {
         var factor = state == .scrambling ? Body.scrambleFactor(slope: slope) : 1
         factor *= Body.wadingFactor(depth: depth)
         let length = (move * move).sum().squareRoot()
-        let wanted = length > 1e-9 ? move / Swift.max(length, 1) * (running ? Body.runSpeed : Body.walkSpeed) * factor
-                                   : SIMD2<Double>(0, 0)
+        let wanted = length > 1e-9 ? move / Swift.max(length, 1) * pace * factor : SIMD2<Double>(0, 0)
         let dv = wanted - velocity
         let change = (dv * dv).sum().squareRoot()
-        let rate = (wanted * wanted).sum() >= (velocity * velocity).sum() ? Body.acceleration : Body.deceleration
+        let speeding = (wanted * wanted).sum() >= (velocity * velocity).sum()
+        let rate = !speeding ? Body.deceleration : speed >= Body.runSpeed - 1e-9 ? Body.sprintAcceleration : Body.acceleration
         velocity += change > rate * h ? dv / change * rate * h : dv
         if speed < 1e-9 { velocity = .zero; return }
 

@@ -146,9 +146,14 @@ public struct Gait: Sendable {
     }
 
     /// The gallop: transverse (left hind, right hind, left fore, right fore), duty factors
-    /// 0.30 hind and 0.34 fore, stride by Alexander & Jayes' fit (2.3 Fr^0.3 leg lengths).
+    /// 0.30 hind and 0.34 fore at the run (Fr 2.75), stride by Alexander & Jayes' fit (2.3
+    /// Fr^0.3 leg lengths). Faster, into the sprint, the duty factors keep falling as they do
+    /// in galloping mammals (to 0.23 and 0.27 by Fr 5.5): more of the stride airborne, and the
+    /// stride lengthens within the limbs' reach.
     static func gallop(_ fr: Double) -> (duty: [Double], touchdown: [Double], stride: Double) {
-        ([0.30, 0.30, 0.34, 0.34], [0, 0.10, 0.42, 0.52], 2.3 * legLength * pow(Swift.max(fr, 1e-6), 0.3))
+        let faster = Swift.min(Swift.max((fr - 2.75) / 2.75, 0), 1) * 0.07
+        return ([0.30 - faster, 0.30 - faster, 0.34 - faster, 0.34 - faster], [0, 0.10, 0.42, 0.52],
+                2.3 * legLength * pow(Swift.max(fr, 1e-6), 0.3))
     }
 
     /// Below this stride frequency (Hz) the stride shortens instead: stepping on the spot,

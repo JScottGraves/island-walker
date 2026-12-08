@@ -12,7 +12,9 @@ import Walker
 // With a bundle or .r32 from islandgen it shows that island; otherwise it bakes a quick 512² one.
 // `--snapshot DIR` renders the automatic viewpoints offscreen to DIR/app-*.png and exits.
 // Controls (third person, the default): the mouse is captured and turns the chase camera; WASD
-// walk (relative to the camera; the body turns to face its travel), Shift runs, the scroll
+// walk (relative to the camera; the body turns to face its travel), Shift runs (4.5 m/s), Shift
+// tapped twice and held sprints (6.3 m/s, a scaled-up macaque's flat-out gallop, on ground up
+// to 25°, turning wider), the scroll
 // wheel sets the camera's distance (1.5–8 m). Slopes over 40° are scrambled (half speed, down
 // to under a third at 55°), over 55° block (up or down); on ground over 58° the body slides
 // back down, scrabbling, until under 50°; steps up to 0.4 m are climbed, ledges, drops and
@@ -156,6 +158,9 @@ final class Coordinator: NSObject, MTKViewDelegate {
     /// The chase camera's eye last frame (where F starts flying from).
     var lastEye: SIMD3<Double>?
     var lastTime = CACurrentMediaTime()
+    /// Shift double-tapped and held: the sprint.
+    var sprintKey = SprintTrigger()
+    var sprinting = false
     var fWasDown = false
     var tWasDown = false
     var pWasDown = false
@@ -374,7 +379,8 @@ final class Coordinator: NSObject, MTKViewDelegate {
             if debugOverlay, let b = body {
                 let speed = simd_length(b.velocity)
                 view.window?.title = String(format: "%02d:%02d · %@%@ · slope %.0f° · depth %.2f m · %.1f m/s · camera %.1f m · GPU %.1f ms",
-                                            minute / 60, minute % 60, b.state.rawValue, flying ? " (flying)" : "",
+                                            minute / 60, minute % 60, b.state.rawValue,
+                                            flying ? " (flying)" : sprinting && speed > Body.runSpeed + 0.05 ? " (sprint)" : "",
                                             b.slope, Swift.max(b.depth, 0), speed, camera.distance, s.gpuMilliseconds)
             } else {
                 view.window?.title = String(format: "Island Walker · %02d:%02d · GPU %.1f ms · %d nodes · %d tiles (%d loading)",
@@ -405,7 +411,9 @@ final class Coordinator: NSObject, MTKViewDelegate {
         let ahead = SIMD2(sin(camera.yaw), cos(camera.yaw)), right = SIMD2(ahead.y, -ahead.x)
         var move = ahead * forward + right * strafe
         if simd_length(move) > 1 { move = simd_normalize(move) }
-        b.update(move: move, running: view.shift, faceTravel: !camera.firstPerson, yaw: camera.yaw, dt: dt, world: world)
+        sprinting = sprintKey.update(shift: view.shift, time: CACurrentMediaTime())
+        b.update(move: move, running: view.shift, sprinting: sprinting, faceTravel: !camera.firstPerson, yaw: camera.yaw,
+                 dt: dt, world: world)
         body = b
         let shot = camera.update(body: b, world: world, running: view.shift && simd_length(move) > 0, dt: dt)
         renderer.walkerPose = animator.pose(b, world: world, opacity: shot.bodyOpacity, dt: dt)
