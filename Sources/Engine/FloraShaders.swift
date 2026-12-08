@@ -1247,6 +1247,10 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     float2 xy = (float2(cell) + 0.5 + 0.3 * (float2(floraRandom(h, 0), floraRandom(h, 1)) - 0.5)) * kPatchCell;
     float2 rel = xy - u.cameraPosition.xy;
     float nearest = pp.range.x, farthest = pp.range.y;
+    // Each cell ends somewhere in the last quarter of the range, so the patches thin out
+    // over it instead of stopping at a line; the canopy shading takes over at the same rate
+    // (terrainFragment's farShare).
+    farthest *= 1.0 - 0.25 * floraRandom(h, 7);
     // Only the outer edge is cut here, horizontally: the inner edge goes by 3D distance
     // below, as the single trees' end does. Cutting it horizontally too left a ring with
     // neither trees nor patches under a camera high above the ground.

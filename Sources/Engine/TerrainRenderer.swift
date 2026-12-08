@@ -1584,8 +1584,12 @@ public final class TerrainRenderer {
         shade.setFragmentTexture(canopy, index: 6)
         shade.setFragmentTexture(canopyCover, index: 7)
         shade.setFragmentTextures([groundAlbedo, groundNormal] + groundWeights, range: 12..<17)
-        var floraRange = SIMD2<Float>(flora?.canopyRange ?? 0, flora?.casters != nil ? flora?.shadowRange ?? 0 : 0)
-        shade.setFragmentBytes(&floraRange, length: 8, index: 2)
+        var floraRange = SIMD4<Float>(flora?.canopyRange ?? 0, flora?.casters != nil ? flora?.shadowRange ?? 0 : 0,
+                                      flora?.patchRange ?? 0, 0)
+        shade.setFragmentBytes(&floraRange, length: 16, index: 2)
+        // The stand patches' colour, for the canopy shading past their range (FarStands).
+        var farStands = flora?.farStands ?? [SIMD4<Float>](repeating: .zero, count: 2 * Communities.table.count)
+        shade.setFragmentBytes(&farStands, length: farStands.count * 16, index: 5)
         var coverRange = groundCover?.terrainRange ?? .zero
         shade.setFragmentBytes(&coverRange, length: 16, index: 3)
         var parallaxParams = parallax

@@ -1600,7 +1600,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                 texture2d<float> groundWeights0 [[texture(14)]],
                                 texture2d<float> groundWeights1 [[texture(15)]],
                                 texture2d<float> groundWeights2 [[texture(16)]],
-                                constant float2 &floraRange [[buffer(2)]],
+                                constant float4 &floraRange [[buffer(2)]],
+                                constant float4 *farStands [[buffer(5)]],
                                 constant float4 &coverRange [[buffer(3)]],
                                 constant OceanParams &ocean [[buffer(7)]],
                                 constant ParallaxParams &parallax [[buffer(4)]],
@@ -1634,6 +1635,9 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float underCanopy = 0.0, sunCover = 0.0;
     // Far forest: how much of it shows (0 near the camera), its crowns and its average.
     float forest = 0.0, crownDetail = 0.0, clumpDetail = 0.0, matGreen = 0.0, wallMix = 0.0;
+    // Past the stand patches: how much their stand-in shows, and their colour and AO there.
+    float farShare = 0.0;
+    float4 farStand = float4(0.0);
     float3 wallAlbedo = 0.0;
     CanopyTexel crowns, clumps, average;
     if (h < 0.0) {
@@ -1761,6 +1765,24 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                 clumpDetail = f.mat > 0.65 ? 0.0 : (1.0 - smoothstep(0.35, 0.65, f.mat)) * 1.0 - smoothstep(0.1, 0.3, footprint / g.spacing);
                 if (clumpDetail > 0.0) clumps = canopyClumps(in.world.xy + 17.0, g, n, l);
                 average = canopyAverage(f, n, l, toEyeDir);
+                // Where the stand patches thin out and end (floraRange.z; FloraShaders' floraPatches
+                // drops each cell somewhere in the last quarter), the canopy takes over their look:
+                // their communities' mean colour and occlusion, lit as their leaves are.
+                float R = floraRange.z;
+                farShare = R > 0.0 ? saturate((d / R - 0.75) / 0.25) : 1.0;
+                if (farShare > 0.0) {
+                    float4 g0 = groundWeights0.sample(linear, uv), g1 = groundWeights1.sample(linear, uv),
+                           g2 = groundWeights2.sample(linear, uv);
+                    float w[11] = { g0.x, g0.y, g0.z, g0.w, g1.x, g1.y, g1.z, g1.w, g2.x, g2.y, g2.z };
+                    float total = 0.0;
+                    for (int i = 0; i < 11; i++) {
+                        float k = w[i] * farStands[11 + i].x;
+                        farStand += k * farStands[i];
+                        total += k;
+                    }
+                    if (total > 1e-4) farStand /= total;
+                    else farShare = 0.0;
+                }
                 // Stands and gaps ~100 m across (sixteen crowns), which still show as a
                 // velvety mottle on a wall many kilometres off.
                 ForestCover st = f;
@@ -1898,6 +1920,20 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             float3 detail = litSurface(u, plants * crowns.albedo, crowns.normal, saturate(dot(crowns.normal, l)),
                                        sunVisibility * crowns.sun, skyVisibility, crowns.occlusion, cloudSun);
             canopy = mix(canopy, detail, crownDetail);
+        }
+        // Past the stand patches, their stand-in: the patches' colour, with the crowns' relief
+        // and shade, lit with the leaves' wrap and the sun shining through them toward the eye
+        // (floraImpostorFragment). The pali mat keeps its own look.
+        float far = farShare * (1.0 - wallMix);
+        if (far > 0.0) {
+            float3 stand = farStand.rgb * average.albedo;
+            float wrap = saturate((dot(average.normal, l) + 0.6) / 1.6);
+            float lit = sunVisibility * mix(1.0, average.sun, 0.5);
+            float ao = farStand.a * sqrt(average.occlusion);
+            float3 shaded = litSurface(u, stand, average.normal, wrap, lit, skyVisibility, ao, cloudSun);
+            float back = saturate(dot(normalize(in.world - u.cameraPosition), l));
+            shaded += stand * u.sunRadiance * (0.25 * lit * back * back * ao);
+            canopy = mix(canopy, shaded, far);
         }
         if (kRayTraced) canopy += lampAlbedo(u, plants * average.albedo)
                                   * lampsOn(u, lamps, in.world, average.normal, nGeometric, false, 1.0);

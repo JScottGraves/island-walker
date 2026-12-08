@@ -155,6 +155,10 @@ final class FloraRenderer {
     let patchAlbedo: MTLTexture
     let patchNormal: MTLTexture
     let patchExtents: MTLBuffer
+    /// What the terrain shading continues the stand patches with past their range
+    /// (TerrainShaders' FarStands): per community, the patch views' mean linear albedo and
+    /// AO, and its crown cover and height.
+    let farStands: [SIMD4<Float>]
     let patchCounts: MTLBuffer
     let patchInstances: MTLBuffer
     let patchArguments: MTLBuffer
@@ -342,6 +346,8 @@ final class FloraRenderer {
         let patches = try FloraRenderer.bakePatches(device: device, library: library, vertices: vb, indices: ib, meshes: lod0,
                                                     extents: extents, cards: cards, bark: bark)
         (patchAlbedo, patchNormal) = (patches.albedo, patches.normal)
+        let means = FloraRenderer.patchMeans(albedo: patches.albedo, normal: patches.normal)
+        farStands = means + patches.extents.map { SIMD4($0.y, $0.z, 0, 0) }
         let groups = Communities.table.count
         guard let pe = device.makeBuffer(bytes: patches.extents, length: patches.extents.count * 16, options: .storageModeShared),
               let pc = device.makeBuffer(length: groups * 4, options: .storageModeShared),
@@ -587,6 +593,36 @@ final class FloraRenderer {
         cmd.waitUntilCompleted()
         finishMips(albedo: albedo, normal: normal, layers: trees.count * views)
         return (albedo, normal, patchExtents)
+    }
+
+    /// Per community (its run of `impostorViews` layers): the coverage-weighted mean linear
+    /// albedo and AO of what its patch views show.
+    static func patchMeans(albedo: MTLTexture, normal: MTLTexture) -> [SIMD4<Float>] {
+        let n = albedo.width, views = impostorViews
+        let groups = albedo.arrayLength / views
+        let linear: [Float] = (0..<256).map {
+            let v = Float($0) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return (0..<groups).map { g in
+            var sum = SIMD4<Float>(repeating: 0), weight: Float = 0
+            var a = [UInt8](repeating: 0, count: n * n * 4), b = a
+            for v in 0..<views {
+                let layer = g * views + v
+                albedo.getBytes(&a, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                normal.getBytes(&b, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                for p in 0..<(n * n) {
+                    let w = Float(a[p * 4 + 3]) / 255
+                    guard w > 0 else { continue }
+                    sum += w * SIMD4(linear[Int(a[p * 4])], linear[Int(a[p * 4 + 1])], linear[Int(a[p * 4 + 2])],
+                                     Float(b[p * 4 + 2]) / 255)
+                    weight += w
+                }
+            }
+            return weight > 0 ? sum / weight : SIMD4(0.05, 0.08, 0.03, 0.7)
+        }
     }
 
     /// Mip chains for baked views (coverage-preserving for the albedo's alpha), on the CPU,
