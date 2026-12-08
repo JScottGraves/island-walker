@@ -15,6 +15,14 @@ enum ThirdPerson {
     /// from its left side, to see its gait); `--chase M` stands it M metres back.
     static var orbit: Double { (Snapshots.option("--orbit").flatMap(Double.init) ?? 0) * .pi / 180 }
     static var chase: Double? { Snapshots.option("--chase").flatMap(Double.init) }
+    /// `--drop M`: a sequence starts with the body M metres up, falling.
+    static var drop: Double { Snapshots.option("--drop").flatMap(Double.init) ?? 0 }
+    /// `--stand A,B`: in a sequence Q is held from A to B seconds (standing up).
+    static var stand: ClosedRange<Double>? {
+        guard let v = Snapshots.option("--stand")?.split(separator: ",").compactMap({ Double($0) }), v.count == 2, v[0] <= v[1]
+        else { return nil }
+        return v[0]...v[1]
+    }
 
     typealias View = (name: String, camera: GroundView.Camera, eye: Double?)
 
@@ -45,6 +53,7 @@ enum ThirdPerson {
     static func rig(from start: (body: Body, camera: ChaseCamera), yaw: Double, speed: Double, scene: WalkerScene)
         -> (Double) -> (eye: SIMD3<Double>, forward: SIMD3<Float>, body: WalkerBodyPose?) {
         var body = start.body, camera = start.camera
+        body.position.z += drop
         var animator = BodyAnimator()
         var pose: WalkerBodyPose?
         var simulated = 0.0
@@ -55,7 +64,8 @@ enum ThirdPerson {
             if pose == nil { pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: 0) }
             while simulated < t - 1e-9 {
                 let dt = Swift.min(1.0 / 60, t - simulated)
-                body.update(move: move, running: speed > 2, faceTravel: true, yaw: camera.yaw, dt: dt, world: world)
+                body.update(move: move, running: speed > 2, standing: stand?.contains(simulated) ?? false, faceTravel: true,
+                            yaw: camera.yaw, dt: dt, world: world)
                 // Orbiting, the camera stays at its angle (running would swing it behind).
                 view = camera.update(body: body, world: world, running: speed > 2 && orbit == 0, dt: dt)
                 pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: dt)
@@ -195,6 +205,7 @@ enum ThirdPerson {
                 }
             }
             if let b = sheer { cam("tp-slide", b.x, b.y, yaw: b.uphill, pitch: 0.1) }
+
         }
 
         // The hangar's doorway: where the door leaves leave the widest gap, just inside the
@@ -238,6 +249,24 @@ enum ThirdPerson {
             }
         }
         if let f = forest { cam("tp-forest", f.x, f.y, yaw: f.yaw) }
+
+        // A hop: 2.5 m short of the nearest structure collider it can hop onto (its top 0.5–1 m
+        // up, wide enough to land on), walking straight at it (`--walk 1.6 --sequence`).
+        var hop: (box: ColliderBox, rise: Double, distance: Double)?
+        let anchor = out.first { $0.name == "tp-lawn" }?.camera
+        for b in scene.boxes {
+            let rise = b.top - ground(b.centre.x, b.centre.y)
+            guard rise > 0.5, rise < 0.95, b.half.x > 0.6, b.half.y > 0.6 else { continue }
+            let d = anchor.map { hypot(b.centre.x - $0.x, b.centre.y - $0.y) } ?? 0
+            if d < (hop?.distance ?? .infinity) { hop = (b, rise, d) }
+        }
+        if let h = hop {
+            let b = h.box
+            let side = SIMD2(b.axis.y, -b.axis.x)
+            let p = b.centre - side * (b.half.y + 2.5)
+            print(String(format: "  tp-hop: a %.2f m rise, %.1f × %.1f m", h.rise, 2 * b.half.x, 2 * b.half.y))
+            cam("tp-hop", p.x, p.y, yaw: atan2(side.x, side.y), pitch: 0)
+        }
 
         // In the floodlight's pool when there is one (at night the body is lit and casts its shadow).
         if let apron = (named.first(where: { $0.name == "floodlight-apron" }) ?? named.first(where: { $0.name == "airstrip-apron" }))?.camera {

@@ -25,7 +25,11 @@ import Walker
 // Esc releases the mouse, a click captures it again (that click only captures; dragging looks
 // while released). G shows the body's state, slope, water depth and speed in the title bar.
 // F toggles fly mode, a debug camera (Space/C up/down, Shift faster); leaving it drops the
-// body to the ground under the camera. [ and ] move the time of day, T lets time run (an hour every 20 s). `--time 16.5` starts at
+// body from up to 3 m onto the ground under the camera. Ledges and gaps up to 1 m are hopped
+// (a crouch, the hind legs pushing off, hands landing first); falls land absorbed, a hard one
+// (over about 2 m) pausing it for a moment. Holding Q stands it up on its hind legs (0.8 s): it
+// stands, looking about, or shuffles at up to 0.5 m/s, the camera rising with it; letting go
+// (or Shift, or ground over 30°, or water over 0.5 m deep) puts it back down on all fours. [ and ] move the time of day, T lets time run (an hour every 20 s). `--time 16.5` starts at
 // 16:30 local solar time, `--day N` picks the day of year, `--shadows horizon` skips ray tracing,
 // `--view coast` starts at that snapshot viewpoint (summit, ridge, coast, pali), `--camera X,Y,YAW,PITCH`
 // (metres, degrees) at that spot, and `--flora off` draws no trees. `--cover off` draws no grasses and
@@ -190,7 +194,17 @@ final class Coordinator: NSObject, MTKViewDelegate {
     let kW: UInt16 = 13, kA: UInt16 = 0, kS: UInt16 = 1, kD: UInt16 = 2
     let kF: UInt16 = 3, kSpace: UInt16 = 49, kC: UInt16 = 8
     let kP: UInt16 = 35, kR: UInt16 = 15, kV: UInt16 = 9, kG: UInt16 = 5
-    let kT: UInt16 = 17, kLeftBracket: UInt16 = 33, kRightBracket: UInt16 = 30
+    let kT: UInt16 = 17, kLeftBracket: UInt16 = 33, kRightBracket: UInt16 = 30, kQ: UInt16 = 12
+
+    /// The stance for the debug overlay.
+    static func describe(_ s: Body.Stance) -> String {
+        switch s {
+        case .fours: return "on all fours"
+        case .rising(let p): return String(format: "rising %.0f%%", p * 100)
+        case .upright: return "upright"
+        case .lowering(let p): return String(format: "lowering %.0f%%", p * 100)
+        }
+    }
 
     func attach(_ view: InputMTKView) {
         view.delegate = self
@@ -253,11 +267,13 @@ final class Coordinator: NSObject, MTKViewDelegate {
     }
 
     /// Stands the body on the ground at x, y facing yaw, the camera behind it.
-    func place(x: Double, y: Double, yaw: Double, pitch: Double) {
+    /// Puts the body down at (x, y); `drop` (m) above the ground it falls from (leaving fly mode).
+    func place(x: Double, y: Double, yaw: Double, pitch: Double, drop: Double = 0) {
         guard let scene else { return }
         let world = scene.world(near: x, y)
         var b = Body(x: x, y: y, world: world)
         b.heading = yaw
+        b.position.z += drop
         body = b
         let firstPerson = camera.firstPerson
         camera = ChaseCamera(yaw: yaw, pitch: Swift.min(pitch, 0.1) - 0.12)
@@ -308,7 +324,8 @@ final class Coordinator: NSObject, MTKViewDelegate {
                 flyHeight = eye.z + 50
             } else {
                 renderer.prepareGround(x: w.x, y: w.y)
-                place(x: w.x, y: w.y, yaw: w.yaw, pitch: w.pitch)
+                // Dropped from up to 3 m (it lands, absorbing the fall).
+                place(x: w.x, y: w.y, yaw: w.yaw, pitch: w.pitch, drop: Swift.min(3, Swift.max(flyHeight - ground(w.x, w.y) - 2, 0)))
             }
         }
         fWasDown = fDown
@@ -388,7 +405,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
             if debugOverlay, let b = body {
                 let speed = simd_length(b.velocity)
                 view.window?.title = String(format: "%02d:%02d · %@%@ · slope %.0f° · depth %.2f m · %.1f m/s · camera %.1f m · GPU %.1f ms",
-                                            minute / 60, minute % 60, b.state.rawValue,
+                                            minute / 60, minute % 60, b.stance == .fours ? b.state.rawValue : "\(b.state.rawValue), \(Self.describe(b.stance))",
                                             flying ? " (flying)" : sprinting && speed > Body.runSpeed + 0.05 ? " (sprint)" : "",
                                             b.slope, Swift.max(b.depth, 0), speed, camera.distance, s.gpuMilliseconds)
             } else {
@@ -422,10 +439,12 @@ final class Coordinator: NSObject, MTKViewDelegate {
         var move = ahead * forward + right * strafe
         if simd_length(move) > 1 { move = simd_normalize(move) }
         sprinting = sprintKey.update(shift: view.shift, time: CACurrentMediaTime())
-        b.update(move: move, running: view.shift, sprinting: sprinting, faceTravel: !camera.firstPerson, yaw: steer,
-                 dt: dt, world: world)
+        // Q held: up on the hind legs.
+        b.update(move: move, running: view.shift, sprinting: sprinting, standing: view.keys.contains(kQ),
+                 faceTravel: !camera.firstPerson, yaw: steer, dt: dt, world: world)
         body = b
-        let shot = camera.update(body: b, world: world, running: view.shift && simd_length(move) > 0, dt: dt)
+        let shot = camera.update(body: b, world: world, running: view.shift && simd_length(move) > 0, dt: dt,
+                                 eye: animator.eye)
         renderer.walkerPose = animator.pose(b, world: world, opacity: shot.bodyOpacity, dt: dt)
         lastEye = shot.eye
         let f = shot.forward
