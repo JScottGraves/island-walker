@@ -200,6 +200,8 @@ public final class TerrainRenderer {
     let buildings: BuildingRenderer?
     /// Native trees and shrubs (nil when drawn without them).
     let flora: FloraRenderer?
+    /// The scattered trees' trunks on the CPU, for the walker (nil without scattered trees).
+    public let treeTrunks: TreeTrunks?
     /// Grasses and sedges near the walker (nil with `--cover off` or without community maps).
     let groundCover: GroundCoverRenderer?
     /// The sea: FFT waves on a clipmap out to the horizon, over the terrain's sea floor.
@@ -485,6 +487,12 @@ public final class TerrainRenderer {
                                 seed: TerrainDetail.seed(of: overview), seaLevel: terrain.seaLevel,
                                 domainSize: Float(terrain.domainMetres), structures: structureBuffer)
             : nil
+        if let floraMaps, !floraSpecimens {
+            treeTrunks = TreeTrunks(maps: floraMaps, structures: structureMap, seed: TerrainDetail.seed(of: overview),
+                                    domain: terrain.domainMetres, seaLevel: terrain.seaLevel)
+        } else {
+            treeTrunks = nil
+        }
         groundCover = coverSettings.enabled && !(detailMaps?.communities.isEmpty ?? true) && !floraSpecimens
             ? try GroundCoverRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
                                       depthFormat: depthFormat, rayTraced: shadows == .rayTraced, settings: coverSettings,
@@ -677,6 +685,17 @@ public final class TerrainRenderer {
     /// Ground height (metres) under a world position, as drawn up close: for the walker.
     public func groundHeight(x: Double, y: Double) -> Double {
         detail.height(x: x, y: y) ?? heights.height(x: x, y: y)
+    }
+
+    /// The tree trunks within `radius` of (x, y), standing where the trees are drawn.
+    public func trunks(x: Double, y: Double, radius: Double) -> [TreeTrunks.Trunk] {
+        treeTrunks?.trunks(x: x, y: y, radius: radius) { px, py in
+            // The slope over the finest drawn spacing, as the scatter reads it near the camera.
+            let e = 0.3
+            let gx = (self.groundHeight(x: px + e, y: py) - self.groundHeight(x: px - e, y: py)) / (2 * e)
+            let gy = (self.groundHeight(x: px, y: py + e) - self.groundHeight(x: px, y: py - e)) / (2 * e)
+            return (self.groundHeight(x: px, y: py), (gx * gx + gy * gy).squareRoot())
+        } ?? []
     }
 
     /// Generates the fine ground around (x, y) now, so `groundHeight` there returns the
