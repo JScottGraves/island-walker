@@ -20,7 +20,9 @@ import Walker
 // back down, scrabbling, until under 50°; steps up to 0.4 m are climbed, ledges, drops and
 // gaps up to 1 m hopped (not up a face steeper than 55° over 2 m);
 // the sea is waded up to 0.9 m deep. V toggles first person (eye in the head, the body
-// following the mouse). Esc releases the mouse, a click captures it again (dragging looks
+// following the mouse). Holding the left button looks freely: the camera orbits while WASD keep
+// the heading they had at the press; let go and it swings back behind the body in half a second.
+// Esc releases the mouse, a click captures it again (that click only captures; dragging looks
 // while released). G shows the body's state, slope, water depth and speed in the title bar.
 // F toggles fly mode, a debug camera (Space/C up/down, Shift faster); leaving it drops the
 // body to the ground under the camera. [ and ] move the time of day, T lets time run (an hour every 20 s). `--time 16.5` starts at
@@ -87,6 +89,8 @@ final class InputMTKView: MTKView {
     var scroll = 0.0
     /// The mouse is hidden and held still while it turns the camera; Esc lets it go.
     private(set) var captured = false
+    /// The left button held while captured: free look (the first click after Esc only captures).
+    private(set) var leftDown = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -100,6 +104,7 @@ final class InputMTKView: MTKView {
     func release() {
         guard captured else { return }
         captured = false
+        leftDown = false
         CGAssociateMouseAndMouseCursorPosition(1)
         NSCursor.unhide()
     }
@@ -127,8 +132,9 @@ final class InputMTKView: MTKView {
     override func keyUp(with event: NSEvent) { keys.remove(event.keyCode) }
     override func flagsChanged(with event: NSEvent) { shift = event.modifierFlags.contains(.shift) }
     override func mouseDown(with event: NSEvent) {
-        if !captured { capture() }
+        if captured { leftDown = true } else { capture() }
     }
+    override func mouseUp(with event: NSEvent) { leftDown = false }
     override func mouseMoved(with event: NSEvent) {
         if captured { lookDelta += SIMD2(Double(event.deltaX), Double(event.deltaY)) }
     }
@@ -279,6 +285,9 @@ final class Coordinator: NSObject, MTKViewDelegate {
             w.yaw += view.lookDelta.x * 0.003
             w.pitch = Swift.max(-1.4, Swift.min(1.4, w.pitch - view.lookDelta.y * 0.003))
         } else {
+            // Left button: free look while held, swinging back behind on release.
+            if view.leftDown && !camera.freeLooking { camera.beginFreeLook() }
+            if !view.leftDown && camera.freeLooking { camera.endFreeLook() }
             camera.look(yaw: view.lookDelta.x * 0.003, pitch: -view.lookDelta.y * 0.003)
         }
         view.lookDelta = .zero
@@ -407,12 +416,13 @@ final class Coordinator: NSObject, MTKViewDelegate {
         walker = w
         guard var b = body, let scene else { return }
         let world = scene.world(near: b.position.x, b.position.y)
-        // Keys move relative to the camera's heading.
-        let ahead = SIMD2(sin(camera.yaw), cos(camera.yaw)), right = SIMD2(ahead.y, -ahead.x)
+        // Keys move relative to the camera's heading (the one free look froze while it holds).
+        let steer = camera.steeringYaw
+        let ahead = SIMD2(sin(steer), cos(steer)), right = SIMD2(ahead.y, -ahead.x)
         var move = ahead * forward + right * strafe
         if simd_length(move) > 1 { move = simd_normalize(move) }
         sprinting = sprintKey.update(shift: view.shift, time: CACurrentMediaTime())
-        b.update(move: move, running: view.shift, sprinting: sprinting, faceTravel: !camera.firstPerson, yaw: camera.yaw,
+        b.update(move: move, running: view.shift, sprinting: sprinting, faceTravel: !camera.firstPerson, yaw: steer,
                  dt: dt, world: world)
         body = b
         let shot = camera.update(body: b, world: world, running: view.shift && simd_length(move) > 0, dt: dt)
