@@ -331,6 +331,56 @@ final class GaitTests: XCTestCase {
             }
         }
     }
+
+    /// Sliding back down a 62° slope it flattens against it and scrabbles, its hands and feet
+    /// dragging with it, then catches itself and walks on: no joint much faster than running
+    /// on the flat, none snapping, through the blends in and out.
+    func testSlidingScrabblesThenRecovers() throws {
+        let s = try Skeleton.robotMacaque()
+        func turn(_ a: simd_double4x4, _ b: simd_double4x4) -> Double {
+            func r(_ m: simd_double4x4) -> simd_double3x3 {
+                simd_double3x3(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z), SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+                               SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+            }
+            let q = r(a).transpose * r(b)
+            return acos(Swift.min(Swift.max((q.columns.0.x + q.columns.1.y + q.columns.2.z - 1) / 2, -1), 1)) * 180 / .pi
+        }
+        let k = tan(62 * Double.pi / 180)
+        // 62° below y = 0... and level below y = -6, where it recovers.
+        let ground: (Double, Double) -> Double = { _, y in Swift.max(y, -6) * k }
+        let dt = 1.0 / 60
+        var gait = Gait(skeleton: s, position: SIMD3(0, 0, 0), heading: 0, ground: ground)
+        var y = 0.0, v = 0.0
+        var last: [simd_double4x4]?, lastRate: [Double]?
+        var fastest = 0.0, snap = 0.0, dragged = 0.0
+        var lastBall: [SIMD3<Double>]?
+        for i in 0..<360 {
+            // Sliding, building to 2.5 m/s, till the ground under it (over a metre) is under 50°
+            // at the foot; then it stops.
+            let sliding = y > -5.5
+            v = sliding ? Swift.min(v + 4 * dt, 2.5) : Swift.max(v - 8 * dt, 0)
+            y -= v * dt
+            let pose = gait.update(dt: dt, position: SIMD3(0, y, ground(0, y)), heading: 0, velocity: SIMD2(0, -v),
+                                   ground: ground, sliding: sliding ? 1 : 0)
+            if let last {
+                let rate = s.names.indices.map { turn(last[$0], pose.parts[$0]) / dt }
+                if let lastRate, i > 10 {
+                    fastest = Swift.max(fastest, rate.max()!)
+                    snap = Swift.max(snap, zip(rate, lastRate).map { abs($0 - $1) }.max()!)
+                }
+                lastRate = rate
+            }
+            if let lastBall, i > 90, y > -5 {
+                for l in 0..<4 where pose.contact[l] { dragged = Swift.max(dragged, simd_distance(lastBall[l], pose.ball[l]) / dt) }
+            }
+            last = pose.parts
+            lastBall = pose.ball
+        }
+        print("sliding: fastest \(Int(fastest))°/s, largest change \(Int(snap))°/s, touching feet dragged at up to \(dragged) m/s")
+        XCTAssertLessThan(fastest, 2 * 1090)
+        XCTAssertLessThan(snap, 2 * 799)
+        XCTAssertGreaterThan(dragged, 1.5, "hands and feet on the ground slide with it")
+    }
 }
 
 private func XCTAssertEqual(_ a: SIMD3<Double>, _ b: SIMD3<Double>, accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {

@@ -1252,8 +1252,7 @@ public final class TerrainRenderer {
         setLamps(&u)
         // The walker's body: this frame's matrices (and last frame's, for its motion) and its
         // boxes for the sun and lamp rays.
-        let sunElevation = asin(Double(Swift.max(-1, Swift.min(1, simd_normalize(u.sunDirection).z))))
-        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid, sunElevation: sunElevation) }
+        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
         if walkerPose == nil { walkerBody.matrices.previous = nil }
         let walkerShadow = WalkerBodyRenderer.shadow(walkerPose)
         u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)

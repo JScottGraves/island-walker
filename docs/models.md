@@ -137,8 +137,10 @@ down the chain. Export it with:
 Walker module's `Skeleton` reads them in the body frame (x right, y forward, z up: the
 structure frame's (u, −v, up)), and `Gait` poses them. `WalkerBodyRenderer` draws the parts
 in one draw, each vertex naming its part. Material names map as usual, with the walker's own
-codes: paint → kWalker (worn through to stainless), a near-black paint → the eyes' lenses,
-galvanised → brushed stainless, lamp → the brow's light bar (lit from dusk).
+codes: paint → kWalker (yellow, gunmetal, black stencils, red labels; lightly worn through
+to stainless), a near-black paint (darker than 0.03) → the eyes' lenses, galvanised →
+brushed stainless, lamp → the eyes' tiny indicator LEDs in their own colour (`lamp_red`,
+`lamp_blue`), always lit.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.

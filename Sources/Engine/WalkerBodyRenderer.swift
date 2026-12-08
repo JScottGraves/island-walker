@@ -50,9 +50,10 @@ public struct WalkerBodyPose: Sendable, Equatable {
 
 /// The walker's body: the robot macaque modelled in Blender (models/robot_macaque.py,
 /// Models/robot-macaque.glb), one rigid mesh per part, each moved by its own matrix every
-/// frame (one draw; each vertex names its part). Shaded like the buildings: its orange and
-/// gunmetal paint worn through to stainless steel (kWalker), its stainless rams, rusted frame,
-/// rubber, its eyes' lenses and the light bar on its brow, lit from dusk. In the depth prepass
+/// frame (one draw; each vertex names its part). Shaded like the buildings: its yellow and
+/// gunmetal paint (black stencils, red labels) worn through to stainless steel (kWalker), its
+/// stainless rams, rusted frame, rubber, its eyes' lenses and the tiny red and blue LEDs
+/// round them, always lit. In the depth prepass
 /// it writes the surface the sun and lamp rays trace from and its own motion for the temporal
 /// antialiasing; its shadows are traced from a rounded box round each part (TerrainShaders:
 /// walkerVisibility).
@@ -63,7 +64,7 @@ final class WalkerBodyRenderer {
 
     /// WalkerDraw in MSL: each part's matrix from its modelled place to camera-relative space,
     /// this frame and last frame (to last frame's camera); opacity, whether last frame is
-    /// known, the light bar's radiance.
+    /// known, the LEDs' radiance.
     struct Draw {
         var now: [simd_float4x4]
         var before: [simd_float4x4]
@@ -216,9 +217,8 @@ final class WalkerBodyRenderer {
     struct Matrices {
         var previous: (parts: [simd_double4x4], eye: SIMD3<Double>)?
 
-        /// This frame's matrices for the pose seen from `eye`; `light` is the light bar's
-        /// radiance (0 by day).
-        mutating func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool, light: Double = 0) -> Draw {
+        /// This frame's matrices for the pose seen from `eye`.
+        mutating func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool) -> Draw {
             let count = Swift.max(WalkerBodyRenderer.partCount, 1)
             let world = (0..<count).map { pose.world($0) }
             func relative(_ m: simd_double4x4, _ eye: SIMD3<Double>) -> simd_float4x4 {
@@ -235,21 +235,15 @@ final class WalkerBodyRenderer {
                 known = 1
             }
             previous = (world, eye)
-            return Draw(now: now, before: before, info: SIMD4(Float(pose.opacity), known, Float(light), 0))
+            return Draw(now: now, before: before, info: SIMD4(Float(pose.opacity), known, Float(WalkerBodyRenderer.ledRadiance), 0))
         }
     }
 
     // ---- Lights and shadows ----
 
-    /// The light bar: cool white LEDs, on from when the sun is 2° below the horizon (as the
-    /// floodlights' photocell), their glass's radiance.
-    static let lightColour = SIMD3<Double>(0.86, 0.94, 1.08)
-    static let lightRadiance = 5.0
-    static func light(sunElevation: Double) -> Double {
-        let on = Photocell.elevation
-        let s = Swift.min(Swift.max((on + 0.5 * .pi / 180 - sunElevation) / (.pi / 180), 0), 1)
-        return lightRadiance * s * s * (3 - 2 * s)
-    }
+    /// The eyes' indicator LEDs, always on: their radiance times their own colour (red or
+    /// blue, the model's `lamp_red` and `lamp_blue`).
+    static let ledRadiance = 4.0
 
     /// Three spheres in the trunk (pelvis, abdomen, chest) for its occlusion of the sky.
     static func occluders(_ pose: WalkerBodyPose?) -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
@@ -328,8 +322,8 @@ final class WalkerBodyRenderer {
         shadeDepthState = ds
     }
 
-    func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool, sunElevation: Double) -> Draw {
-        matrices.draw(pose: pose, eye: eye, historyValid: historyValid, light: Self.light(sunElevation: sunElevation))
+    func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool) -> Draw {
+        matrices.draw(pose: pose, eye: eye, historyValid: historyValid)
     }
 
     /// Last in the depth prepass but for the sea (same uniforms bound): solid, it writes its

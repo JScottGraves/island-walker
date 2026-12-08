@@ -146,9 +146,14 @@ public struct Gait: Sendable {
     }
 
     /// The gallop: transverse (left hind, right hind, left fore, right fore), duty factors
-    /// 0.30 hind and 0.34 fore, stride by Alexander & Jayes' fit (2.3 Fr^0.3 leg lengths).
+    /// 0.30 hind and 0.34 fore at the run (Fr 2.75), stride by Alexander & Jayes' fit (2.3
+    /// Fr^0.3 leg lengths). Faster, into the sprint, the duty factors keep falling as they do
+    /// in galloping mammals (to 0.23 and 0.27 by Fr 5.5): more of the stride airborne, and the
+    /// stride lengthens within the limbs' reach.
     static func gallop(_ fr: Double) -> (duty: [Double], touchdown: [Double], stride: Double) {
-        ([0.30, 0.30, 0.34, 0.34], [0, 0.10, 0.42, 0.52], 2.3 * legLength * pow(Swift.max(fr, 1e-6), 0.3))
+        let faster = Swift.min(Swift.max((fr - 2.75) / 2.75, 0), 1) * 0.07
+        return ([0.30 - faster, 0.30 - faster, 0.34 - faster, 0.34 - faster], [0, 0.10, 0.42, 0.52],
+                2.3 * legLength * pow(Swift.max(fr, 1e-6), 0.3))
     }
 
     /// Below this stride frequency (Hz) the stride shortens instead: stepping on the spot,
@@ -195,12 +200,17 @@ public struct Gait: Sendable {
         /// Lifted early, off its timing (left too far behind, setting off): the limb's phase
         /// when it lifted; it comes down at its timed touchdown.
         var early: Double?
+        /// Scrabbling (sliding), how far through its stroke (0…1: pulling down the slope on
+        /// the ground to ½, then reaching up it in the air).
+        var scrabble: Double?
     }
     var feet: [Foot]
     /// Body height and tilt from the ground under the feet, eased.
     var lift = 0.0, pitch = 0.0, roll = 0.0
     /// The ground's pitch under the feet, eased.
     var groundPitch = 0.0
+    /// How far into sliding (0…1, eased) and the scrabble's phase (cycles).
+    var slideMix = 0.0, scrabblePhase = 0.0
     /// How far the body is lowered at each limb's girdle (hips, shoulders; left, right) to
     /// reach planted feet, as eased last frame.
     var drop = [0.0, 0.0, 0.0, 0.0]
@@ -249,9 +259,15 @@ public struct Gait: Sendable {
 
     /// Advances `dt` seconds with the body at `position` (feet's centre on the ground) facing
     /// `heading`, moving at `velocity` (world, m/s), over `ground`.
-    public mutating func update(dt: Double, position: SIMD3<Double>, heading: Double, velocity: SIMD2<Double>,
-                                ground: (Double, Double) -> Double) -> Pose {
+    /// `sliding` (0 or 1): sliding back down ground too steep to stand on, it flattens against
+    /// it and scrabbles (blended in and out).
+    public mutating func update(dt: Double, position: SIMD3<Double>, heading: Double, velocity moving: SIMD2<Double>,
+                                ground: (Double, Double) -> Double, sliding: Double = 0) -> Pose {
         let frame = Frame(position: position, heading: heading)
+        slideMix += (sliding - slideMix) * (1 - exp(-dt / (sliding > slideMix ? Self.slideBlend.into : Self.slideBlend.out)))
+        let m = slideMix * slideMix * (3 - 2 * slideMix)
+        // Sliding, the legs don't walk: the body's travel is the slide's.
+        let velocity = moving * (1 - m)
         let speed = simd_length(velocity)
         // Timing eased over about a quarter of a second, so speeding up blends the gaits.
         // Up or down a slope the feet travel along the ground, further than across the map:
@@ -337,6 +353,7 @@ public struct Gait: Sendable {
             }
             feet[l] = f
         }
+        if m > 0 { scrabble(m: m, dt: dt, frame: frame, standing: standing, ground: ground) }
 
         // The body: lifted and tilted to the ground under where the feet stand at rest, eased,
         // with the gait's own bob and sway.
@@ -352,12 +369,14 @@ public struct Gait: Sendable {
         // the other way: the trunk rolled against a cross slope, not with it.)
         let groundRoll = atan2((neutralGround[1] + neutralGround[3] - neutralGround[0] - neutralGround[2]) / 2, width)
         let b = 1 - exp(-dt / 0.15)
-        lift += (neutralGround.reduce(0, +) / 4 - lift) * b
+        lift += (neutralGround.reduce(0, +) / 4 - m * Self.slideFlatten - lift) * b
         // Most of the slope: the trunk lies along it, the legs a little nearer the vertical
         // than the ground's normal.
         groundPitch += (newPitch - groundPitch) * b
-        pitch += (Self.slopeShare(newPitch) * newPitch - pitch) * b
-        roll += (Self.slopeShare(groundRoll) * groundRoll - roll) * b
+        // Sliding, flat against the slope.
+        let share = { (a: Double) in Self.slopeShare(a) + (1 - Self.slopeShare(a)) * m }
+        pitch += (share(newPitch) * newPitch - pitch) * b
+        roll += (share(groundRoll) * groundRoll - roll) * b
         let gal = timing.gallop
         let cycle = 2 * Double.pi * phase
         let heave = (1 - gal) * -0.012 * cos(2 * cycle) + gal * 0.04 * sin(cycle - 2 * Double.pi * 0.6)
@@ -405,6 +424,46 @@ public struct Gait: Sendable {
         }
         let spot = hip + line * t
         return SIMD3(spot.x, spot.y, 0)
+    }
+
+    // ---- Sliding ----
+
+    /// Blending into and out of a slide (s).
+    static let slideBlend = (into: 0.2, out: 0.4)
+    /// Sliding: the body this much lower (m), its limbs this much wider and reaching up and
+    /// down the slope, scrabbling (`scrabbleRate` strokes a second, ±`scrabbleReach` m).
+    static let slideFlatten = 0.12
+    static let slideSplay = 1.35
+    static let scrabbleRate = 3.0
+    static let scrabbleReach = 0.11
+
+    /// Hands and feet splayed and scrabbling at the slope as it slides: each in turn reaches
+    /// up it (lifted) and pulls down it on the ground, dragging with the body rather than
+    /// planted. Blended by `m` with where the gait put them; a foot on the ground stays
+    /// where it is when the slide ends (it catches there) and the gait walks on from it.
+    mutating func scrabble(m: Double, dt: Double, frame: Frame, standing: [SIMD3<Double>], ground: (Double, Double) -> Double) {
+        scrabblePhase = (scrabblePhase + Self.scrabbleRate * dt).truncatingRemainder(dividingBy: 1)
+        // Left hind, right fore, right hind, left fore: a diagonal sequence.
+        let offsets = [0.0, 0.5, 0.75, 0.25]
+        for l in 0..<4 {
+            let q = (scrabblePhase + offsets[l]).truncatingRemainder(dividingBy: 1)
+            let pulling = q < 0.5
+            // Along the body: up the slope (+y) at the start of a pull, down at its end.
+            let along = pulling ? cos(Double.pi * q / 0.5) : -cos(Double.pi * (q - 0.5) / 0.5)
+            let reach = (l < 2 ? -0.05 : 0.1)
+            var spot = standing[l]
+            spot.x *= Self.slideSplay
+            spot.y += reach + Self.scrabbleReach * along
+            var w = frame.world(spot)
+            w.z = ground(w.x, w.y) + (pulling ? 0 : 0.05 * sin(Double.pi * (q - 0.5) / 0.5))
+            var f = feet[l]
+            f.contact = f.contact + (w - f.contact) * m
+            f.scrabble = q
+            // The gait goes on from where the foot is now (lifting off from it, or planted on
+            // it): blending out, it catches itself there.
+            f.planted = SIMD3(f.contact.x, f.contact.y, ground(f.contact.x, f.contact.y))
+            feet[l] = f
+        }
     }
 
     // ---- Posing ----
@@ -481,22 +540,32 @@ public struct Gait: Sendable {
             // Heel (palm) lift: late in stance it peels up about the ball; in swing it starts
             // lifted and flattens out, the toes (fingers) curled.
             let lift = (hind ? 32.0 : 26.0) * Double.pi / 180 * (1 + 0.4 * timing.gallop)
-            var heel = 0.0, curl = 0.0
-            var base = Self.tilt(to: normal)
-            if foot.stance {
-                let x = Swift.min(Swift.max((p / duty - 0.55) / 0.45, 0), 1)
-                heel = lift * x * x * (3 - 2 * x)
-            } else {
-                let sw = foot.swing
-                heel = lift * pow(1 - sw, 1.6) - 6 * Double.pi / 180 * sin(Double.pi * sw)
+            let base = Self.tilt(to: normal)
+            // The heel's lift and the digits' (curl = heel: flat on the ground), on the ground
+            // `through` its stance, or in the air `sw` through its swing.
+            func posture(stance: Bool, through: Double, sw: Double) -> (heel: Double, curl: Double) {
+                if stance {
+                    let x = Swift.min(Swift.max((through - 0.55) / 0.45, 0), 1)
+                    let heel = lift * x * x * (3 - 2 * x)
+                    return (heel, heel)
+                }
+                let heel = lift * pow(1 - sw, 1.6) - 6 * Double.pi / 180 * sin(Double.pi * sw)
                 // The toes (fingers) leave the ground flat, as they stood at lift-off, then
                 // curl; they don't take the heel's turn at once.
                 let unflat = Swift.min(sw / 0.3, 1)
-                curl = heel * (1 - unflat * unflat * (3 - 2 * unflat))
-                    + 30 * Double.pi / 180 * sin(Double.pi * Swift.min(sw * 1.3, 1))
+                return (heel, heel * (1 - unflat * unflat * (3 - 2 * unflat))
+                    + 30 * Double.pi / 180 * sin(Double.pi * Swift.min(sw * 1.3, 1)))
+            }
+            var (heel, curl) = posture(stance: foot.stance, through: p / duty, sw: foot.swing)
+            // Scrabbling (sliding), blended in.
+            if let q = foot.scrabble, slideMix > 0 {
+                let k = slideMix * slideMix * (3 - 2 * slideMix)
+                let other = posture(stance: q < 0.5, through: q / 0.5, sw: (q - 0.5) / 0.5)
+                heel += (other.heel - heel) * k
+                curl += (other.curl - curl) * k
             }
             let lateral = base * SIMD3<Double>(1, 0, 0)
-            let digitsTurn = foot.stance ? base : Self.rotation(axis: lateral, angle: -heel + curl) * base
+            let digitsTurn = Self.rotation(axis: lateral, angle: -heel + curl) * base
             let endTurn = Self.rotation(axis: lateral, angle: -heel) * base
             // Digits: their contact point (under the ball at rest) on the foot's contact.
             let restContact = s.neutralBall[l]
@@ -631,6 +700,7 @@ public struct Gait: Sendable {
             while let q = p, !set[q] { p = s.parents[q] }
             if let q = p { parts[i] = parts[q] }
         }
-        return Pose(parts: parts, contact: feet.map(\.stance), ball: ball, drop: applied)
+        let contact = feet.map { f in slideMix > 0.5 ? (f.scrabble ?? 0) < 0.5 : f.stance }
+        return Pose(parts: parts, contact: contact, ball: ball, drop: applied)
     }
 }

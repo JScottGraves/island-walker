@@ -28,7 +28,7 @@ Requires an Apple Silicon Mac with macOS 14+ and Xcode 16.
 swift build -c release
 # Bake an island and write hillshade.png, flow.png, rain.png, hardness.png, height.r32
 .build/release/islandgen --seed 42 --size 1024 --steps 400 --out out
-# Walk it in third person (WASD, Shift to run, mouse orbits the camera, scroll zooms, V first person,
+# Walk it in third person (WASD, Shift to run, Shift twice and hold to sprint, mouse orbits the camera, hold the left button to look round without steering, scroll zooms, V first person,
 # Esc frees the mouse, G body state, F to fly, Space/C up/down while flying, R to the airstrip)
 swift run -c release IslandApp out/height.r32
 # Or render the app's view from the summit, a ridge and the coast to out/app-*.png and exit

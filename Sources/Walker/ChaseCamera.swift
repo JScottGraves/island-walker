@@ -9,6 +9,11 @@ import simd
 /// its way back from the pivot it stops short of the ground (keeping the walker's near-plane
 /// clearance, so it never looks through a cliff), walls, tall colliders and trunks: pulled in
 /// at once, easing back out over a second or two. Close up the body fades out.
+///
+/// Free look (left button held): the mouse orbits the camera while steering keeps the heading
+/// it had at the press, and running doesn't swing it; let go and it swings back behind the body
+/// over `swingBack`, eased in and out the short way round, steering handing back to the camera
+/// when it gets there (or at once, if the mouse moves it first).
 public struct ChaseCamera: Sendable {
     /// Where it looks: radians clockwise from north, and up from the horizon.
     public var yaw: Double
@@ -31,6 +36,8 @@ public struct ChaseCamera: Sendable {
     /// How far from what it may not see into the camera keeps (m).
     public static let clearance = 0.3
     static let pitchRange = -1.25...1.1
+    /// Free look's swing back behind the body (s).
+    public static let swingBack = 0.5
 
     /// The spring-smoothed pivot, the distance collisions leave it, and first person's share.
     var pivot: SIMD3<Double>?
@@ -39,6 +46,11 @@ public struct ChaseCamera: Sendable {
     var current: Double?
     var blend = 0.0
     var idle = 0.0
+    /// The heading steering keeps while free look holds or swings back.
+    var frozen: Double?
+    public private(set) var freeLooking = false
+    /// The swing back: the offset from behind the body it started at, and how far along it is.
+    var swing: (offset: Double, t: Double)?
 
     public init(yaw: Double, pitch: Double) {
         self.yaw = yaw
@@ -50,7 +62,34 @@ public struct ChaseCamera: Sendable {
         yaw = (yaw + dy).truncatingRemainder(dividingBy: 2 * .pi)
         if yaw < 0 { yaw += 2 * .pi }
         pitch = Swift.min(Swift.max(pitch + dp, ChaseCamera.pitchRange.lowerBound), ChaseCamera.pitchRange.upperBound)
-        if dy != 0 || dp != 0 { idle = 0 }
+        if dy != 0 || dp != 0 {
+            idle = 0
+            // The mouse during the swing back: it's the player's camera again at once.
+            if swing != nil { swing = nil; frozen = nil }
+        }
+    }
+
+    /// What WASD steers by: the camera's heading, or the one free look froze.
+    public var steeringYaw: Double { frozen ?? yaw }
+
+    /// Left button down: the camera orbits on its own; steering keeps its heading.
+    public mutating func beginFreeLook() {
+        frozen = steeringYaw
+        freeLooking = true
+        swing = nil
+    }
+
+    /// Left button up: swing back behind the body (in `update`).
+    public mutating func endFreeLook() {
+        guard freeLooking else { return }
+        freeLooking = false
+        swing = (Double.nan, 0)
+    }
+
+    static func wrapped(_ a: Double) -> Double {
+        var d = a.truncatingRemainder(dividingBy: 2 * .pi)
+        if d > .pi { d -= 2 * .pi } else if d < -.pi { d += 2 * .pi }
+        return d
     }
 
     /// Scroll: positive moves the camera back.
@@ -72,8 +111,18 @@ public struct ChaseCamera: Sendable {
 
     public mutating func update(body: Body, world: WalkerWorld, running: Bool, dt: Double) -> View {
         idle += dt
+        if var sw = swing {
+            // Eased (smoothstep) from where free look left it to behind the body, which it tracks.
+            if sw.offset.isNaN { sw.offset = Self.wrapped(yaw - body.heading) }
+            sw.t = Swift.min(sw.t + dt / ChaseCamera.swingBack, 1)
+            let e = sw.t * sw.t * (3 - 2 * sw.t)
+            yaw = body.heading + sw.offset * (1 - e)
+            yaw = yaw.truncatingRemainder(dividingBy: 2 * .pi)
+            if yaw < 0 { yaw += 2 * .pi }
+            if sw.t >= 1 { swing = nil; frozen = nil; idle = 0 } else { swing = sw }
+        }
         // Running with the mouse left alone: swing round behind.
-        if running && body.speed > 1 && idle > 0.8 && !firstPerson {
+        if running && body.speed > 1 && idle > 0.8 && !firstPerson && frozen == nil {
             var diff = (body.heading - yaw).truncatingRemainder(dividingBy: 2 * .pi)
             if diff > .pi { diff -= 2 * .pi } else if diff < -.pi { diff += 2 * .pi }
             yaw += diff * (1 - exp(-1.5 * dt))
