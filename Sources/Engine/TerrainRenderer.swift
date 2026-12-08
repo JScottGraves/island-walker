@@ -346,7 +346,7 @@ public final class TerrainRenderer {
         var buildingShadows = rayTraced && structures.contains { Hangar($0) != nil }
         constants.setConstantValue(&buildingShadows, type: .bool, index: 2)
         let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = library.makeFunction(name: "terrainVertex")
+        desc.vertexFunction = try library.makeFunction(name: "terrainVertex", constantValues: constants)
         desc.fragmentFunction = try library.makeFunction(name: "terrainFragment", constantValues: constants)
         desc.colorAttachments[0].pixelFormat = shadeFormat
         desc.depthAttachmentPixelFormat = depthFormat

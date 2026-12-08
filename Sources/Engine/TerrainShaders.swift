@@ -219,13 +219,18 @@ vertex VOut terrainVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     o.normal = normalize(float3(-hx, -hy, 2.0 * spacing));
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     o.light = float2(skyVisibility.sample(linear, xy / t.domainSize, level(0)).r, 1.0);
-    // The horizon map's nearest cell: horizon angles don't interpolate across a ridge.
-    int side = int(horizons.get_width());
-    uint2 cell = uint2(clamp(int2(xy / t.domainSize * float(side)), int2(0), int2(side - 1)));
-    o.horizon0 = horizons.read(cell, 0) * M_PI_2_F;
-    o.horizon1 = horizons.read(cell, 1) * M_PI_2_F;
-    o.horizon2 = horizons.read(cell, 2) * M_PI_2_F;
-    o.horizon3 = horizons.read(cell, 3) * M_PI_2_F;
+    // The horizon map's nearest cell: horizon angles don't interpolate across a ridge. Only
+    // the baked shadow path reads them; with ray tracing the sun rays decide instead.
+    if (!kRayTraced) {
+        int side = int(horizons.get_width());
+        uint2 cell = uint2(clamp(int2(xy / t.domainSize * float(side)), int2(0), int2(side - 1)));
+        o.horizon0 = horizons.read(cell, 0) * M_PI_2_F;
+        o.horizon1 = horizons.read(cell, 1) * M_PI_2_F;
+        o.horizon2 = horizons.read(cell, 2) * M_PI_2_F;
+        o.horizon3 = horizons.read(cell, 3) * M_PI_2_F;
+    } else {
+        o.horizon0 = o.horizon1 = o.horizon2 = o.horizon3 = float4(0.0);
+    }
     const float r = 20.0;
     float c = levelHeight(t, pages, tiles, 0, xy);
     float around = levelHeight(t, pages, tiles, 0, xy + float2(r, 0.0)) + levelHeight(t, pages, tiles, 0, xy - float2(r, 0.0))
