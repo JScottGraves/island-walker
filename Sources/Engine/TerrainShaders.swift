@@ -2089,8 +2089,8 @@ float sharedBuildingSun(texture2d<uint, access::read> surface, depth2d<float, ac
 }
 
 // ---- The walker's body in the sun and the lamps (WalkerBodyRenderer) ----
-// A rounded box round each of its parts, posed this frame, traced analytically: a march
-// through their distance is cheaper than any ray into an acceleration structure, a sphere
+// A box round each of its parts, posed this frame, traced analytically: cheaper than any ray
+// into an acceleration structure; a sphere
 // round them all skips nearly every pixel and one round each box leaves out those the ray
 // passes clear of.
 constant int kWalkerBoxes = 20;
@@ -2113,8 +2113,8 @@ float walkerBoxDistance(constant WalkerShadow &w, int k, float3 p) {
     return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
 }
 
-// 0 where the body stands between p and a light along d (within tmax), else 1: a march
-// through the distance to the boxes the ray passes near, so the shadow has the body's shape.
+// 0 where the body stands between p and a light along d (within tmax), else 1: the boxes the
+// ray passes near, each tested once, so the shadow has the body's shape.
 // A box p lies on (a point of the body itself, facing out of it along n) is left out for p:
 // its facing shades it, but the other parts still shadow it, and the ground right under the
 // body, a few centimetres below it but facing into it, stays in its shadow.
@@ -2125,7 +2125,6 @@ float walkerVisibility(constant WalkerShadow &w, float3 p, float3 n, float3 d, f
     float3 miss = c - d * clamp(along, 0.0, tmax);
     if (dot(miss, miss) > w.bounds.w * w.bounds.w) return 1.0;
     uint use = 0u;
-    float t = 1e9, end = 0.0;
     int count = min(int(w.count.x), kWalkerBoxes);
     for (int k = 0; k < count; k++) {
         float3 ck = w.centre[k].xyz - p;
@@ -2141,18 +2140,23 @@ float walkerVisibility(constant WalkerShadow &w, float3 p, float3 n, float3 d, f
             if (dot(n, grad) >= 0.3 * length(grad)) continue;
         }
         use |= 1u << uint(k);
-        t = min(t, max(ak - rk, 0.0));
-        end = max(end, min(ak + rk, tmax));
     }
     if (use == 0u) return 1.0;
-    for (int i = 0; i < 48 && t < end; i++) {
-        float3 q = p + d * t;
-        float dist = 1e9;
-        for (int k = 0; k < count; k++) {
-            if ((use & (1u << uint(k))) != 0u) dist = min(dist, walkerBoxDistance(w, k, q));
-        }
-        if (dist < 0.002) return 0.0;
-        t += max(dist, 0.004);
+    // A slab test against each box left, its corners trimmed by its rounding (the boxes
+    // only stand in for the parts, and a march through their distance cost ten times more).
+    for (int k = 0; k < count; k++) {
+        if ((use & (1u << uint(k))) == 0u) continue;
+        float3 rel = p - w.centre[k].xyz;
+        float3 ax = w.axisX[k].xyz, ay = w.axisY[k].xyz, az = w.axisZ[k].xyz;
+        float3 o = float3(dot(rel, ax), dot(rel, ay), dot(rel, az));
+        float3 dir = float3(dot(d, ax), dot(d, ay), dot(d, az));
+        float3 half3 = float3(w.axisX[k].w, w.axisY[k].w, w.axisZ[k].w) - 0.3 * w.centre[k].w;
+        float3 inv = 1.0 / select(dir, float3(1e-8), abs(dir) < 1e-8);
+        float3 t0 = (-half3 - o) * inv, t1 = (half3 - o) * inv;
+        float3 lo = min(t0, t1), hi = max(t0, t1);
+        float enter = max(max(lo.x, lo.y), max(lo.z, 0.0));
+        float exit = min(min(hi.x, hi.y), min(hi.z, tmax));
+        if (enter < exit) return 0.0;
     }
     return 1.0;
 }
