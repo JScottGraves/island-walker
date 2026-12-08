@@ -130,25 +130,82 @@ public struct Body: Sendable {
     /// How long it has left to recover from a hard landing (s).
     public private(set) var recovering = 0.0
 
+    // ---- Standing up ----
+
+    /// On all fours, or up on the hind legs (Q held): rising (how far, 0…1), upright, lowering.
+    public enum Stance: Equatable, Sendable {
+        case fours, rising(Double), upright, lowering(Double)
+    }
+    public private(set) var stance = Stance.fours
+    /// Rising and lowering take this long (s): the standing clips' (Clips).
+    public static let riseTime = 0.8
+    public static let lowerTime = 0.6
+    /// Upright it shuffles at up to this (m/s, the shuffle clip's pace); Shift drops it to all fours.
+    public static let uprightSpeed = 0.5
+    /// It stands only on ground up to this steep (degrees) and in water up to this deep (m).
+    public static let uprightSlope = 30.0
+    public static let uprightDepth = 0.5
+    /// Its height upright (m), for what it bumps its head on and the camera.
+    public static let uprightHeight = 1.5
+
+    /// How far up it is (0 on all fours, 1 upright), eased through rising and lowering.
+    public var uprightShare: Double {
+        func ease(_ x: Double) -> Double { x * x * (3 - 2 * x) }
+        switch stance {
+        case .fours: return 0
+        case .rising(let p): return ease(p)
+        case .upright: return 1
+        case .lowering(let p): return 1 - ease(p)
+        }
+    }
+    /// Its height now (m): `Body.height` on all fours, `uprightHeight` upright.
+    public var height: Double { Body.height + (Body.uprightHeight - Body.height) * uprightShare }
+
+    /// Whether the ground and water here let it stand: on its feet (not hopping, falling,
+    /// sliding, scrambling or recovering), ground up to `uprightSlope`, water up to `uprightDepth`.
+    public var canStand: Bool {
+        hop == nil && recovering == 0 && (state == .walking || state == .wading)
+            && slope <= Body.uprightSlope && depth <= Body.uprightDepth
+    }
+
+    /// Rises while `standing` is held (not running) where it can stand, lowers when let go,
+    /// on Shift or where it can't; a rise or a lowering, once begun, runs its course.
+    mutating func advanceStance(standing: Bool, running: Bool, h: Double) {
+        switch stance {
+        case .fours:
+            if standing && !running && canStand { stance = .rising(0) }
+        case .rising(let p):
+            let q = p + h / Body.riseTime
+            stance = q >= 1 ? .upright : .rising(q)
+        case .upright:
+            if !standing || running || !canStand { stance = .lowering(0) }
+        case .lowering(let p):
+            let q = p + h / Body.lowerTime
+            stance = q >= 1 ? .fours : .lowering(q)
+        }
+    }
+
     // ---- Moving ----
 
     /// One frame. `move`: the wanted direction in world xy (length ≤ 1, camera-relative input
     /// already turned into the world); `faceTravel`: the body turns towards its travel (third
     /// person), else it faces `yaw` (first person, following the mouse).
     /// `sprinting`: Shift double-tapped and held (`SprintTrigger`), on top of `running`.
-    public mutating func update(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, faceTravel: Bool, yaw: Double,
-                                dt: Double, world: WalkerWorld) {
+    /// `standing`: Q held, up on the hind legs (`stance`).
+    public mutating func update(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, standing: Bool = false,
+                                faceTravel: Bool, yaw: Double, dt: Double, world: WalkerWorld) {
         guard dt > 0 else { return }
         // Small substeps: the probe and collisions see at most a few centimetres of travel.
         let steps = Swift.max(1, Int((dt * 120).rounded(.up)), Int((Body.sprintSpeed * dt / 0.04).rounded(.up)))
         let h = dt / Double(steps)
         for _ in 0..<steps {
-            step(move: move, running: running, sprinting: sprinting, faceTravel: faceTravel, yaw: yaw, h: h, world: world)
+            step(move: move, running: running, sprinting: sprinting, standing: standing, faceTravel: faceTravel, yaw: yaw,
+                 h: h, world: world)
         }
     }
 
-    mutating func step(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, faceTravel: Bool, yaw: Double, h: Double,
-                       world: WalkerWorld) {
+    mutating func step(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, standing: Bool = false,
+                       faceTravel: Bool, yaw: Double, h: Double, world: WalkerWorld) {
         if var hop {
             hop.elapsed += h
             // Crouched, ready to go.
@@ -177,6 +234,7 @@ public struct Body: Sendable {
                 position.z = ground
             } else {
                 state = .falling
+                stance = .fours
                 verticalSpeed -= Body.gravity * h
                 position.z += verticalSpeed * h
                 moveHorizontally(by: velocity * h, world: world)
@@ -196,6 +254,7 @@ public struct Body: Sendable {
         }
         classify(world)
         if state == .sliding {
+            stance = .fours
             slide(h: h, world: world)
             return
         }
@@ -204,13 +263,21 @@ public struct Body: Sendable {
             recovering = Swift.max(recovering - h, 0)
             return
         }
+        advanceStance(standing: standing, running: running, h: h)
+        // Rising or lowering it stands still (it may stop, not start or turn).
+        let shifting: Bool
+        switch stance {
+        case .rising, .lowering: shifting = true
+        default: shifting = false
+        }
+        let move = shifting ? .zero : move
 
         // Sprinting only on gentle ground, walking (not scrambling or wading).
         let sprint = sprinting && state == .walking && slope <= Body.sprintSlope
-        let pace = sprint ? Body.sprintSpeed : running ? Body.runSpeed : Body.walkSpeed
+        let pace = stance == .upright ? Body.uprightSpeed : sprint ? Body.sprintSpeed : running ? Body.runSpeed : Body.walkSpeed
 
         // Turn towards the travel (or the wanted travel, starting off).
-        if faceTravel {
+        if faceTravel && !shifting {
             let wanted = (move * move).sum() > 0.01 ? move : (speed > 0.05 ? velocity : .zero)
             if (wanted * wanted).sum() > 0 {
                 let target = atan2(wanted.x, wanted.y)
@@ -255,6 +322,8 @@ public struct Body: Sendable {
                 if g > position.z || position.z - g <= snap { position.z = g }
                 return
             case .hop(let to, let top):
+                // Upright it doesn't hop: it stops at the ledge.
+                guard stance == .fours else { velocity = .zero; return }
                 startHop(to: to, over: top)
                 return
             case .blocked(let normal):
@@ -579,7 +648,7 @@ public struct Body: Sendable {
             for t in world.trunks {
                 consider(SIMD2(t.x, t.y), t.radius)
             }
-            for b in world.boxes where world.blocks(b, feet: z) {
+            for b in world.boxes where world.blocks(b, feet: z, height: height) {
                 let q = b.local(c)
                 if abs(q.x) < b.half.x && abs(q.y) < b.half.y {
                     // Inside: out through the nearest side.

@@ -17,6 +17,12 @@ enum ThirdPerson {
     static var chase: Double? { Snapshots.option("--chase").flatMap(Double.init) }
     /// `--drop M`: a sequence starts with the body M metres up, falling.
     static var drop: Double { Snapshots.option("--drop").flatMap(Double.init) ?? 0 }
+    /// `--stand A,B`: in a sequence Q is held from A to B seconds (standing up).
+    static var stand: ClosedRange<Double>? {
+        guard let v = Snapshots.option("--stand")?.split(separator: ",").compactMap({ Double($0) }), v.count == 2, v[0] <= v[1]
+        else { return nil }
+        return v[0]...v[1]
+    }
 
     typealias View = (name: String, camera: GroundView.Camera, eye: Double?)
 
@@ -58,7 +64,8 @@ enum ThirdPerson {
             if pose == nil { pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: 0) }
             while simulated < t - 1e-9 {
                 let dt = Swift.min(1.0 / 60, t - simulated)
-                body.update(move: move, running: speed > 2, faceTravel: true, yaw: camera.yaw, dt: dt, world: world)
+                body.update(move: move, running: speed > 2, standing: stand?.contains(simulated) ?? false, faceTravel: true,
+                            yaw: camera.yaw, dt: dt, world: world)
                 // Orbiting, the camera stays at its angle (running would swing it behind).
                 view = camera.update(body: body, world: world, running: speed > 2 && orbit == 0, dt: dt)
                 pose = animator.pose(body, world: world, opacity: view.bodyOpacity, dt: dt)

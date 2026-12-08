@@ -106,6 +106,13 @@ public struct StructureModel: Sendable {
         }
     }
 
+    /// Another file modelled in Blender beside the models: Models/NAME.EXT from IslandCore's
+    /// resources (the robot macaque's clips, robot-macaque-clips.json).
+    public static func resource(_ name: String, withExtension ext: String) -> URL? {
+        Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Models")
+            ?? Bundle.module.url(forResource: name, withExtension: ext)
+    }
+
     /// The model a structure names in its "model" property, or nil when it names none, its
     /// SUN_ parts turned for the structure's heading.
     public init?(_ s: Structure) throws {

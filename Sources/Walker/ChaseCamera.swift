@@ -29,6 +29,8 @@ public struct ChaseCamera: Sendable {
     /// The pivot: above the feet and to the right of the view.
     public static let pivotHeight = 1.6
     public static let pivotRight = 0.4
+    /// Standing up (Q) the pivot rises this much more (m), with the body's head.
+    public static let uprightRise = 0.5
     /// First person: the eye in the head, ahead of the feet's centre and above them.
     public static let firstPersonEye = 1.0
     public static let firstPersonAhead = 0.45
@@ -109,7 +111,10 @@ public struct ChaseCamera: Sendable {
 
     public var forward: SIMD3<Double> { SIMD3(sin(yaw) * cos(pitch), cos(yaw) * cos(pitch), sin(pitch)) }
 
-    public mutating func update(body: Body, world: WalkerWorld, running: Bool, dt: Double) -> View {
+    /// `eye`: first person's eye in the body frame (Standing's, following the head), or the
+    /// walking head's (`firstPersonAhead`, `firstPersonEye`).
+    public mutating func update(body: Body, world: WalkerWorld, running: Bool, dt: Double,
+                                eye headEye: SIMD3<Double>? = nil) -> View {
         idle += dt
         if var sw = swing {
             // Eased (smoothstep) from where free look left it to behind the body, which it tracks.
@@ -129,7 +134,8 @@ public struct ChaseCamera: Sendable {
         }
         let f = forward
         let right = SIMD3(cos(yaw), -sin(yaw), 0)
-        let target = body.position + SIMD3(0, 0, ChaseCamera.pivotHeight) + right * ChaseCamera.pivotRight
+        let target = body.position + SIMD3(0, 0, ChaseCamera.pivotHeight + ChaseCamera.uprightRise * body.uprightShare)
+            + right * ChaseCamera.pivotRight
         // A critically damped spring after the pivot (lag, no overshoot).
         if var p = pivot {
             let omega = 12.0
@@ -170,8 +176,9 @@ public struct ChaseCamera: Sendable {
         let goal = firstPerson ? 1.0 : 0.0
         let rate = dt / ChaseCamera.switchTime
         blend = blend < goal ? Swift.min(goal, blend + rate) : Swift.max(goal, blend - rate)
-        let head = body.position + SIMD3(sin(body.heading), cos(body.heading), 0) * ChaseCamera.firstPersonAhead
-            + SIMD3(0, 0, ChaseCamera.firstPersonEye)
+        let e = headEye ?? SIMD3(0, ChaseCamera.firstPersonAhead, ChaseCamera.firstPersonEye)
+        let head = body.position + SIMD3(cos(body.heading), -sin(body.heading), 0) * e.x
+            + SIMD3(sin(body.heading), cos(body.heading), 0) * e.y + SIMD3(0, 0, e.z)
         let t = blend * blend * (3 - 2 * blend)
         let shown = eye + (head - eye) * t
 
@@ -214,7 +221,7 @@ public struct ChaseCamera: Sendable {
         let along = (d * f).sum(), across = (d * r).sum()
         let up = q.z - body.position.z
         let ex = Swift.max(abs(along) - 0.6, 0), ey = Swift.max(abs(across) - 0.3, 0)
-        let ez = Swift.max(Swift.max(-up, up - Body.height), 0)
+        let ez = Swift.max(Swift.max(-up, up - body.height), 0)
         return (ex * ex + ey * ey + ez * ez).squareRoot()
     }
 }

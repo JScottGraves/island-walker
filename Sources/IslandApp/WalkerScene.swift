@@ -66,11 +66,16 @@ final class WalkerScene {
 }
 
 /// The body's limbs, stepped with it (Walker's Gait: the robot macaque's walk and gallop from
-/// the measured macaque gaits), its feet on the ground it stands on.
+/// the measured macaque gaits), its feet on the ground it stands on; standing up (Q), the
+/// clips made in Blender played over the gait (Walker's Standing).
 struct BodyAnimator {
     static let skeleton = try? Skeleton.robotMacaque()
+    static let clips = skeleton.flatMap { try? Clips.robotMacaque(skeleton: $0) }
     private var gait: Gait?
+    private var standing = BodyAnimator.clips.map { Standing(skeleton: BodyAnimator.skeleton!, clips: $0) }
     private var last: SIMD3<Double>?
+    /// First person's eye in the body frame (in the head, as it stands), for ChaseCamera.
+    var eye: SIMD3<Double>? { standing?.eye }
 
     /// The renderer's pose for the body after `dt` seconds more of its gait.
     mutating func pose(_ body: Body, world: WalkerWorld, opacity: Double, dt: Double) -> WalkerBodyPose {
@@ -84,7 +89,8 @@ struct BodyAnimator {
         last = body.position
         let g = gait!.update(dt: dt, position: body.position, heading: body.heading, velocity: body.velocity, ground: ground,
                              sliding: body.state == .sliding ? 1 : 0, air: body.air)
-        return WalkerBodyPose(position: body.position, heading: body.heading, opacity: opacity, parts: g.parts)
+        let parts = standing?.update(dt: dt, body: body, gait: g.parts, ground: ground) ?? g.parts
+        return WalkerBodyPose(position: body.position, heading: body.heading, opacity: opacity, parts: parts)
     }
 }
 #endif

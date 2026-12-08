@@ -144,3 +144,14 @@ brushed stainless, lamp → the eyes' tiny indicator LEDs in their own colour (`
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.
+
+Its standing clips (rise, stand, shuffle, lower: Q in the app) are keyed on the saved
+model's parts by `models/robot_macaque_clips.py` and exported, as every part's body-frame
+transform per frame at 30 fps, to a JSON sidecar beside the model (the glTF reader takes
+meshes and node transforms, not animation channels):
+
+    blender -b models/robot-macaque.blend --python models/robot_macaque_clips.py -- export Sources/IslandCore/Models/robot-macaque-clips.json
+
+In an open Blender, run the file and call `build()` to key them on the timeline (markers name
+each clip) and look them over. The Walker module's `Clips` reads the export and `Standing`
+plays it over the gait.

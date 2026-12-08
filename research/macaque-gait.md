@@ -220,6 +220,20 @@ A fall that isn't a planned hop (off fly mode, from up to 3 m) spreads the limbs
 and reaches them 12 cm down. The trunk turns level with the ground below and the head lifts
 17°.
 
+## Standing
+
+Japanese macaques trained to walk bipedally do so with hips and knees bent and the trunk
+leaning forward, cycles of 0.85, 0.75 and 0.62 s at Froude numbers 0.2, 0.4 and 0.6
+(Ogihara et al. 2012). The robot's upright shuffle is slower, 0.5 m/s (Fr 0.03), so its
+cycle is longer (1.3 s) and its duty factor high (0.65), feet sweeping back 42 cm under it and
+lifting 6 cm in swing; the pelvis rolls 3° and turns 4° with the steps and the arms swing 10°
+against the legs. Standing still it holds the trunk 62–66° up from walking, the hips 30 cm
+back over the feet and the feet flat (heels turned down 25°), shifting its weight 2.5 cm side
+to side, breathing and looking 28° left and right over 4 s. Rising takes 0.8 s (the hands
+push off for the first fifth, then come in to hang) and lowering 0.6 s (the hands reach
+forward for the ground over the last three quarters). These are keyed in Blender
+(`models/robot_macaque_clips.py`), not measured.
+
 ## Sources
 
 - J Exp Biol 2026, *Kinematic and kinetic adjustments of Japanese macaques during
