@@ -378,14 +378,15 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
         // Black rubber gone grey and crazed in the sun.
         look.albedo = mix(float3(0.03), float3(0.075, 0.075, 0.07), buildingNoise(q / 0.2 + 1.1));
     } else if (material == kWalker) {
-        // The walker's paint (orange or gunmetal, the vertex's colour), satin, worn through to
+        // The walker's paint (yellow, gunmetal, black stencils or red labels, the vertex's colour), satin, worn through to
         // its stainless steel in scuffed patches and chips, scuffed most on the up-facing
         // plates; dust kicked up on its legs. q is laid on the part as modelled, so the wear
         // moves with it.
         float3 paint = tint * (0.9 + 0.15 * buildingNoise(q / 0.11 + 2.6));
-        float scuff = smoothstep(0.76, 0.8, buildingNoise(q / 0.06 + 7.3) + 0.1 * saturate(n.z));
+        // Light wear: only small scuffs and flecks (the paint mostly intact).
+        float scuff = smoothstep(0.85, 0.88, buildingNoise(q / 0.06 + 7.3) + 0.1 * saturate(n.z));
         float near = 1.0 - smoothstep(0.004, 0.015, footprint);
-        float flecks = smoothstep(0.88, 0.93, structureNoise(q / 0.012 + 1.7));
+        float flecks = smoothstep(0.93, 0.96, structureNoise(q / 0.012 + 1.7));
         float bare = max(scuff, flecks * near + 0.03 * (1.0 - near));
         float3 steel = float3(0.52, 0.53, 0.54) * (0.85 + 0.2 * structureNoise(float2(q.x * 60.0, q.y * 2.0)));
         float dust = (1.0 - smoothstep(0.05, 0.45, h)) * (0.4 + 0.3 * buildingNoise(q / 0.07));
@@ -396,8 +397,8 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
         look.albedo = float3(0.55, 0.56, 0.57) * (0.88 + 0.18 * structureNoise(float2(q.x * 80.0, q.y * 3.0)));
         look.shine = 0.85;
     } else if (material == kWalkerLight) {
-        // The light bar's lenses: frosted, pale (buildingFragment adds their glow at night).
-        look.albedo = float3(0.5, 0.52, 0.55);
+        // The eyes' LEDs: their own colour (buildingFragment adds their glow).
+        look.albedo = saturate(tint);
         look.shine = 0.6;
     } else if (material == kWalkerLens) {
         // The eyes' lenses: black glass.
@@ -554,7 +555,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         }
         color += u.lampColour[nearest].rgb * u.lampGlass.x * (0.35 + 0.65 * saturate(dot(n, v)));
     }
-    // The walker's light bar, lit from dusk (its colour times its radiance is the tint).
+    // The walker's LEDs, always lit (their colour times their radiance is the tint).
     if (in.material == kWalkerLight) {
         float3 v = normalize(-in.relative);
         color += in.tint * (0.4 + 0.6 * saturate(dot(n, v)));
@@ -579,7 +580,7 @@ struct WalkerDraw {
     float4x4 now[kWalkerParts];     // each part, modelled → camera-relative, this frame
     float4x4 before[kWalkerParts];  // each part, modelled → last frame's camera-relative, last frame
     float4 info;                    // opacity (1 solid, dithered out below), 1 if last frame's pose is known,
-                                    // the light bar's radiance
+                                    // the LEDs' radiance
 };
 
 struct WalkerPrepassOut {
@@ -625,9 +626,9 @@ vertex BuildingOut walkerShadeVertex(uint vid [[vertex_id]],
     o.material = int(v.position.w);
     uint c = uint(v.normal.w);
     o.tint = float3(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u)) * (1.0 / 255.0);
-    // The light bar's cool white LEDs (WalkerBodyRenderer.lightColour) at their radiance.
+    // The LEDs in their own colour at their radiance (WalkerBodyRenderer.ledRadiance).
     o.walker = 1;
-    if (o.material == kWalkerLight) o.tint = float3(0.86, 0.94, 1.08) * w.info.z;
+    if (o.material == kWalkerLight) o.tint *= w.info.z;
     return o;
 }
 

@@ -4,11 +4,13 @@
 
 A man-sized robot macaque, weathered industrial: about 1.0 m at the shoulder on all fours
 and about 1.7 m stood up. Macaque proportions (arms a little longer than legs, a compact
-torso, no tail, a rounded skull with a faceted breathing mask for a muzzle, a bar of work
-lights for a brow over deep-set eyes, small round ears, hands with a thumb and four fingers, feet with a grasping
-big toe), built as painted steel armour panels over a dark gunmetal frame, with exposed
-hydraulic pistons and cable bundles at the big joints, rubber pads on palms and soles and a
-battery pack with a vent on its back.
+torso, no tail, hands with a thumb and four fingers, feet with a grasping big toe), built as
+construction-yellow steel armour panels over a dark gunmetal frame, with exposed hydraulic
+pistons and cable bundles at the big joints, rubber pads on palms and soles and a battery
+pack with a vent on its back. The head is chunky bolted plates: a segmented crown with a
+raised ridge and a hazard band, grey temple plates, a dark steel goggle mask round two big
+camera-lens eyes with tiny indicator LEDs, a long blocky muzzle and round ear housings, on
+an exposed mechanical neck. Black stencils (UNIT 04) and red warning labels, sparingly.
 
 Every part that will follow one bone is its own object, its origin at that bone's joint, and
 parented down the chain (pelvis → abdomen → chest → neck → head; chest → upper arm →
@@ -18,12 +20,12 @@ can be rigidly skinned later. It is built in its walking stance: palms flat, hin
 Frame: metres, +Z up, origin on the ground under the body's centre, facing +Y (the walker's
 body frame). Materials follow docs/models.md (`paint_…`, `steel`, `galvanised`, `rubber`);
 `look_materials()` adds procedural wear (paint worn through to stainless, rust on the carbon-steel
-frame, grime) for the look renders only: the engine draws its own. The brow lamps use
-`lamp_light`, an emissive material: LIGHT_COLOUR and LIGHT_STRENGTH set it.
+frame, grime) for the look renders only: the engine draws its own. The eye LEDs use
+`lamp_red` and `lamp_blue`, emissive materials.
 
 Built step by step (each a function below) so it can be run piece by piece in an open
 Blender through the MCP server: `setup()`, `torso()`, `head()`, `arms()`, `legs()`,
-`details()`, then `look_materials()`, `stage()`, `render_round(n)` and `render_night(path)`.
+`details()`, then `look_materials()`, `stage()`, and `render_round(n)`.
 """
 
 import math
@@ -33,6 +35,7 @@ import sys
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.path.expanduser(
     "~/JScottGraves/island-walker-macaque/models")
@@ -41,15 +44,17 @@ sys.path.insert(0, HERE)
 NAME = "robot-macaque"
 
 # ---- Colours ----
-# Faded safety orange armour over a gunmetal frame: industrial heritage (lifting gear, hazard
-# paint), readable against the island's greens and the bluish sky, and orange chalks and
-# rusts convincingly.
-ORANGE = (0.50, 0.12, 0.016)
+# Construction-equipment yellow armour (warm, not lemon) over a dark steel frame, with black
+# stencils and hazard stripes and little red warning labels: readable against the island's
+# greens and the bluish sky.
+YELLOW = (0.78, 0.50, 0.004)
 GUNMETAL = (0.075, 0.08, 0.085)
-# Brow work lights: cool white, about 5500 K (linear RGB). Strength is the emission strength of
-# the lamp faces (and scales the night render's projected light).
-LIGHT_COLOUR = (1.0, 0.84, 0.75)
-LIGHT_STRENGTH = 12.0
+STENCIL = (0.035, 0.035, 0.035)   # just above the engine's lens-glass cut (0.03)
+WARNING = (0.45, 0.025, 0.02)
+# The eyes' indicator LEDs (linear RGB) and their emission strength.
+LED_RED = (1.0, 0.04, 0.02)
+LED_BLUE = (0.05, 0.25, 1.0)
+LED_STRENGTH = 8.0
 
 # ---- Stance: joints (x right, y forward, z up), left side; the right mirrors x ----
 SHOULDER = Vector((0.20, 0.28, 0.94))
@@ -86,18 +91,22 @@ def setup():
     C.clear()
     PARTS.clear()
     for key, colour, rough, metal in [
-        ("orange", ORANGE, 0.55, 0.0),
+        ("yellow", YELLOW, 0.55, 0.0),
         ("frame", GUNMETAL, 0.45, 0.6),
         ("steel", (0.30, 0.16, 0.08), 0.75, 0.6),
         ("galv", (0.62, 0.63, 0.64), 0.25, 1.0),
         ("rubber", (0.025, 0.025, 0.025), 0.9, 0.0),
         ("lens", (0.01, 0.012, 0.015), 0.05, 0.0),
-        ("cable", (0.03, 0.03, 0.03), 0.6, 0.0),
-        ("light", (0.8, 0.8, 0.8), 0.1, 0.0),
+        ("cable", (0.025, 0.025, 0.025), 0.85, 0.0),
+        ("led_red", LED_RED, 0.1, 0.0),
+        ("stencil", STENCIL, 0.6, 0.0),
+        ("warning", WARNING, 0.55, 0.0),
+        ("led_blue", LED_BLUE, 0.1, 0.0),
     ]:
-        name = {"orange": "paint_orange", "frame": "paint_gunmetal", "steel": "steel", "galv": "galvanised",
+        name = {"yellow": "paint_yellow", "frame": "paint_gunmetal", "steel": "steel", "galv": "galvanised",
                 "rubber": "rubber", "lens": "paint_lens", "cable": "rubber_cable",
-                "light": "lamp_light"}[key]
+                "led_red": "lamp_red", "stencil": "paint_stencil", "warning": "paint_warning",
+                "led_blue": "lamp_blue"}[key]
         m = bpy.data.materials.new(name)
         m.use_nodes = True
         bsdf = m.node_tree.nodes.get("Principled BSDF")
@@ -105,8 +114,10 @@ def setup():
         bsdf.inputs["Roughness"].default_value = rough
         bsdf.inputs["Metallic"].default_value = metal
         m.diffuse_color = (*colour, 1.0)
+        if key.startswith("led"):
+            bsdf.inputs["Emission Color"].default_value = (*colour, 1.0)
+            bsdf.inputs["Emission Strength"].default_value = LED_STRENGTH
         M[key] = m
-    set_light(LIGHT_COLOUR, LIGHT_STRENGTH)
     for name in ["body", "head", "arms", "legs", "details"]:
         c = bpy.data.collections.new(name)
         bpy.context.scene.collection.children.link(c)
@@ -177,67 +188,20 @@ def hull(bm, points, mat=0):
     return faces
 
 
-def light_bar(bm, centre, rot):
-    """The brow: a work-light bar in place of a brow ridge, the same mass so it still shades
-    the eyes. A gunmetal housing under an orange-painted cap, seven rectangular lamp modules
-    set into its face, each in a steel bezel, and a guard of two rods across the front on end
-    brackets."""
-    L = lambda x, y, z: centre + rot @ Vector((x, y, z))
-    rounded_box(bm, (0.104, 0.026, 0.024), centre, bevel=0.008, rot=rot, mat=1)            # housing
-    rounded_box(bm, (0.110, 0.032, 0.009), L(0, 0.0, 0.024), bevel=0.007, rot=rot, mat=0)  # painted cap
-    for i in range(7):
-        x = -0.081 + 0.027 * i
-        rounded_box(bm, (0.0125, 0.004, 0.0145), L(x, 0.025, -0.002), bevel=0.002, segments=1, rot=rot, mat=6)
-        rounded_box(bm, (0.0100, 0.003, 0.0120), L(x, 0.028, -0.002), bevel=0.0015, segments=1, rot=rot, mat=7)
-    for z in (0.006, -0.010):
-        cylinder(bm, L(-0.100, 0.040, z), L(0.100, 0.040, z), 0.0024, segments=6, mat=3)   # guard rods
-    for x in (-0.100, 0.100):
-        rounded_box(bm, (0.004, 0.008, 0.015), L(x, 0.033, -0.002), bevel=0.0015, segments=1, rot=rot, mat=3)
-
-
-def respirator(bm, skull):
-    """The muzzle: no mouth, a hard faceted breathing mask instead. A gunmetal wedge that
-    narrows to a point at the chin, a raised ridge down its centre, a triangle of steel
-    slats on the front and a round filter can low on each cheek."""
-    o = skull
-    P = lambda x, y, z: o + Vector((x, y, z))
-    hull(bm, [P(0.075, 0.075, -0.025), P(-0.075, 0.075, -0.025),      # top, against the face
-              P(0.045, 0.145, -0.04), P(-0.045, 0.145, -0.04),        # front shoulders
-              P(0, 0.168, -0.045),                                    # nose ridge
-              P(0.062, 0.06, -0.115), P(-0.062, 0.06, -0.115),        # lower back corners
-              P(0.03, 0.125, -0.125), P(-0.03, 0.125, -0.125),        # lower front corners
-              P(0, 0.15, -0.14)], mat=1)                              # chin point
-    # Centre ridge, a raised galvanised spine from the nose to the chin.
-    hull(bm, [P(0.006, 0.166, -0.04), P(-0.006, 0.166, -0.04), P(0, 0.175, -0.05),
-              P(0.005, 0.152, -0.135), P(-0.005, 0.152, -0.135), P(0, 0.158, -0.13)], mat=3)
-    # Vent: vertical slots either side of the ridge, shortening outwards so the grille
-    # makes a downward-pointing triangle; each lies on the mask's front facets.
-    def front(x, z):
-        """A point just proud of the mask's front at (x, z)."""
-        t = (-0.045 - z) / 0.095
-        y = (0.168 - 0.5 * abs(x)) * (1 - t) + (0.15 - 0.83 * abs(x)) * t
-        return P(x, y + 0.002, z)
-    for i in range(3):
-        x = 0.012 + 0.0095 * i
-        top, bottom = -0.058 - 0.008 * i, -0.125 + 0.018 * i
-        for s in (1, -1):
-            tapered(bm, front(s * x, bottom), front(s * x, top), 0.0028, 0.0035, 0.0028, 0.0035,
-                    bevel=0.0012, mat=6, roll=Vector((0, 1, 0)))
-    # Cheek plates: angular slabs hugging the jaw line, flaring slightly at the back.
-    for s in (1, -1):
-        hull(bm, [P(0.062 * s, 0.095, -0.040), P(0.058 * s, 0.075, -0.112), P(0.086 * s, 0.010, -0.050),
-                  P(0.084 * s, -0.005, -0.098), P(0.072 * s, 0.090, -0.044), P(0.068 * s, 0.072, -0.108),
-                  P(0.098 * s, 0.008, -0.056), P(0.100 * s, -0.012, -0.102)], mat=1)
-    # Filter cans, small, low on the mask's lower corners, angled down and out.
-    for s in (1, -1):
-        a = P(0.045 * s, 0.105, -0.11)
-        b = a + Vector((0.02 * s, 0.012, -0.022))
-        cylinder(bm, a, b, 0.021, 0.02, segments=16, mat=1)
-        cylinder(bm, b, b + Vector((0.004 * s, 0.0025, -0.0045)), 0.016, segments=16, mat=6)
-        for k in range(2):
-            t = 0.35 + 0.3 * k
-            cylinder(bm, a.lerp(b, t) - Vector((0.0015 * s, 0, 0.0015)), a.lerp(b, t) + Vector((0.0015 * s, 0, 0.0015)),
-                     0.023, segments=16, mat=3)
+def plated(bm, points, mat=0, bevel=0.006):
+    """A faceted convex solid through the points with its edges chamfered: a bolted plate."""
+    faces = hull(bm, points, mat=mat)
+    edges = list({e for f in faces if f.is_valid for e in f.edges})
+    verts = list({v for e in edges for v in e.verts})
+    # Merge the hull's coplanar triangles into flat plates first, so only real edges bevel.
+    res = bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(2), verts=verts, edges=edges)
+    faces = res["region"]
+    edges = list({e for f in faces if f.is_valid for e in f.edges})
+    res = bmesh.ops.bevel(bm, geom=edges, offset=bevel, segments=1, affect="EDGES", profile=0.5,
+                          clamp_overlap=True)
+    for f in res["faces"]:
+        f.material_index = mat
+    return faces
 
 
 def tapered(bm, a, b, w0, d0, w1, d1, bevel=0.025, roll=Vector((0, 1, 0)), mat=0, inset=(0.0, 0.0)):
@@ -275,6 +239,24 @@ def cylinder(bm, a, b, r0, r1=None, segments=12, mat=0, caps=True):
     for f in {f for v in verts for f in v.link_faces}:
         f.material_index = mat
     return verts
+
+
+def tube(bm, a, b, r_out, r_in, segments=20, mat=0):
+    """A hollow tube from a to b (open through its middle): outer and inner walls and an
+    annulus at each end."""
+    rot = frame_to(a, b, Vector((0, 0, 1)) if abs((b - a).normalized().z) < 0.9 else Vector((0, 1, 0)))
+    rings = []
+    for end in (a, b):
+        for r in (r_out, r_in):
+            rings.append([bm.verts.new(end + rot @ Vector((r * math.cos(2 * math.pi * k / segments),
+                                                           r * math.sin(2 * math.pi * k / segments), 0)))
+                          for k in range(segments)])
+    ao, ai, bo, bi = rings
+    for k in range(segments):
+        j = (k + 1) % segments
+        for quad in ((ao[k], ao[j], bo[j], bo[k]), (bi[k], bi[j], ai[j], ai[k]),   # outer, inner walls
+                     (ai[k], ai[j], ao[j], ao[k]), (bo[k], bo[j], bi[j], bi[k])):  # back, front annulus
+            bm.faces.new(quad).material_index = mat
 
 
 def sphere(bm, centre, radii, segments=16, rings=10, mat=0, rot=None):
@@ -373,22 +355,12 @@ def cable(bm, points, r=0.012, mat=5, segments=6):
         sphere(bm, p, (r, r, r), segments=segments, rings=4, mat=mat)
 
 
-# Material slots used by the parts: 0 orange armour, 1 gunmetal frame, 2 rubber, 3 galvanised
-# (piston rods, bolts), 4 lens, 5 cable, 6 rusty steel.
+# Material slots used by the parts: 0 yellow armour, 1 gunmetal frame, 2 rubber, 3 galvanised
+# (piston rods, bolts), 4 lens, 5 cable, 6 rusty steel, 7 red LED, 8 black stencil paint,
+# 9 red warning paint, 10 blue LED.
 def slots():
-    return [M["orange"], M["frame"], M["rubber"], M["galv"], M["lens"], M["cable"], M["steel"], M["light"]]
-
-
-def set_light(colour=None, strength=None):
-    """The brow lamps' colour and emission strength (one place to change them)."""
-    global LIGHT_COLOUR, LIGHT_STRENGTH
-    LIGHT_COLOUR = colour or LIGHT_COLOUR
-    LIGHT_STRENGTH = LIGHT_STRENGTH if strength is None else strength
-    bsdf = M["light"].node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = (*LIGHT_COLOUR, 1.0)
-    bsdf.inputs["Emission Color"].default_value = (*LIGHT_COLOUR, 1.0)
-    bsdf.inputs["Emission Strength"].default_value = LIGHT_STRENGTH
-    M["light"].diffuse_color = (*LIGHT_COLOUR, 1.0)
+    return [M["yellow"], M["frame"], M["rubber"], M["galv"], M["lens"], M["cable"], M["steel"], M["led_red"],
+            M["stencil"], M["warning"], M["led_blue"]]
 
 
 # ---- Body ----
@@ -440,38 +412,270 @@ def torso():
     part("chest", bm, slots(), C["body"], Vector((0, 0.09, 0.90)), parent="abdomen")
 
 
+def stencil(bm, text, centre, along, normal, size, mat=8):
+    """Stencilled lettering: flat letters `size` tall lying on a surface (facing `normal`,
+    reading along `along`), just proud of it."""
+    n = Vector(normal).normalized()
+    t = Vector(along)
+    t = (t - n * t.dot(n)).normalized()
+    rot = Matrix((t, n.cross(t), n)).transposed()
+    cu = bpy.data.curves.new("_stencil", "FONT")
+    cu.body = text
+    cu.size = size * 1.4
+    cu.align_x = "CENTER"
+    cu.align_y = "CENTER"
+    cu.resolution_u = 2
+    cu.fill_mode = "FRONT"
+    ob = bpy.data.objects.new("_stencil", cu)
+    bpy.context.scene.collection.objects.link(ob)
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    tmp = bmesh.new()
+    tmp.from_mesh(me)
+    bmesh.ops.triangulate(tmp, faces=tmp.faces)
+    vmap = {}
+    for v in tmp.verts:
+        vmap[v] = bm.verts.new(Vector(centre) + rot @ Vector((v.co.x, v.co.y, 0.0012)))
+    for f in tmp.faces:
+        try:
+            nf = bm.faces.new([vmap[v] for v in f.verts])
+            nf.material_index = mat
+        except ValueError:
+            pass
+    tmp.free()
+    bpy.data.objects.remove(ob, do_unlink=True)
+    bpy.data.curves.remove(cu)
+    bpy.data.meshes.remove(me)
+
+
+def flat_poly(bm, centre, rot, points, lift, mat):
+    """A flat polygon (2D points in the frame `rot`, x along and y up the surface) lifted
+    `lift` off the surface at `centre`."""
+    vs = [bm.verts.new(centre + rot @ Vector((x, y, lift))) for x, y in points]
+    f = bm.faces.new(vs)
+    f.material_index = mat
+    return f
+
+
+def clip(poly, w, h):
+    """The polygon clipped to the rectangle |x| ≤ w, |y| ≤ h (Sutherland–Hodgman)."""
+    for axis, limit, sign in ((0, w, 1), (0, w, -1), (1, h, 1), (1, h, -1)):
+        out = []
+        for i, p in enumerate(poly):
+            q = poly[i - 1]
+            pin, qin = sign * p[axis] <= limit, sign * q[axis] <= limit
+            if pin != qin:
+                t = (sign * limit - q[axis]) / (p[axis] - q[axis])
+                out.append((q[0] + (p[0] - q[0]) * t, q[1] + (p[1] - q[1]) * t))
+            if pin:
+                out.append(p)
+        poly = out
+        if not poly:
+            break
+    return poly
+
+
+def hazard(bm, centre, along, normal, length, height, pitch=0.03, mat_plate=0, mat_stripe=8):
+    """A hazard-stripe band: diagonal black stripes on a yellow plate, flat on a surface."""
+    n = Vector(normal).normalized()
+    t = Vector(along)
+    t = (t - n * t.dot(n)).normalized()
+    rot = Matrix((t, n.cross(t), n)).transposed()
+    c = Vector(centre)
+    rounded_box(bm, (length / 2, height / 2, 0.003), c + n * 0.001, bevel=0.0015, segments=1, rot=rot, mat=mat_plate)
+    w, h = length / 2 - 0.002, height / 2 - 0.002
+    x = -w - 2 * h
+    while x < w:
+        poly = clip([(x, -h), (x + pitch / 2, -h), (x + pitch / 2 + 2 * h, h), (x + 2 * h, h)], w, h)
+        if len(poly) >= 3:
+            flat_poly(bm, c, rot, poly, 0.0045, mat_stripe)
+        x += pitch
+
+
+def label(bm, centre, along, normal, w, h, mat=9):
+    """A small warning label: a thin painted plate (red), lettered in black."""
+    n = Vector(normal).normalized()
+    t = Vector(along)
+    t = (t - n * t.dot(n)).normalized()
+    rot = Matrix((t, n.cross(t), n)).transposed()
+    rounded_box(bm, (w / 2, h / 2, 0.0015), Vector(centre) + n * 0.0005, bevel=0.0008, segments=1, rot=rot, mat=mat)
+    for k in range(2):
+        rounded_box(bm, (w * 0.36 - 0.004 * k * 3, h * 0.08, 0.0006), Vector(centre) + n * 0.0022 + rot @ Vector((0, h * (0.12 - 0.3 * k), 0)),
+                    bevel=0, rot=rot, mat=8)
+
+
+def spur_gear(bm, centre, axis, r, width, teeth=14, mat=6):
+    """A spur gear on `axis` through `centre`."""
+    a = Vector(axis).normalized()
+    c = Vector(centre)
+    cylinder(bm, c - a * width / 2, c + a * width / 2, r, segments=teeth * 2, mat=mat)
+    rot = frame_to(c, c + a)
+    for k in range(teeth):
+        ang = 2 * math.pi * k / teeth
+        d = rot @ Vector((math.cos(ang), math.sin(ang), 0))
+        side = a.cross(d)
+        R = Matrix((side, a, d)).transposed()
+        rounded_box(bm, (r * 0.11, width / 2, r * 0.09), c + d * (r + r * 0.07), bevel=r * 0.03, segments=1, rot=R, mat=mat)
+    cylinder(bm, c - a * (width / 2 + 0.006), c + a * (width / 2 + 0.006), r * 0.3, segments=8, mat=3)  # hub
+
+
 def head():
-    """Neck (a ram and cables round a column), the skull with brow, deep-set lens eyes and
-    small round ears, and a faceted respirator muzzle in place of a mouth."""
+    """Exposed mechanical neck (a steel column, a spur gear on a yellow housing at its base,
+    rams and braided hoses), and a chunky faceted head of bolted yellow plates: a segmented
+    crown with a raised ridge and a hazard band, grey temple plates, a dark steel goggle mask
+    with two big exposed camera eyes and tiny indicator LEDs, a long blocky muzzle with a
+    hose port, and round ear housings."""
     bm = bmesh.new()
-    cylinder(bm, NECK_BASE, HEAD_JOINT, 0.05, 0.045, segments=12, mat=1)
-    for k in range(3):
-        t = (k + 0.5) / 3
-        p = NECK_BASE.lerp(HEAD_JOINT, t)
-        cylinder(bm, p - Vector((0, 0.015, 0.012)), p + Vector((0, 0.015, 0.012)), 0.065, segments=12, mat=1)
-    piston(bm, Vector((0, 0.386, 0.915)), Vector((0, 0.546, 1.017)), r=0.015)  # under the column, clear of its rings
+    nb, hj = NECK_BASE, HEAD_JOINT
+    d = (hj - nb).normalized()
+    # Column of vertebra blocks round a steel spine.
+    cylinder(bm, nb - d * 0.03, hj + d * 0.01, 0.028, segments=10, mat=6)
+    for k in range(4):
+        p = nb.lerp(hj, (k + 0.3) / 4)
+        tapered(bm, p - d * 0.011, p + d * 0.011, 0.048, 0.042, 0.048, 0.042, bevel=0.008, mat=1)
+    # The gear at the base, on a yellow housing across the shoulders.
+    housing = nb + Vector((0, -0.02, 0.0))
+    rounded_box(bm, (0.075, 0.045, 0.035), housing, bevel=0.012, mat=0,
+                rot=Matrix.Rotation(math.radians(-25), 3, "X"))
+    bolts(bm, [housing + Vector((x, 0.01, 0.036)) for x in (-0.055, 0.055)], (0, -0.4, 1), r=0.006)
+    spur_gear(bm, housing + Vector((0.085, 0.0, 0.01)), (1, 0, 0), 0.042, 0.016, teeth=16)
+    cylinder(bm, housing + Vector((-0.09, 0, 0.0)), housing + Vector((-0.07, 0, 0.0)), 0.028, segments=12, mat=3)  # drive cap
+    # Rams either side and under, clear of the column.
     for s in (1, -1):
-        cable(bm, [(0.06 * s, 0.33, 1.03), (0.07 * s, 0.42, 1.08), (0.05 * s, 0.50, 1.10)], r=0.011)
+        piston(bm, nb + Vector((0.055 * s, 0.0, -0.02)), hj + Vector((0.05 * s, 0.03, -0.035)), r=0.012)
+    piston(bm, Vector((0, 0.386, 0.915)), Vector((0, 0.546, 1.017)), r=0.014)
+    # Braided hoses from the head down into the chest.
+    for s, dx in ((1, 0.03), (1, 0.075), (-1, 0.03), (-1, 0.07)):
+        cable(bm, [(dx * s, 0.50, 1.05), (dx * s * 1.2, 0.43, 1.0), (dx * s * 1.1, 0.36, 0.96), (dx * s, 0.30, 0.95)],
+              r=0.008)
     part("neck", bm, slots(), C["head"], NECK_BASE, parent="chest")
 
-    skull = Vector((0, 0.56, 1.13))
+    S = Vector((0, 0.56, 1.13))
+    P = lambda x, y, z: S + Vector((x, y, z))
     bm = bmesh.new()
-    sphere(bm, skull + Vector((0, -0.01, 0.01)), (0.12, 0.12, 0.11), segments=24, rings=14, mat=0)  # cranium
-    light_bar(bm, skull + Vector((0, 0.095, 0.035)), Matrix.Rotation(math.radians(-10), 3, "X"))  # brow
-    respirator(bm, skull)
+    # Cranium: a chunky faceted shell of flat plates, square sides, a rounded crown.
+    pts = []
     for s in (1, -1):
-        # Eyes: dark sockets under the brow, a lens with a bright ring.
-        eye = skull + Vector((0.045 * s, 0.095, 0.005))
-        cylinder(bm, eye - Vector((0, 0.03, 0)), eye + Vector((0, 0.008, 0)), 0.026, segments=14, mat=1)
-        cylinder(bm, eye, eye + Vector((0, 0.012, 0)), 0.018, segments=14, mat=4)
-        cylinder(bm, eye + Vector((0, 0.008, 0)), eye + Vector((0, 0.013, 0)), 0.021, 0.019, segments=14, mat=3, caps=False)
-        # Ears: small round discs set back on the sides.
-        ear = skull + Vector((0.115 * s, -0.02, 0.035))
-        cylinder(bm, ear, ear + Vector((0.025 * s, -0.005, 0.005)), 0.035, 0.03, segments=12, mat=0)
-        cylinder(bm, ear + Vector((0.02 * s, 0, 0)), ear + Vector((0.03 * s, 0, 0)), 0.022, segments=12, mat=1)
-    # Crest seam and a sensor stub on the crown.
-    rounded_box(bm, (0.006, 0.09, 0.01), skull + Vector((0, -0.01, 0.10)), bevel=0.004, mat=1)
-    cylinder(bm, skull + Vector((0.04, -0.04, 0.085)), skull + Vector((0.05, -0.05, 0.14)), 0.006, segments=6, mat=3)
+        pts += [(0.085 * s, -0.115, -0.06), (0.06 * s, -0.13, 0.03), (0.05 * s, -0.12, 0.09),
+                (0.112 * s, -0.08, -0.05), (0.112 * s, -0.08, 0.06), (0.112 * s, 0.05, -0.05), (0.112 * s, 0.05, 0.06),
+                (0.075 * s, -0.08, 0.115), (0.075 * s, 0.04, 0.115), (0.03 * s, -0.10, 0.132), (0.03 * s, 0.05, 0.135),
+                (0.10 * s, 0.085, 0.055), (0.05 * s, 0.10, 0.08), (0.075 * s, 0.07, -0.06)]
+    hull(bm, [P(*p) for p in pts], mat=0)
+    # Crown plates: a raised ridge plate front to back, plates either side, dark seams between.
+    arc = [(0.05, 0.13), (0.0, 0.142), (-0.05, 0.138), (-0.095, 0.11), (-0.125, 0.06)]
+    for (y0, z0), (y1, z1) in zip(arc, arc[1:]):
+        a, b = P(0, y0, z0), P(0, y1, z1)
+        tapered(bm, a, b, 0.022, 0.012, 0.022, 0.012, bevel=0.006, mat=0, roll=Vector((0, 0, 1)))
+    for y in (-0.035, 0.02):
+        tapered(bm, P(-0.11, y, 0.07), P(0.11, y, 0.07), 0.003, 0.004, 0.003, 0.004, bevel=0.001, mat=1,
+                roll=Vector((0, 0, 1)), inset=(0.0, 0.0))
+    for s in (1, -1):
+        hull(bm, [P(0.025 * s, -0.09, 0.136), P(0.025 * s, 0.045, 0.139), P(0.072 * s, -0.08, 0.121),
+                  P(0.072 * s, 0.04, 0.121), P(0.027 * s, -0.09, 0.128), P(0.027 * s, 0.045, 0.13),
+                  P(0.07 * s, -0.08, 0.113), P(0.07 * s, 0.04, 0.113)], mat=0)
+        bolts(bm, [P(0.05 * s, y, 0.133) for y in (-0.07, 0.03)], (0.25 * s, 0, 1), r=0.005, h=0.004)
+    # Temple plates: grey steel over the sides, warning text and a little red label.
+    for s in (1, -1):
+        hull(bm, [P(0.11 * s, 0.05, 0.045), P(0.11 * s, -0.008, 0.05), P(0.11 * s, -0.004, -0.048),
+                  P(0.11 * s, 0.052, -0.044), P(0.13 * s, 0.045, 0.04), P(0.13 * s, -0.003, 0.044),
+                  P(0.13 * s, 0.001, -0.042), P(0.13 * s, 0.047, -0.038)], mat=1)
+        stencil(bm, "DANGER", P(0.1305 * s, 0.022, 0.024), (0, s, 0), (s, 0, 0), 0.0065, mat=0)
+        stencil(bm, "HIGH PRESSURE", P(0.1305 * s, 0.022, 0.011), (0, s, 0), (s, 0, 0), 0.0032, mat=0)
+        label(bm, P(0.1305 * s, 0.022, -0.012), (0, s, 0), (s, 0, 0), 0.03, 0.014)
+        bolts(bm, [P(0.13 * s, y, z) for y in (0.004, 0.042) for z in (-0.033, 0.035)], (s, 0, 0), r=0.004, h=0.003)
+    # Proportions from Japanese macaque crania (Yano et al. 2018, bioRxiv 10.1101/467456, their
+    # Fig. 1), with L the length from the back of the skull to the muzzle tip (here 0.41 m):
+    # height from the crown to the tooth row 0.61 L; the muzzle 0.3 L long ahead of the orbits;
+    # the nasal line falling about 58° from between the eyes to the tip at the tooth row; the
+    # muzzle 0.33 L wide at the canines, flaring into the cheeks; orbits each 0.22 L wide either
+    # side of a bridge only 0.03 L wide, their centres 0.23 L below the crown.
+    EYE_Z, EYE_X, EYE_R = 0.04, 0.052, 0.028
+    TOOTH = -0.118          # the tooth row: the muzzle's underside and the jaw's seam
+    # The goggle mask: a faceted dark steel plate across the face from cheek to cheek, its top
+    # edge dipping to a shallow V between the eyes like a furrowed brow (two halves meeting
+    # at the middle, so the V can be concave).
+    for s in (1, -1):
+        mask = [(0.035 * s, 0.128, 0.05), (0.1 * s, 0.112, 0.048), (0.128 * s, 0.075, 0.028),
+                (0.128 * s, 0.06, -0.04), (0.1 * s, 0.1, -0.055), (0.035 * s, 0.12, -0.05),
+                (0.112 * s, 0.02, 0.03), (0.112 * s, 0.02, -0.045), (0.04 * s, 0.06, 0.07),
+                (0, 0.131, 0.032), (0, 0.122, -0.05), (0, 0.06, 0.055), (0, 0.06, -0.05)]   # the middle: the V's point
+        hull(bm, [P(x, y, z + EYE_Z) for x, y, z in mask], mat=1)
+    bolts(bm, [P(0.115 * s, 0.08, z + EYE_Z) for s in (1, -1) for z in (0.02, -0.03)], (0, 1, 0), r=0.004, h=0.003)
+    # The eyes: big camera lenses, close set either side of the nasal bridge, deep in round
+    # housings, LEDs round them.
+    for s in (1, -1):
+        e = P(EYE_X * s, 0.115, EYE_Z)
+        y = Vector((0, 1, 0))
+        R = EYE_R
+        tube(bm, e - y * 0.02, e + y * 0.025, R, 0.775 * R, segments=24, mat=1)            # housing, open at the front
+        cylinder(bm, e - y * 0.018, e - y * 0.012, 0.775 * R, segments=24, mat=6)         # back plate
+        cylinder(bm, e - y * 0.012, e + y * 0.012, 0.7 * R, segments=24, mat=6)           # lens barrel, clear of the housing
+        tube(bm, e + y * 0.012, e + y * 0.015, 0.7 * R, 0.55 * R, segments=24, mat=3)     # bezel
+        cylinder(bm, e + y * 0.0115, e + y * 0.0142, 0.545 * R, segments=24, mat=4)       # glass, inside the bezel
+        for ang, m in ((40, 7), (62, 7), (-35, 10)):
+            a = math.radians(ang if s > 0 else 180 - ang)
+            p = e + Vector((0.8875 * R * math.cos(a), 0.0262, 0.8875 * R * math.sin(a)))  # on the housing's front ring
+            sphere(bm, p, (0.0019, 0.0019, 0.0019), segments=6, rings=4, mat=m)
+    # The muzzle: a deep faceted snout of bolted plates, its top a narrow ridge falling
+    # steeply from between the eyes to a low, broad tip at the tooth row, its sides flaring
+    # back into the cheeks under the eyes. No nose: clean plates. A dark seam along the tooth
+    # row splits it from the jaw block below; a hose port on its left cheek.
+    # Profile: the top ridge runs down from under the goggle plate, then creases and turns
+    # straight down into a vertical front plate to the tooth row. Nothing rises in front of
+    # the lenses. Its upper plates run back under the cheeks into the skull's sides, so the
+    # head reads as one shell.
+    snout = []
+    for s in (1, -1):
+        snout += [(0.02 * s, 0.112, -0.022), (0.03 * s, 0.245, -0.07),                        # top ridge, the crease
+                  (0.05 * s, 0.245, TOOTH), (0.07 * s, 0.2, TOOTH),                          # vertical front plate, canines
+                  (0.076 * s, 0.06, TOOTH), (0.09 * s, 0.06, -0.045), (0.082 * s, 0.13, -0.03),  # cheeks
+                  (0.062 * s, 0.215, -0.075),
+                  (0.108 * s, 0.035, -0.042), (0.104 * s, -0.04, -0.058), (0.08 * s, -0.04, -0.1)]  # flowing back into the skull
+    plated(bm, [P(*p) for p in snout], mat=0, bevel=0.006)
+    seam = []
+    for s in (1, -1):
+        seam += [(0.048 * s, 0.246, TOOTH + 0.001), (0.072 * s, 0.06, TOOTH + 0.001),
+                 (0.046 * s, 0.243, TOOTH - 0.007), (0.07 * s, 0.06, TOOTH - 0.007)]
+    hull(bm, [P(*p) for p in seam], mat=1)
+    jaw = []
+    for s in (1, -1):
+        jaw += [(0.046 * s, 0.242, TOOTH - 0.006), (0.042 * s, 0.236, TOOTH - 0.05), (0.07 * s, 0.11, TOOTH - 0.006),
+                (0.066 * s, 0.13, TOOTH - 0.058), (0.07 * s, 0.0, TOOTH - 0.006), (0.066 * s, 0.0, TOOTH - 0.05),
+                (0.072 * s, -0.02, -0.06), (0.074 * s, 0.03, -0.06)]                             # ramus up to the hinge
+    plated(bm, [P(*p) for p in jaw], mat=0, bevel=0.005)
+    # Bolts down the ridge and along the jaw; the hose port and its two braided hoses looping
+    # back down into the neck.
+    tree = BVHTree.FromBMesh(bm)
+    for x, y in ((0.012, 0.165), (0.016, 0.2)):
+        for s in (1, -1):
+            hit = tree.ray_cast(P(x * s, y, 0.0), Vector((0, 0, -1)))
+            bolts(bm, [hit[0]], hit[1], r=0.004, h=0.003)
+    bolts(bm, [P(0.067 * s, y, TOOTH - 0.03) for s in (1, -1) for y in (0.08, 0.18)], (1, 0, 0), r=0.004, h=0.003)
+    tree = BVHTree.FromBMesh(bm)
+    hit = tree.ray_cast(P(0.3, 0.165, -0.075), Vector((-1, 0, 0)))
+    port, normal = hit[0], hit[1].normalized()
+    cylinder(bm, port - normal * 0.004, port + normal * 0.012, 0.016, segments=12, mat=3)
+    cylinder(bm, port + normal * 0.012, port + normal * 0.016, 0.012, segments=12, mat=6)
+    for k, (dz, dy) in enumerate(((0.005, 0.0), (-0.006, -0.009))):
+        h0 = port + normal * 0.016 + Vector((0, dy, dz))
+        cable(bm, [h0, h0 + Vector((0.012, -0.012, -0.006)), h0 + Vector((0.02 + 0.004 * k, -0.045, -0.03)),
+                   P(0.092 + 0.006 * k, 0.04 + dy, -0.15), P(0.09, -0.03 + dy, -0.15 + 0.008 * k),
+                   P(0.045 - 0.01 * k, -0.09, -0.12)], r=0.0065, segments=8)
+    # Ears: round C-shaped yellow housings with bolts, mechanism inside.
+    for s in (1, -1):
+        c = P(0.124 * s, -0.065, 0.0)
+        ax = Vector((s, 0, 0))
+        cylinder(bm, c - ax * 0.01, c + ax * 0.012, 0.03, segments=16, mat=1)
+        spur_gear(bm, c + ax * 0.014, ax, 0.018, 0.006, teeth=10, mat=6)
+        R = Matrix.Rotation(math.radians(-90 * s), 3, "Y")
+        for k in range(9):
+            a0 = math.radians(-60 + 33 * k)
+            mid = c + ax * 0.012 + Vector((0, 0.042 * math.cos(a0), 0.042 * math.sin(a0)))
+            radial = Vector((0, math.cos(a0), math.sin(a0)))
+            tang = Vector((0, -math.sin(a0), math.cos(a0)))
+            rounded_box(bm, (0.012, 0.0125, 0.0115), mid, bevel=0.004, segments=1,
+                        rot=Matrix((ax, tang, radial)).transposed(), mat=0)
+            if k in (1, 4, 7):
+                bolts(bm, [mid + ax * 0.0125], ax, r=0.0035, h=0.003)
     part("head", bm, slots(), C["head"], HEAD_JOINT, parent="neck")
 
 
@@ -621,6 +825,50 @@ def details():
     part("battery", bm, slots(), C["details"], pack, parent="chest")
 
 
+
+def markings():
+    """Stencils on the body, sparingly, each found on its part's surface by a ray and added
+    to that part: the unit number on both flanks of the chest, a hazard band across the rump
+    and small red warning labels on the left thigh and the right upper arm."""
+    bpy.context.view_layer.update()
+
+    def surface(name, origin, direction):
+        ob = PARTS[name]
+        inv = ob.matrix_world.inverted()
+        hit, loc, normal, _ = ob.ray_cast(inv @ Vector(origin), inv.to_3x3() @ Vector(direction))
+        assert hit, f"no {name} surface from {origin}"
+        return ob, ob.matrix_world @ loc, (ob.matrix_world.to_3x3() @ normal).normalized()
+
+    def add(ob, draw):
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        o = ob.matrix_world.translation
+        draw(bm, o)
+        bm.normal_update()
+        bm.to_mesh(ob.data)
+        bm.free()
+        ob.data.set_sharp_from_angle(angle=math.radians(35))
+
+    for s in (1, -1):
+        ob, p, n = surface("chest", (0.5 * s, 0.21, 0.885), (-s, 0, 0))
+        add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.032))
+        ob, p, n = surface("chest", (0.5 * s, 0.21, 0.835), (-s, 0, 0))
+        add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "MAC-100", p - o, (0, s, 0), n, 0.012))
+    S = Vector((0, 0.56, 1.13))
+    ob, p, n = surface("head", S + Vector((0, -0.5, 0.075)), (0, 1, 0))
+    add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.085, 0.026, pitch=0.022))
+    for s in (1, -1):
+        ob, p, n = surface("head", S + Vector((0.05 * s, -0.025, 0.4)), (0, 0, -1))
+        add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.011))
+    ob, p, n = surface("head", S + Vector((-0.09, 0.5, -0.005)), (0, -1, 0))
+    add(ob, lambda bm, o: stencil(bm, "MAC-100", p - o, (-1, 0, 0), n, 0.0065, mat=0))
+    ob, p, n = surface("pelvis", (0, -0.9, 0.84), (0, 1, 0))
+    add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
+    ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))
+    add(ob, lambda bm, o: label(bm, p - o, (0, 1, 0), n, 0.05, 0.022))
+    ob, p, n = surface("r_upper_arm", (-0.6, 0.255, 0.80), (1, 0, 0))
+    add(ob, lambda bm, o: label(bm, p - o, (0, -1, 0), n, 0.045, 0.02))
+
 def build():
     setup()
     torso()
@@ -628,6 +876,7 @@ def build():
     arms()
     legs()
     details()
+    markings()
 
 
 def triangles():
@@ -641,13 +890,13 @@ def triangles():
 # ---- Look renders ----
 
 def look_materials():
-    """Procedural wear for the look renders. The armour is orange paint over brushed stainless
+    """Procedural wear for the look renders. The armour is yellow paint over brushed stainless
     steel, so where the paint is gone (chipped edges, scuffed tops of the back, brow and
     shoulders, a scatter of random chips) bright stainless shows, and it never rusts. The
     gunmetal frame and fasteners are carbon steel: they get a little rust in their hollows.
     Grime collects in recesses everywhere. Only for these renders: the engine draws its own
     wear."""
-    for key in ("orange", "frame", "steel", "galv"):
+    for key in ("yellow", "stencil", "warning", "frame", "steel", "galv"):
         m = M[key]
         nt = m.node_tree
         nodes, links = nt.nodes, nt.links
@@ -655,7 +904,7 @@ def look_materials():
         base = tuple(bsdf.inputs["Base Color"].default_value)
         rough = bsdf.inputs["Roughness"].default_value
         metal = bsdf.inputs["Metallic"].default_value
-        painted = key == "orange"
+        painted = key in ("yellow", "stencil", "warning")
         carbon = key == "frame"
 
         def node(kind, x, y, **inputs):
@@ -732,10 +981,10 @@ def look_materials():
         # Scuffs: broad worn-through patches on surfaces facing up (top of the back, brow,
         # shoulders, tops of the thighs), where things rub and the sun cooks the paint.
         upness = math_node("MAXIMUM", -1200, 0, up.outputs["Z"], 0.0)
-        scuff = ramp(math_node("MULTIPLY", -1050, 0, upness, blotch.outputs["Fac"]), 0.44, 0.48, -900, 0)
+        scuff = ramp(math_node("MULTIPLY", -1050, 0, upness, blotch.outputs["Fac"]), 0.6, 0.62, -900, 0)
         scuff = math_node("MULTIPLY", -750, 0, scuff, ramp(fine.outputs["Fac"], 0.42, 0.52, -900, -150))
         # Chips: a scatter of small sharp-edged flakes anywhere.
-        chips = ramp(chips_n.outputs["Fac"], 0.665, 0.68, -900, -300)
+        chips = ramp(chips_n.outputs["Fac"], 0.71, 0.72, -900, -300)
         loss = math_node("MAXIMUM", -600, 100, edge, math_node("MAXIMUM", -750, -200, scuff, chips))
         if not painted:
             loss = math_node("MULTIPLY", -450, 100, edge, 0.6)
@@ -751,9 +1000,9 @@ def look_materials():
         links.new(fine.outputs["Color"], b)
         _, f, a, b, chalked = mix_rgba(-300, 500)
         links.new(paint, a)
-        b.default_value = (0.60, 0.36, 0.24, 1.0) if painted else base
-        links.new(ramp(math_node("MULTIPLY", -600, 650, upness, blotch.outputs["Fac"]), 0.3, 0.6, -450, 650, 0.35), f)
-        # Bare metal where the paint is lost: brushed stainless under the orange, worn steel elsewhere.
+        b.default_value = (0.74, 0.58, 0.30, 1.0) if key == "yellow" else base
+        links.new(ramp(math_node("MULTIPLY", -600, 650, upness, blotch.outputs["Fac"]), 0.3, 0.6, -450, 650, 0.2), f)
+        # Bare metal where the paint is lost: brushed stainless under the paint, worn steel elsewhere.
         _, f, a, b, bare = mix_rgba(-150, 400)
         links.new(chalked, a)
         b.default_value = (0.62, 0.61, 0.59, 1.0) if painted else (0.32, 0.31, 0.30, 1.0)
@@ -852,6 +1101,12 @@ def stage():
     camera("cam_night", (2.5, 2.2, 0.8), (0, 1.25, 0.4), lens=26)
     camera("cam_forearm", (0.75, 0.95, 0.55), (0.22, 0.27, 0.33), lens=55)   # left forearm's ram slot
     camera("cam_ankle", (0.75, -0.95, 0.5), (0.19, -0.25, 0.28), lens=55)    # left shank's ram slot
+    camera("cam_eye", (0.15, 1.11, 1.25), (0.02, 0.69, 1.14), lens=100)       # the eyes, close
+    for name, loc, target, scale in (("cam_profile", (2, 0.63, 1.13), (0, 0.63, 1.13), 0.6),   # true side of the head
+                                     ("cam_front", (0, 2.56, 1.13), (0, 0.56, 1.13), 0.45)):   # straight at the face
+        cam = camera(name, loc, target)
+        cam.data.type = "ORTHO"
+        cam.data.ortho_scale = scale
 
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 48
@@ -859,10 +1114,10 @@ def stage():
     scene.render.resolution_x = 960
     scene.render.resolution_y = 720
     scene.render.resolution_percentage = 100
-    scene.view_settings.view_transform = "AgX"
-    scene.view_settings.exposure = -0.9
-    scene.view_settings.look = "AgX - Medium High Contrast" if "AgX - Medium High Contrast" in [
-        i.identifier for i in scene.view_settings.bl_rna.properties["look"].enum_items] else "None"
+    # Khronos PBR Neutral keeps the paint's hue and saturation (AgX bleached the yellow to cream).
+    scene.view_settings.view_transform = "Khronos PBR Neutral"
+    scene.view_settings.look = "None"
+    scene.view_settings.exposure = -0.7
 
 
 def render_round(n, out_dir=os.path.expanduser("~/JScottGraves/macaque-out/model")):
@@ -878,46 +1133,6 @@ def render_round(n, out_dir=os.path.expanduser("~/JScottGraves/macaque-out/model
         bpy.ops.render.render(write_still=True)
         paths.append(p)
     return paths
-
-
-def render_night(path, samples=64):
-    """Dusk: the sun down, a dim blue sky, and the brow lamps throwing a spot of their colour
-    on the ground ahead. Puts the day lighting back afterwards."""
-    scene = bpy.context.scene
-    coll = bpy.data.collections["stage"]
-    sun = bpy.data.objects["sun"]
-    bg = scene.world.node_tree.nodes["Background"]
-    day = (sun.data.energy, bg.inputs["Strength"].default_value, scene.view_settings.exposure,
-           scene.cycles.samples)
-    sun.data.energy = 0.0
-    bg.inputs["Strength"].default_value = 0.0
-    dusk = scene.world.node_tree.nodes.new("ShaderNodeBackground")
-    dusk.inputs["Color"].default_value = (0.018, 0.028, 0.06, 1.0)
-    dusk.inputs["Strength"].default_value = 1.0
-    out = scene.world.node_tree.nodes["World Output"]
-    sky_link = out.inputs[0].links[0].from_socket
-    scene.world.node_tree.links.new(dusk.outputs[0], out.inputs[0])
-    brow = Vector((0, 0.70, 1.165))  # just ahead of the lamp faces
-    ld = bpy.data.lights.new("brow_beam", "SPOT")
-    ld.energy = 28.0 * LIGHT_STRENGTH
-    ld.color = LIGHT_COLOUR
-    ld.spot_size = math.radians(90)
-    ld.spot_blend = 0.6
-    ld.shadow_soft_size = 0.05
-    beam = bpy.data.objects.new("brow_beam", ld)
-    beam.location = brow
-    beam.rotation_euler = (Vector((0, 2.0, 0.0)) - brow).to_track_quat("-Z", "Y").to_euler()
-    coll.objects.link(beam)
-    scene.view_settings.exposure = 0.0
-    scene.cycles.samples = samples
-    scene.camera = bpy.data.objects["cam_night"]
-    scene.render.filepath = path
-    bpy.ops.render.render(write_still=True)
-    bpy.data.objects.remove(beam, do_unlink=True)
-    bpy.data.lights.remove(ld)
-    scene.world.node_tree.links.new(sky_link, out.inputs[0])
-    scene.world.node_tree.nodes.remove(dusk)
-    sun.data.energy, bg.inputs["Strength"].default_value, scene.view_settings.exposure, scene.cycles.samples = day
 
 
 def save(path=os.path.join(HERE, f"{NAME}.blend")):

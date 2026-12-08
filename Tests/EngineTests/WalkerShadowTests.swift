@@ -51,15 +51,28 @@ final class WalkerShadowTests: XCTestCase {
         XCTAssertGreaterThan(mesh.count, 18_000 * 3)
         XCTAssertTrue(mesh.allSatisfy { Int($0.pattern.w) >= 0 && Int($0.pattern.w) < parts })
         let materials = Set(mesh.map { Int($0.position.w) })
-        // Painted (orange and gunmetal), stainless, rusted steel frame, rubber, the light bar
-        // and the eye lenses.
+        // Painted (yellow, gunmetal, black stencils, red labels), stainless, rusted steel frame,
+        // rubber, the eyes' indicator LEDs and their lenses.
         XCTAssertEqual(materials, [10, 11, 4, 7, 12, 13])
         // Standing on its feet, facing +y: toes at the ground, the head forward and highest.
         let z = mesh.map { $0.position.z }
         XCTAssertEqual(Double(z.min() ?? 1), 0, accuracy: 0.01)
         XCTAssertEqual(Double(z.max() ?? 0), 1.27, accuracy: 0.03)
-        let lamp = mesh.filter { $0.position.w == 12 }
-        XCTAssertGreaterThan(Double(lamp.map { $0.position.y }.min() ?? 0), 0.5, "the light bar is on the brow, at the front")
+        // The LEDs: a few tiny red and blue dots round the eyes, on the face.
+        let leds = mesh.filter { $0.position.w == 12 }
+        XCTAssertGreaterThan(Double(leds.map { $0.position.y }.min() ?? 0), 0.6, "the LEDs are on the face")
+        XCTAssertGreaterThan(Double(leds.map { $0.position.z }.min() ?? 0), 1.1, "the LEDs are round the eyes")
+        let colours = leds.map { BuildingRenderer.unpackColour($0.normal.w) }
+        XCTAssertTrue(colours.contains { $0.x > 0.5 && $0.z < 0.2 }, "red LEDs")
+        XCTAssertTrue(colours.contains { $0.z > 0.5 && $0.x < 0.2 }, "blue LEDs")
+        XCTAssertLessThan(leds.count, 1_000, "six tiny dots")
+        // Lens glass only in the eyes: black stencils elsewhere are paint.
+        let lens = mesh.filter { $0.position.w == 13 }
+        XCTAssertGreaterThan(Double(lens.map { $0.position.y }.min() ?? 0), 0.6, "the lenses are in the eyes")
+        // The body is construction yellow: the paint most used is yellow.
+        let paint = mesh.filter { $0.position.w == 10 }.map { BuildingRenderer.unpackColour($0.normal.w) }
+        let yellow = paint.filter { $0.x > 0.7 && $0.y > 0.4 && $0.y < 0.8 && $0.z < 0.1 }
+        XCTAssertGreaterThan(Double(yellow.count) / Double(paint.count), 0.4)
         let rest = WalkerBodyPose(position: SIMD3(3, 4, 5), heading: 0.3)
         var same = rest
         same.parts = Array(repeating: matrix_identity_double4x4, count: parts)
@@ -78,6 +91,8 @@ final class WalkerShadowTests: XCTestCase {
         _ = m.draw(pose: poses[1].1, eye: eye, historyValid: false)
         let d = m.draw(pose: poses[2].1, eye: eye + SIMD3(0.1, 0, 0), historyValid: true)
         XCTAssertEqual(d.info.y, 1)
+        XCTAssertEqual(Double(d.info.z), WalkerBodyRenderer.ledRadiance, accuracy: 1e-6, "the LEDs are always lit")
+        XCTAssertGreaterThan(WalkerBodyRenderer.ledRadiance, 0)
         let mesh = WalkerBodyRenderer.mesh()
         let now = Self.posedMesh(poses[2].1), before = Self.posedMesh(poses[1].1)
         for i in stride(from: 0, to: mesh.count, by: 997) {
