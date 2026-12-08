@@ -18,8 +18,22 @@ import simd
 ///    front faces the equator whichever way the structure is turned: solar panels.
 public struct StructureModel: Sendable {
     public var mesh: BuildingMesh
+    /// The colliders: boxes in the structure's (u, v, up) frame. The walker stands on a low
+    /// one and is walled off by a tall one; each is at least as tall as the drawn parts inside
+    /// its footprint (a tank in its dike's box), so a box drawn short round something tall
+    /// still fends the walker off it.
+    public var boxes: [Collider]
     /// The colliders' footprints in the structure's (u, v) frame.
-    public var colliders: [(lo: SIMD2<Double>, hi: SIMD2<Double>)]
+    public var colliders: [(lo: SIMD2<Double>, hi: SIMD2<Double>)] {
+        boxes.map { (SIMD2($0.lo.x, $0.lo.y), SIMD2($0.hi.x, $0.hi.y)) }
+    }
+
+    public struct Collider: Sendable, Equatable {
+        public var lo: SIMD3<Double>
+        public var hi: SIMD3<Double>
+        public var bottom: Double { lo.z }
+        public var top: Double { hi.z }
+    }
     /// The model's spot lights, in the structure's frame.
     public var lamps: [Lamp] = []
     /// Vertices under SUN_ nodes, and where each such node's origin stands (u, v).
@@ -135,7 +149,7 @@ public struct StructureModel: Sendable {
         let doc: GLTF
         do { doc = try JSONDecoder().decode(GLTF.self, from: json) } catch { throw LoadError.malformed("\(error)") }
         mesh = BuildingMesh()
-        colliders = []
+        boxes = []
 
         func accessor(_ index: Int) throws -> (GLTF.Accessor, Data, Int) {
             guard let acc = doc.accessors?[safe: index], let viewIndex = acc.bufferView,
@@ -214,7 +228,7 @@ public struct StructureModel: Sendable {
             }
             let collider = (node.name ?? "").hasPrefix("COL_")
             let normalMatrix = simd_transpose(simd_inverse(Self.upperLeft(transform)))
-            var lo = SIMD2(Double.infinity, .infinity), hi = -lo
+            var lo = SIMD3(Double.infinity, .infinity, .infinity), hi = -lo
             for prim in gmesh.primitives {
                 guard (prim.mode ?? 4) == 4 else { continue }   // triangles only
                 guard let pi = prim.attributes["POSITION"] else { throw LoadError.malformed("primitive without positions") }
@@ -224,8 +238,8 @@ public struct StructureModel: Sendable {
                 }
                 if collider {
                     for p in positions {
-                        lo = pointwiseMin(lo, SIMD2(p.x, p.y))
-                        hi = pointwiseMax(hi, SIMD2(p.x, p.y))
+                        lo = pointwiseMin(lo, p)
+                        hi = pointwiseMax(hi, p)
                     }
                     continue
                 }
@@ -257,7 +271,17 @@ public struct StructureModel: Sendable {
                     mesh.indices += [first, first + 1, first + 2]
                 }
             }
-            if collider, lo.x <= hi.x { colliders.append((lo, hi)) }
+            if collider, lo.x <= hi.x { boxes.append(Collider(lo: lo, hi: hi)) }
+        }
+        // Each collider as tall as the drawn parts standing in its footprint.
+        for k in boxes.indices {
+            let b = boxes[k]
+            for v in mesh.vertices {
+                let p = SIMD3<Double>(v.position)
+                if p.x > b.lo.x + 1e-6, p.x < b.hi.x - 1e-6, p.y > b.lo.y + 1e-6, p.y < b.hi.y - 1e-6, p.z > boxes[k].hi.z {
+                    boxes[k].hi.z = p.z
+                }
+            }
         }
     }
 

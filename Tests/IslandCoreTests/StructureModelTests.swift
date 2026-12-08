@@ -95,6 +95,32 @@ final class StructureModelTests: XCTestCase {
         XCTAssertGreaterThan(walls.map { $0.distance(u: 10, v: -4) }.min()!, 0.9)
     }
 
+    /// Colliders keep their height: the walker stands on a low one and is walled off by a
+    /// tall one. A collider round drawn parts taller than itself (a tank inside its dike's
+    /// box) is as tall as they are.
+    func testCollidersKeepTheirHeights() throws {
+        // The unit box (glTF y 0…1) lifted 0.5: up 0.5…1.5; the plate's triangle at y 0.2 is
+        // outside its footprint.
+        let model = try StructureModel(glb: glb(material: "concrete", colour: [1, 1, 1, 1], translation: [0, 0.2, 0],
+                                                collider: [10, 0.5, -4]))
+        XCTAssertEqual(model.boxes.count, 1)
+        XCTAssertEqual(model.boxes[0].bottom, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(model.boxes[0].top, 1.5, accuracy: 1e-9)
+        // The plate moved into the box's footprint and up to 3 m: the box stands as tall.
+        let covered = try StructureModel(glb: glb(material: "concrete", colour: [1, 1, 1, 1], translation: [10, 3, -4],
+                                                  collider: [10, 0.5, -4]))
+        XCTAssertEqual(covered.boxes[0].top, 3, accuracy: 1e-6)
+    }
+
+    /// The real models' colliders stand as tall as what they fend the walker off.
+    func testModelCollidersAreTallerThanAHop() throws {
+        for name in ["avgas-tank", "floodlight-pole", "pilot-shack"] {
+            let model = try StructureModel.named(name)
+            XCTAssertFalse(model.boxes.isEmpty, name)
+            for b in model.boxes { XCTAssertGreaterThan(b.top, 1.2, name) }
+        }
+    }
+
     func testMaterialsFromTheirNames() {
         XCTAssertEqual(StructureModel.material(named: "concrete"), .concrete)
         XCTAssertEqual(StructureModel.material(named: "steel.002"), .steel)
