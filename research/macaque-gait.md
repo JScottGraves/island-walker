@@ -193,6 +193,33 @@ joint stays within the macaque's range. The Higurashi & Kumakura Dryad dataset
 couldn't be downloaded: Dryad's file links need a signed-in session or token, so its values
 are not used yet.
 
+## Hops and falls
+
+There's no kinematic study of macaques leaping to scale from, so the hop is built from what
+leaping primates in general are reported to do:
+
+- **Take-off from the hind limbs.** Leaping lemurs (*Eulemur fulvus*) take their peak
+  vertical take-off forces on the hind limbs (SICB abstract, *The kinetics of leaping in
+  strepsirrhine primates*). Mouse lemurs extend hip, knee and then ankle in turn, a
+  proximal-to-distal sequence after a loading countermovement (the stretch–shortening
+  cycle). The robot therefore crouches first, lowering 11 cm and pitching nose up, for
+  0.06 s, plus 0.08 s per metre the hop rises. The hands leave at once; the feet stay planted,
+  pushing, until the body has risen 5 cm.
+- **Forelimbs land first.** In quadrupedal leapers the forelimbs reach the landing before
+  the hind limbs: Goeldi's monkeys do this (Garber et al. 2005). Vertical clingers do the
+  opposite. Lemurs land with higher forces on the forelimbs. In flight the robot tucks its
+  feet up 22 cm, and reaches its hands 16 cm ahead and down for the landing. The trunk is
+  pitched to the flight path (half of it, at most 20°), so the hands touch down about a tenth
+  of the flight before the feet.
+- **Landing absorbed.** The trunk dips 4 cm plus 2.5 cm per m/s of landing speed, at most
+  28 cm, in 0.1 s. It rises back over 0.25 s plus 0.05 s per m/s, with the legs allowed to
+  fold to 30% of their length meanwhile. A landing faster than 6.3 m/s (a fall of about 2 m)
+  keeps the body still for 0.4 s.
+
+A fall that isn't a planned hop (off fly mode, from up to 3 m) spreads the limbs 30% wider
+and reaches them 12 cm down. The trunk turns level with the ground below and the head lifts
+17°.
+
 ## Sources
 
 - J Exp Biol 2026, *Kinematic and kinetic adjustments of Japanese macaques during
@@ -231,3 +258,13 @@ are not used yet.
 - Higurashi Y. & Kumakura H. (2021), *Kinematic gait parameters of terrestrial and arboreal
   locomotion in Japanese macaques*, Dryad, doi 10.5061/dryad.fj6q573tc (CC0); paper: Primates,
   doi 10.1007/s10329-021-00937-3.
+- Garber P.A., Blomquist G.E., Anzenberger G. (2005), *Kinematic analysis of trunk-to-trunk
+  leaping in Callimico goeldii*, Int J Primatol 26: 223–240 (forelimbs land first).
+  https://gregblomquist.gitlab.io/pdfs/Garberetal05ijp-callimicoleaping.pdf
+- *The kinetics of leaping in strepsirrhine primates* (SICB abstract; hind-limb take-off and
+  fore-limb landing forces in *Lemur catta* and *Eulemur fulvus*). https://sicb.org/?p=34611
+- Ogihara N., Kikuchi T., Ishiguro Y., Makishima H., Nakatsukasa M. (2012), *Planar covariation
+  of limb elevation angles during bipedal walking in the Japanese macaque*, J R Soc Interface
+  9: 2181–2190, doi 10.1098/rsif.2012.0026 (bipedal cycle durations 0.85, 0.75, 0.62 s at 3,
+  4, 5 km/h, Fr 0.2–0.6; hip and knee more flexed than a human's).
+  https://pmc.ncbi.nlm.nih.gov/articles/PMC3405744

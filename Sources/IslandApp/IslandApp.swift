@@ -25,7 +25,9 @@ import Walker
 // Esc releases the mouse, a click captures it again (that click only captures; dragging looks
 // while released). G shows the body's state, slope, water depth and speed in the title bar.
 // F toggles fly mode, a debug camera (Space/C up/down, Shift faster); leaving it drops the
-// body to the ground under the camera. [ and ] move the time of day, T lets time run (an hour every 20 s). `--time 16.5` starts at
+// body from up to 3 m onto the ground under the camera. Ledges and gaps up to 1 m are hopped
+// (a crouch, the hind legs pushing off, hands landing first); falls land absorbed, a hard one
+// (over about 2 m) pausing it for a moment. [ and ] move the time of day, T lets time run (an hour every 20 s). `--time 16.5` starts at
 // 16:30 local solar time, `--day N` picks the day of year, `--shadows horizon` skips ray tracing,
 // `--view coast` starts at that snapshot viewpoint (summit, ridge, coast, pali), `--camera X,Y,YAW,PITCH`
 // (metres, degrees) at that spot, and `--flora off` draws no trees. `--cover off` draws no grasses and
@@ -253,11 +255,13 @@ final class Coordinator: NSObject, MTKViewDelegate {
     }
 
     /// Stands the body on the ground at x, y facing yaw, the camera behind it.
-    func place(x: Double, y: Double, yaw: Double, pitch: Double) {
+    /// Puts the body down at (x, y); `drop` (m) above the ground it falls from (leaving fly mode).
+    func place(x: Double, y: Double, yaw: Double, pitch: Double, drop: Double = 0) {
         guard let scene else { return }
         let world = scene.world(near: x, y)
         var b = Body(x: x, y: y, world: world)
         b.heading = yaw
+        b.position.z += drop
         body = b
         let firstPerson = camera.firstPerson
         camera = ChaseCamera(yaw: yaw, pitch: Swift.min(pitch, 0.1) - 0.12)
@@ -308,7 +312,8 @@ final class Coordinator: NSObject, MTKViewDelegate {
                 flyHeight = eye.z + 50
             } else {
                 renderer.prepareGround(x: w.x, y: w.y)
-                place(x: w.x, y: w.y, yaw: w.yaw, pitch: w.pitch)
+                // Dropped from up to 3 m (it lands, absorbing the fall).
+                place(x: w.x, y: w.y, yaw: w.yaw, pitch: w.pitch, drop: Swift.min(3, Swift.max(flyHeight - ground(w.x, w.y) - 2, 0)))
             }
         }
         fWasDown = fDown

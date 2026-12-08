@@ -83,7 +83,7 @@ struct BodyAnimator {
         }
         last = body.position
         let g = gait!.update(dt: dt, position: body.position, heading: body.heading, velocity: body.velocity, ground: ground,
-                             sliding: body.state == .sliding ? 1 : 0)
+                             sliding: body.state == .sliding ? 1 : 0, air: body.air)
         return WalkerBodyPose(position: body.position, heading: body.heading, opacity: opacity, parts: g.parts)
     }
 }

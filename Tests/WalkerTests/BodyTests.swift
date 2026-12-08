@@ -189,8 +189,9 @@ final class BodyTests: XCTestCase {
             if b.position.x > 0.05 { XCTAssertGreaterThan(b.position.z, 0.1) }
         }
         XCTAssertTrue(hopped)
+        // The flight (0.4–0.6 s) after a crouch of up to 0.16 s.
         XCTAssertGreaterThanOrEqual(longest, 0.39)
-        XCTAssertLessThanOrEqual(longest, 0.61)
+        XCTAssertLessThanOrEqual(longest, 0.61 + 0.16)
         XCTAssertGreaterThan(b.position.x, 1)
         XCTAssertEqual(b.position.z, 0.8, accuracy: 1e-6)
     }

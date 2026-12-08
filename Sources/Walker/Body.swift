@@ -100,12 +100,35 @@ public struct Body: Sendable {
         var duration: Double
         /// Extra height of the arc at its middle (m).
         var lift: Double
+        /// The crouch before it leaves the ground (s), held at `from`.
+        var crouch = 0.0
         var elapsed = 0.0
     }
     var hop: Hop?
 
-    /// How far along its hop (0…1), or nil when not hopping.
-    public var hopProgress: Double? { hop.map { Swift.min($0.elapsed / $0.duration, 1) } }
+    /// How far along its hop's flight (0…1), or nil when not hopping (0 while crouching).
+    public var hopProgress: Double? { hop.map { Swift.min(Swift.max($0.elapsed - $0.crouch, 0) / $0.duration, 1) } }
+
+    /// Off the ground, or about to be, for the animation: crouching before a hop (how far
+    /// through the crouch, 0…1), in a hop's flight (how far through it), or falling.
+    public enum Air: Equatable, Sendable {
+        case crouch(Double), flight(Double), fall
+    }
+    public var air: Air? {
+        if let hop {
+            return hop.elapsed < hop.crouch ? .crouch(hop.elapsed / hop.crouch)
+                : .flight(Swift.min((hop.elapsed - hop.crouch) / hop.duration, 1))
+        }
+        return state == .falling ? .fall : nil
+    }
+
+    /// The crouch before a hop: this long (s), and this much longer for a hop a metre up.
+    public static let crouchTime = (least: 0.06, perMetre: 0.08)
+    /// Landing faster than this (m/s, a fall of about 2 m), it stays put this long (s) to recover.
+    public static let hardLanding = 6.3
+    public static let recoveryTime = 0.4
+    /// How long it has left to recover from a hard landing (s).
+    public private(set) var recovering = 0.0
 
     // ---- Moving ----
 
@@ -128,7 +151,12 @@ public struct Body: Sendable {
                        world: WalkerWorld) {
         if var hop {
             hop.elapsed += h
-            let s = Swift.min(hop.elapsed / hop.duration, 1)
+            // Crouched, ready to go.
+            if hop.elapsed < hop.crouch {
+                self.hop = hop
+                return
+            }
+            let s = Swift.min((hop.elapsed - hop.crouch) / hop.duration, 1)
             let flat = hop.from + (hop.to - hop.from) * s
             position = SIMD3(flat.x, flat.y, flat.z + 4 * hop.lift * s * (1 - s))
             if s >= 1 {
@@ -155,6 +183,10 @@ public struct Body: Sendable {
                 let below = world.ground(position.x, position.y, feet: position.z)
                 if position.z <= below {
                     position.z = below
+                    if -verticalSpeed > Body.hardLanding {
+                        recovering = Body.recoveryTime
+                        velocity = .zero
+                    }
                     verticalSpeed = 0
                     state = .walking
                     classify(world)
@@ -165,6 +197,11 @@ public struct Body: Sendable {
         classify(world)
         if state == .sliding {
             slide(h: h, world: world)
+            return
+        }
+        // Recovering from a hard landing: it stays put, turning and starting only once it's done.
+        if recovering > 0 {
+            recovering = Swift.max(recovering - h, 0)
             return
         }
 
@@ -494,7 +531,8 @@ public struct Body: Sendable {
         // Up over the top of what it hops onto (with 10 cm to spare) by the arc's middle,
         // and a little arc however it goes.
         let lift = Swift.max(0.2, top + 0.1 - 0.5 * (from.z + to.z))
-        hop = Hop(from: from, to: to, duration: duration, lift: lift)
+        let crouch = Body.crouchTime.least + Body.crouchTime.perMetre * Swift.min(Swift.max(to.z - from.z, 0), Body.highestHop)
+        hop = Hop(from: from, to: to, duration: duration, lift: lift, crouch: crouch)
         state = .hopping
         verticalSpeed = 0
     }
