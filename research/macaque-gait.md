@@ -126,6 +126,51 @@ model's data within 0.04 of a stride.
 Both would be the way to check the joint-angle curves against real 3D motion once BigMaQ's
 motion sequences are released.
 
+- **Borgognon et al. 2025** (Nature Communications 16; doi 10.1038/s41467-025-61172-8;
+  article CC BY 4.0): two female *Macaca fascicularis*, 3.5–4.6 kg, filmed at 100 fps by 8
+  cameras on a corridor, ladder, stairs, obstacles and a treadmill at 1–5 km/h, with hindlimb
+  markers. Data availability: only the figures' source data come with the paper; the
+  kinematics and 3D keypoints are not in a public repository, and code is "upon request".
+  Not usable for joint-angle curves unless the authors share it.
+
+## What the Leszczyk thesis adds
+
+Leszczyk (2026), *Computational Modeling of Macaque Locomotion From Motion Capture* (TU Wien),
+triangulates 24 DeepLabCut keypoints from Borgognon et al.'s recordings and trains a MuJoCo
+policy to track them. Too heavy to adopt, but four things check this model:
+
+- **Joint limits** (its skeletal model, Appendix A, from CT bone geometry and anatomy):
+  hip flexion −90° to 95° (ab/adduction −20°/30°), knee −95° to 65°, ankle −60° to 45°, toes
+  −85° to 60°; shoulder −90° to 120° (two other axes ±90°, −120°/70°), elbow −120°/15° and
+  −140°/45°, wrist ±90° (deviation ±30°), fingers −90° to 30°; lumbar ±15° a segment,
+  cervical −30° to 20°, the skull −30°/20° and ±45°. `testJointsStayWithinAMacaquesRange`
+  holds every joint inside the larger of each flexion and extension, walking, galloping and up
+  30°. Measured from the modelled stance, the robot's widest turns are: knee 57°, hip 73°,
+  ankle 40°, toes 44°, shoulder 60°, elbow 82°, wrist 61°, spine 3°, neck and head 13°. The
+  thesis gives hip, knee and ankle each 50–60° of motion over a treadmill stride, which
+  matches the robot's knee and is a little more than its hips.
+- **Ground contact** is detected there as an end effector within 0.02 m of the ground,
+  moving with the belt, in runs of at least 20 frames (0.2 s). The model's stance feet sit at
+  0 (no slip above 5 mm) and its swinging feet clear 4 cm or more, so the 0.02 m rule would
+  find the same contacts. The 0.2 s minimum is for a 4 kg macaque at up to 5 km/h. The robot's
+  walking stance lasts about 0.43 s and its swing about 0.31 s; at the 4.5 m/s gallop, a stance
+  is under 0.2 s.
+- **Phase**: its periodic autoencoder describes each motion channel by a frequency,
+  amplitude, offset and phase, with the phase advancing at the frequency while the rest
+  hold. That is how this model works: one stride phase, advancing at the stride frequency,
+  times every limb by its touchdown offset and duty factor.
+- **Treadmill speeds 1–5 km/h** (0.28–1.39 m/s): for a macaque leg of about 0.25 m that is
+  Fr 0.03–0.79. That spans slow walks, the measured walk (Fr 0.31) and into the walk–gallop
+  blend (Fr 0.5–0.9). For the robot (L = 0.75 m) the same Froude numbers are 0.5–2.4 m/s,
+  covering the walk at 1.6 m/s but not the run at 4.5 m/s (Fr 2.75). That is beyond anything
+  recorded on their treadmill.
+
+What changed in the gait from this: nothing needed retuning. It now has a test that every
+joint stays within the macaque's range. The Higurashi & Kumakura Dryad dataset
+(doi:10.5061/dryad.fj6q573tc, CC0; terrestrial hand/foot clearance, hip and shoulder height)
+couldn't be downloaded: Dryad's file links need a signed-in session or token, so its values
+are not used yet.
+
 ## Sources
 
 - J Exp Biol 2026, *Kinematic and kinetic adjustments of Japanese macaques during
@@ -156,3 +201,11 @@ motion sequences are released.
   https://journals.plos.org/plosone/article?id=10.1371%2Fjournal.pone.0101758
 - BigMaQ: https://martinivis.github.io/BigMaQ/ , https://zenodo.org/records/20649324
 - OpenMonkeyStudio: https://www-users.cse.umn.edu/~hspark/oms/data.html
+- Leszczyk J. (2026), *Computational Modeling of Macaque Locomotion From Motion Capture*,
+  Master's thesis, TU Wien. https://repositum.tuwien.at/handle/20.500.12708/227058
+- Borgognon S., Macellari N. et al. (2025), *Regional specialization of movement encoding
+  across the primate sensorimotor cortex*, Nature Communications 16, doi
+  10.1038/s41467-025-61172-8 (PMC12216890).
+- Higurashi Y. & Kumakura H. (2021), *Kinematic gait parameters of terrestrial and arboreal
+  locomotion in Japanese macaques*, Dryad, doi 10.5061/dryad.fj6q573tc (CC0); paper: Primates,
+  doi 10.1007/s10329-021-00937-3.

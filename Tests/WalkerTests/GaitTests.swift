@@ -241,6 +241,44 @@ final class GaitTests: XCTestCase {
             try csv.write(toFile: path, atomically: true, encoding: .utf8)
         }
     }
+
+    /// Each joint turns no further from the modelled stance than a macaque's can bend:
+    /// the limits of the skeletal macaque model in Leszczyk (2026, Appendix A), the largest
+    /// of each joint's flexion and extension (hip 95°, knee 95°, ankle 60°, toes 85°, shoulder
+    /// 120°, elbow 140°, wrist 90°, fingers 90°, lumbar 15° a segment, neck 30°), walking and
+    /// galloping on the flat and up a 30° slope.
+    func testJointsStayWithinAMacaquesRange() throws {
+        let s = try Skeleton.robotMacaque()
+        let limits: [String: Double] = [
+            "thigh": 95, "shank": 95, "foot": 60, "toes": 85, "upper_arm": 120, "forearm": 140, "hand": 90,
+            "fingers": 90, "abdomen": 15, "chest": 15, "neck": 30, "head": 30,
+        ]
+        let slope = tan(30 * Double.pi / 180)
+        var widest: [String: Double] = [:]
+        for (ground, speed) in [(Self.flat, 1.6), (Self.flat, 4.5), ({ (_: Double, y: Double) in y * slope }, 1.6)] {
+            try stride(speed: speed, seconds: 4, ground: ground) { t, _, pose in
+                guard t > 1 else { return }
+                for (k, name) in s.names.enumerated() {
+                    guard let parent = s.parents[k],
+                          let limit = limits.first(where: { name.hasSuffix($0.key) })?.value else { continue }
+                    // The joint's turn: the child's rotation relative to its parent's.
+                    let a = pose.parts[parent], b = pose.parts[k]
+                    let ra = simd_double3x3(SIMD3(a.columns.0.x, a.columns.0.y, a.columns.0.z),
+                                            SIMD3(a.columns.1.x, a.columns.1.y, a.columns.1.z),
+                                            SIMD3(a.columns.2.x, a.columns.2.y, a.columns.2.z))
+                    let rb = simd_double3x3(SIMD3(b.columns.0.x, b.columns.0.y, b.columns.0.z),
+                                            SIMD3(b.columns.1.x, b.columns.1.y, b.columns.1.z),
+                                            SIMD3(b.columns.2.x, b.columns.2.y, b.columns.2.z))
+                    let r = ra.transpose * rb
+                    let trace = r.columns.0.x + r.columns.1.y + r.columns.2.z
+                    let angle = acos(Swift.min(Swift.max((trace - 1) / 2, -1), 1)) * 180 / .pi
+                    widest[name] = Swift.max(widest[name] ?? 0, angle)
+                    XCTAssertLessThan(angle, limit, "\(name) turns \(angle)° at \(speed) m/s")
+                }
+            }
+        }
+        print("widest joint turns:", widest.sorted { $0.key < $1.key }.map { "\($0.key) \(Int($0.value))°" }.joined(separator: ", "))
+    }
 }
 
 private func XCTAssertEqual(_ a: SIMD3<Double>, _ b: SIMD3<Double>, accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {
