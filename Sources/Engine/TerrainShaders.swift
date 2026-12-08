@@ -2069,6 +2069,60 @@ float sharedBuildingSun(texture2d<uint, access::read> surface, depth2d<float, ac
     return first;
 }
 
+// ---- The walker's body in the sun and the lamps (WalkerBodyRenderer) ----
+// Its two boxes (body and head), traced analytically: a slab test is cheaper than any ray
+// into an acceleration structure, and a sphere round both skips nearly every pixel.
+struct WalkerShadow {
+    float4 centre[2];   // box centre (world xyz), 1 if the box is there (w)
+    float4 axisX[2];    // unit axes (xyz) and half extents (w)
+    float4 axisY[2];
+    float4 axisZ[2];
+    float4 bounds;      // a sphere round both: centre (xyz), radius (w; 0 without a body)
+};
+
+// Whether o + d·t for t in (0, tmax) passes through box k.
+bool walkerBoxHit(constant WalkerShadow &w, int k, float3 o, float3 d, float tmax) {
+    float3 rel = o - w.centre[k].xyz;
+    float3 axes[3] = { w.axisX[k].xyz, w.axisY[k].xyz, w.axisZ[k].xyz };
+    float half3[3] = { w.axisX[k].w, w.axisY[k].w, w.axisZ[k].w };
+    float t0 = 0.0, t1 = tmax;
+    for (int i = 0; i < 3; i++) {
+        float p = dot(rel, axes[i]), q = dot(d, axes[i]);
+        if (abs(q) < 1e-6) {
+            if (abs(p) > half3[i]) return false;
+            continue;
+        }
+        float a = (-half3[i] - p) / q, b = (half3[i] - p) / q;
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+        if (t0 > t1) return false;
+    }
+    return true;
+}
+
+bool walkerBoxNear(constant WalkerShadow &w, int k, float3 p, float margin) {
+    float3 rel = p - w.centre[k].xyz;
+    return abs(dot(rel, w.axisX[k].xyz)) < w.axisX[k].w + margin && abs(dot(rel, w.axisY[k].xyz)) < w.axisY[k].w + margin
+        && abs(dot(rel, w.axisZ[k].xyz)) < w.axisZ[k].w + margin;
+}
+
+// 0 where the body stands between p and a light along d (within tmax), else 1. On the body
+// itself (within 4 cm of its boxes) it is left to the shading's facing.
+float walkerVisibility(constant WalkerShadow &w, float3 p, float3 d, float tmax) {
+    if (w.bounds.w <= 0.0) return 1.0;
+    float3 c = w.bounds.xyz - p;
+    float t = clamp(dot(c, d), 0.0, tmax);
+    float3 miss = c - d * t;
+    if (dot(miss, miss) > w.bounds.w * w.bounds.w) return 1.0;
+    for (int k = 0; k < 2; k++) {
+        if (w.centre[k].w > 0.5 && walkerBoxNear(w, k, p, 0.04)) return 1.0;
+    }
+    for (int k = 0; k < 2; k++) {
+        if (w.centre[k].w > 0.5 && walkerBoxHit(w, k, p, d, tmax)) return 0.0;
+    }
+    return 1.0;
+}
+
 // Two passes over the prepass surface. Pass 0 traces the terrain at one pixel per 2×2
 // block (crowns per 4×4). Pass 1 fills in the rest: where the traced pixels around one agree (all lit
 // or all shadowed, on the same surface) it takes their answer, crowns among tree pixels
@@ -2091,6 +2145,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
                       primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
                       const device uchar *structures [[buffer(20), function_constant(kBuildingShadows)]],
                       constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
+                      constant WalkerShadow &walker [[buffer(7)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint2 g = pass == 0u ? gid * 2u : gid;
     uint2 size = uint2(out.get_width(), out.get_height());
@@ -2173,6 +2228,8 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         float shared = pass == 1u ? sharedBuildingSun(surface, depth, out, s, g, size, distance) : -1.0;
         built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
     }
+    // The walker's body, per pixel (with the trees' share: the buildings' is shared over blocks).
+    if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walker, s.p + s.n * 0.02, l, 300.0);
     out.write(float4(visibility, leaves, 0.0, built), g);
 }
 

@@ -200,6 +200,9 @@ public final class TerrainRenderer {
     let buildings: BuildingRenderer?
     /// Native trees and shrubs (nil when drawn without them).
     let flora: FloraRenderer?
+    /// The walker's body, drawn where `walkerPose` puts it (nil: not drawn).
+    let walkerBody: WalkerBodyRenderer
+    public var walkerPose: WalkerBodyPose?
     /// The scattered trees' trunks on the CPU, for the walker (nil without scattered trees).
     public let treeTrunks: TreeTrunks?
     /// Grasses and sedges near the walker (nil with `--cover off` or without community maps).
@@ -448,6 +451,8 @@ public final class TerrainRenderer {
         buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
                                          colorFormat: shadeFormat, depthFormat: depthFormat,
                                          rayTraced: shadows == .rayTraced, structures: structures)
+        walkerBody = try WalkerBodyRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
+                                            depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
         floodlights = Floodlights(structures: structures)
         if !floodlights.lamps.isEmpty {
             if shadows == .rayTraced {
@@ -907,7 +912,8 @@ public final class TerrainRenderer {
             try runUp(to: target, seconds: Double(between) / 60, color: color, eye: eye, forward: forward)
             clock = target
             guard let cmd = queue.makeCommandBuffer() else { throw RendererError.setup("snapshot frame") }
-            encode([cmd], color: color, eye: walked(eye, forward: forward), forward: forward)
+            let shot = framed(eye, forward)
+            encode([cmd], color: color, eye: shot.eye, forward: shot.forward)
             cmd.commit()
             cmd.waitUntilCompleted()
             if ProcessInfo.processInfo.environment["ISLAND_LIP_DEBUG"] != nil { print(ocean.lip.debugSummary()) }
@@ -921,6 +927,20 @@ public final class TerrainRenderer {
     /// at its height above the ground, for checking popping in motion (Snapshots --walk).
     public var walkSpeed: Double = 0
     private var walkStart: Double?
+
+    /// A third-person rig for sequences (Snapshots --third-person): from the seconds since the
+    /// sequence's start, the eye, where it looks and the walker's body. Replaces `walkSpeed`.
+    public var rig: ((Double) -> (eye: SIMD3<Double>, forward: SIMD3<Float>, body: WalkerBodyPose?))?
+
+    /// A sequence frame's camera at the current clock: the rig's (posing the body), else walked.
+    private func framed(_ eye: SIMD3<Double>, _ forward: SIMD3<Float>) -> (eye: SIMD3<Double>, forward: SIMD3<Float>) {
+        if let rig, let start = walkStart {
+            let r = rig(clock - start)
+            walkerPose = r.body
+            return (r.eye, r.forward)
+        }
+        return (walked(eye, forward: forward), forward)
+    }
 
     /// Where a walking sequence's camera is at the current clock.
     private func walked(_ eye: SIMD3<Double>, forward: SIMD3<Float>) -> SIMD3<Double> {
@@ -950,7 +970,8 @@ public final class TerrainRenderer {
             guard let cmd = queue.makeCommandBuffer() else { throw RendererError.setup("snapshot warm-up") }
             for _ in 0..<Swift.min(8, frames - k) {
                 clock = end - Double(frames - k) / 60
-                encode([cmd], color: color, eye: walked(eye, forward: forward), forward: forward)
+                let shot = framed(eye, forward)
+                encode([cmd], color: color, eye: shot.eye, forward: shot.forward)
                 k += 1
             }
             cmd.commit()
@@ -1227,6 +1248,11 @@ public final class TerrainRenderer {
             frame: SIMD4(Float(width), Float(height), Float(frameNumber % 4096), historyValid ? 1 : 0),
             jitter: SIMD4(jitter.x, jitter.y, Float(renderScale), 0))
         setLamps(&u)
+        // The walker's body: this frame's matrices (and last frame's, for its motion) and its
+        // boxes for the sun and lamp rays.
+        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
+        if walkerPose == nil { walkerBody.previous = nil }
+        var walkerShadow = WalkerBodyRenderer.shadow(walkerPose)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
         // 0. Fine detail for the ground the camera has moved over, then this frame's trees on it
@@ -1269,6 +1295,10 @@ public final class TerrainRenderer {
         buildings?.drawPrepass(enc)
         flora?.drawPrepass(enc)
         groundCover?.drawPrepass(enc)
+        if let walkerDraw, walkerDraw.info.x > 0.001 {
+            enc.setDepthStencilState(prepassDepthState)
+            walkerBody.drawPrepass(enc, draw: walkerDraw, motion: targets.motion)
+        }
         // Then the sea, in the same depth and surface buffers, so sun rays, clouds, motion and
         // haze all see the water (and the terrain under it is never shaded: the water shades its
         // floor). It writes its own motion straight into `motion`, the camera's fills in the rest.
@@ -1331,6 +1361,7 @@ public final class TerrainRenderer {
                 var origin = buildings.accelOrigin
                 rays.setBytes(&origin, length: 12, index: 5)
             }
+            rays.setBytes(&walkerShadow, length: MemoryLayout<WalkerBodyRenderer.Shadow>.stride, index: 7)
             // The terrain at one pixel per 2×2 block, then the rest where those disagree.
             var pass: UInt32 = 0
             rays.setBytes(&pass, length: 4, index: 2)
@@ -1349,6 +1380,7 @@ public final class TerrainRenderer {
             enc.setComputePipelineState(lampLightPipeline)
             enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             enc.setTextures([surface, targets.depth, lamp, masks], range: 0..<4)
+            enc.setBytes(&walkerShadow, length: MemoryLayout<WalkerBodyRenderer.Shadow>.stride, index: 7)
             if let buildings, let accel = buildings.accel {
                 enc.setAccelerationStructure(accel, bufferIndex: 4)
                 var origin = buildings.accelOrigin
@@ -1413,6 +1445,9 @@ public final class TerrainRenderer {
         shade.setFragmentBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
         drawTerrain(shade, frame: frameTerrain)
         buildings?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
+        if let walkerDraw, walkerDraw.info.x > 0.001 {
+            walkerBody.drawShading(shade, draw: walkerDraw, skyVisibility: skyVisibility, horizons: horizons)
+        }
         flora?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons,
                            barkRelief: parallax.x > 0 ? barkParallax : .zero)
         groundCover?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)

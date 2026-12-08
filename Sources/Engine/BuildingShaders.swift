@@ -21,7 +21,7 @@ struct BuildingOut {
 };
 
 constant int kBlock = 0, kRoofIron = 1, kCladding = 2, kCastConcrete = 3, kSteel = 4, kPaint = 5, kGalvanised = 6,
-             kRubber = 7, kSolar = 8, kLamp = 9;
+             kRubber = 7, kSolar = 8, kLamp = 9, kWalker = 10;
 
 vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
                                   constant Uniforms &u [[buffer(1)]],
@@ -374,6 +374,10 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
     } else if (material == kRubber) {
         // Black rubber gone grey and crazed in the sun.
         look.albedo = mix(float3(0.03), float3(0.075, 0.075, 0.07), buildingNoise(q / 0.2 + 1.1));
+    } else if (material == kWalker) {
+        // The walker's stand-in body: grey painted metal, satin, a little uneven.
+        look.albedo = float3(0.34, 0.345, 0.35) * (0.93 + 0.1 * buildingNoise(q / 0.5 + 4.2));
+        look.shine = 0.3;
     } else if (material == kCastConcrete) {
         float stain = buildingNoise(q / 1.1 + 6.6);
         look.albedo = float3(0.43, 0.42, 0.39) * (0.8 + 0.3 * stain);
@@ -530,5 +534,104 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         color += u.sunRadiance * (look.shine * fresnel * sunVisibility * pow(saturate(dot(nm, hv)), 48.0) * 6.0 * nDotL);
     }
     return finishSurface(u, skyView, clouds, cloudDistance, color, in.world, in.position.xy);
+}
+
+// ---- The walker's body (WalkerBodyRenderer) ----
+// A small mesh in the body's own frame (x right, y forward, z up; feet at the origin), moved
+// each frame by matrices to camera-relative space: this frame's, and last frame's to last
+// frame's camera, for its own motion vectors (it moves with the camera, so the camera's
+// motion alone would smear it). Shaded as a building (kWalker), its shadows traced
+// analytically (walkerSun).
+struct WalkerDraw {
+    float4x4 model;         // body → camera-relative, this frame
+    float4x4 previous;      // body → last frame's camera-relative, last frame
+    float4 info;            // opacity (1 solid, dithered out below), 1 if last frame's pose is known
+};
+
+struct WalkerPrepassOut {
+    float4 position [[position]];
+    float3 world;
+    float3 relative;
+    float3 normal;
+    float4 now;
+    float4 before;
+};
+
+vertex WalkerPrepassOut walkerPrepassVertex(uint vid [[vertex_id]],
+                                            constant Uniforms &u [[buffer(1)]],
+                                            const device BuildingVertex *vertices [[buffer(2)]],
+                                            constant WalkerDraw &w [[buffer(15)]]) {
+    BuildingVertex v = vertices[vid];
+    float4 local = float4(v.position.xyz, 1.0);
+    float3 relative = (w.model * local).xyz;
+    WalkerPrepassOut o;
+    o.position = u.viewProjection * float4(relative, 1.0);
+    o.world = relative + u.cameraPosition;
+    o.relative = relative;
+    o.normal = (w.model * float4(v.normal.xyz, 0.0)).xyz;
+    o.now = o.position;
+    o.before = w.info.y > 0.5 ? u.previousViewProjection * float4((w.previous * local).xyz, 1.0) : float4(0.0);
+    return o;
+}
+
+vertex BuildingOut walkerShadeVertex(uint vid [[vertex_id]],
+                                     constant Uniforms &u [[buffer(1)]],
+                                     const device BuildingVertex *vertices [[buffer(2)]],
+                                     constant WalkerDraw &w [[buffer(15)]]) {
+    BuildingVertex v = vertices[vid];
+    float3 relative = (w.model * float4(v.position.xyz, 1.0)).xyz;
+    BuildingOut o;
+    o.position = u.viewProjection * float4(relative, 1.0);
+    o.world = relative + u.cameraPosition;
+    o.relative = relative;
+    o.normal = (w.model * float4(v.normal.xyz, 0.0)).xyz;
+    o.pattern = v.pattern.xyz;
+    o.material = int(v.position.w);
+    o.tint = float3(1.0);
+    return o;
+}
+
+uint4 walkerSurfaceTexel(WalkerPrepassOut in) {
+    float3 n = normalize(in.normal);
+    if (dot(n, -in.relative) < 0.0) n = -n;
+    float3 p = in.world;
+    return uint4(as_type<uint>(p.x), as_type<uint>(p.y), as_type<uint>(p.z),
+                 pack_float_to_snorm2x16(octEncode(n)) & ~(kTreeSurface | kImpostorSurface));
+}
+
+void walkerWriteMotion(constant Uniforms &u, WalkerPrepassOut in, texture2d<float, access::write> motion) {
+    float2 m = in.before.w > 1e-3 ? clipToUV(in.before) - unjitteredUV(u, in.now) : float2(0.0);
+    motion.write(float4(m.x, motionWithParity(m.y, uint(u.frame.z) & 1u), 0.0, 0.0), uint2(in.position.xy));
+}
+
+// Dithered out (the camera close to the body): a fixed screen pattern against the opacity.
+bool walkerHidden(constant WalkerDraw &w, float2 pixel) {
+    float d = fract(52.9829189 * fract(dot(floor(pixel), float2(0.06711056, 0.00583715))));
+    return d >= w.info.x;
+}
+
+// Solid: the surface for the sun rays and the body's own motion, written by the fragments
+// left in view (early depth test; the body is drawn last in the prepass but for the sea).
+[[early_fragment_tests]]
+fragment uint4 walkerSurfaceMotion(WalkerPrepassOut in [[stage_in]], constant Uniforms &u [[buffer(1)]],
+                                   texture2d<float, access::write> motion [[texture(10)]]) {
+    walkerWriteMotion(u, in, motion);
+    return walkerSurfaceTexel(in);
+}
+
+[[early_fragment_tests]]
+fragment void walkerMotion(WalkerPrepassOut in [[stage_in]], constant Uniforms &u [[buffer(1)]],
+                           texture2d<float, access::write> motion [[texture(10)]]) {
+    walkerWriteMotion(u, in, motion);
+}
+
+// Fading: dithered, no motion of its own (the camera's stands in).
+fragment uint4 walkerSurfaceFade(WalkerPrepassOut in [[stage_in]], constant WalkerDraw &w [[buffer(15)]]) {
+    if (walkerHidden(w, in.position.xy)) discard_fragment();
+    return walkerSurfaceTexel(in);
+}
+
+fragment void walkerFade(WalkerPrepassOut in [[stage_in]], constant WalkerDraw &w [[buffer(15)]]) {
+    if (walkerHidden(w, in.position.xy)) discard_fragment();
 }
 """
