@@ -40,7 +40,7 @@ public struct WalkerBodyPose: Sendable, Equatable {
 /// buildings (their shading, kWalker: grey painted metal) from a small mesh in its own frame
 /// moved by a matrix each frame; in the depth prepass it writes the surface the sun and lamp
 /// rays trace from and its own motion for the temporal antialiasing; its shadows are traced
-/// analytically from its two boxes (TerrainShaders: walkerVisibility).
+/// from its two rounded boxes (TerrainShaders: walkerVisibility, a march through their distance).
 final class WalkerBodyRenderer {
     /// WalkerDraw in MSL.
     struct Draw {
@@ -56,8 +56,9 @@ final class WalkerBodyRenderer {
         var axisY: (SIMD4<Float>, SIMD4<Float>)
         var axisZ: (SIMD4<Float>, SIMD4<Float>)
         var bounds: SIMD4<Float>
+        var round: (Float, Float)
         static let none = Shadow(centre: (.zero, .zero), axisX: (.zero, .zero), axisY: (.zero, .zero), axisZ: (.zero, .zero),
-                                 bounds: .zero)
+                                 bounds: .zero, round: (0, 0))
     }
 
     /// The body's boxes in its frame: centre, half extents and the rounding of their edges.
@@ -193,6 +194,7 @@ final class WalkerBodyRenderer {
         s.axisY = (parts[0].2, parts[1].2)
         s.axisZ = (parts[0].3, parts[1].3)
         s.bounds = f4((lo + hi) / 2, simd_length(hi - lo) / 2)
+        s.round = (Float(boxes[0].round), Float(boxes[1].round))
         return s
     }
 

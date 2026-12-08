@@ -2078,47 +2078,39 @@ struct WalkerShadow {
     float4 axisY[2];
     float4 axisZ[2];
     float4 bounds;      // a sphere round both: centre (xyz), radius (w; 0 without a body)
+    float round[2];     // the rounding of each box's edges (m)
 };
 
-// Whether o + d·t for t in (0, tmax) passes through box k.
-bool walkerBoxHit(constant WalkerShadow &w, int k, float3 o, float3 d, float tmax) {
-    float3 rel = o - w.centre[k].xyz;
-    float3 axes[3] = { w.axisX[k].xyz, w.axisY[k].xyz, w.axisZ[k].xyz };
-    float half3[3] = { w.axisX[k].w, w.axisY[k].w, w.axisZ[k].w };
-    float t0 = 0.0, t1 = tmax;
-    for (int i = 0; i < 3; i++) {
-        float p = dot(rel, axes[i]), q = dot(d, axes[i]);
-        if (abs(q) < 1e-6) {
-            if (abs(p) > half3[i]) return false;
-            continue;
-        }
-        float a = (-half3[i] - p) / q, b = (half3[i] - p) / q;
-        t0 = max(t0, min(a, b));
-        t1 = min(t1, max(a, b));
-        if (t0 > t1) return false;
-    }
-    return true;
-}
-
-bool walkerBoxNear(constant WalkerShadow &w, int k, float3 p, float margin) {
+// Distance from p to box k, its edges rounded by its radius (the drawn mesh's shape).
+float walkerBoxDistance(constant WalkerShadow &w, int k, float3 p) {
     float3 rel = p - w.centre[k].xyz;
-    return abs(dot(rel, w.axisX[k].xyz)) < w.axisX[k].w + margin && abs(dot(rel, w.axisY[k].xyz)) < w.axisY[k].w + margin
-        && abs(dot(rel, w.axisZ[k].xyz)) < w.axisZ[k].w + margin;
+    float3 half3 = float3(w.axisX[k].w, w.axisY[k].w, w.axisZ[k].w);
+    float3 local = abs(float3(dot(rel, w.axisX[k].xyz), dot(rel, w.axisY[k].xyz), dot(rel, w.axisZ[k].xyz)));
+    float3 q = local - (half3 - w.round[k]);
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - w.round[k];
 }
 
-// 0 where the body stands between p and a light along d (within tmax), else 1. On the body
-// itself (within 4 cm of its boxes) it is left to the shading's facing.
+// 0 where the body stands between p and a light along d (within tmax), else 1: a march
+// through the distance to its two rounded boxes, so the shadow has the drawn body's shape.
+// A box p lies on (a point of the body itself) is left out for p: its facing shades it,
+// but the head still shadows the back and the back the ground beside it.
 float walkerVisibility(constant WalkerShadow &w, float3 p, float3 d, float tmax) {
     if (w.bounds.w <= 0.0) return 1.0;
     float3 c = w.bounds.xyz - p;
-    float t = clamp(dot(c, d), 0.0, tmax);
-    float3 miss = c - d * t;
+    float along = dot(c, d);
+    float3 miss = c - d * clamp(along, 0.0, tmax);
     if (dot(miss, miss) > w.bounds.w * w.bounds.w) return 1.0;
-    for (int k = 0; k < 2; k++) {
-        if (w.centre[k].w > 0.5 && walkerBoxNear(w, k, p, 0.04)) return 1.0;
-    }
-    for (int k = 0; k < 2; k++) {
-        if (w.centre[k].w > 0.5 && walkerBoxHit(w, k, p, d, tmax)) return 0.0;
+    bool use[2];
+    for (int k = 0; k < 2; k++) use[k] = w.centre[k].w > 0.5 && walkerBoxDistance(w, k, p) > 0.015;
+    float t = max(along - w.bounds.w, 0.0), end = min(along + w.bounds.w, tmax);
+    for (int i = 0; i < 48 && t < end; i++) {
+        float3 q = p + d * t;
+        float dist = 1e9;
+        for (int k = 0; k < 2; k++) {
+            if (use[k]) dist = min(dist, walkerBoxDistance(w, k, q));
+        }
+        if (dist < 0.002) return 0.0;
+        t += max(dist, 0.004);
     }
     return 1.0;
 }
