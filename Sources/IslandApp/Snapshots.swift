@@ -29,6 +29,10 @@ import Walker
 /// fades as in the running app). `--sequence N,STEP` renders N frames STEP seconds apart from
 /// each time, history kept as the app keeps it (app-NAME-HHMM-fNNN.png; for motion and flicker).
 /// `--walk V` walks the camera along its view at V m/s through a sequence (for popping).
+/// `--third-person` stands the walker's body at each view's camera and renders the chase
+/// camera behind it (camera yaw = view yaw; with `--walk V` the body walks), and adds the
+/// third-person test views (ThirdPerson.views: tp-lawn, tp-beach, tp-pali, tp-hangar-door,
+/// tp-forest, tp-apron).
 /// Each view's GPU frame time, and its passes timed one by one, are printed and written to timings.csv.
 enum Snapshots {
     static func option(_ name: String) -> String? {
@@ -303,8 +307,16 @@ enum Snapshots {
                 (name: $0.name, camera: GroundView.Camera(x: $0.x, y: $0.y, z: 0, yaw: $0.yaw * .pi / 180, pitch: $0.pitch * .pi / 180),
                  eye: Optional($0.eye))
             } : []
-            let views = viewpoints(height).map { (name: $0.name, camera: $0.camera, eye: Double?.none) } + structureViews()
+            var views = viewpoints(height).map { (name: $0.name, camera: $0.camera, eye: Double?.none) } + structureViews()
                 + cameras() + sea
+            let scene = ThirdPerson.enabled ? WalkerScene(renderer: renderer, structures: IslandSource.structures()) : nil
+            if let scene {
+                views += ThirdPerson.views(renderer: renderer, scene: scene, overview: height, named: views)
+                for v in views where v.name.hasPrefix("tp-") {
+                    print(String(format: "  third-person view %@ at %.1f, %.1f yaw %.0f°", v.name, v.camera.x, v.camera.y,
+                                 v.camera.yaw * 180 / .pi))
+                }
+            }
             for view in views where only?.contains(view.name) ?? true {
                 var c = view.camera
                 renderer.prepareGround(x: c.x, y: c.y)
@@ -329,7 +341,26 @@ enum Snapshots {
                 // Clear of a steep wall beside the eye, as the walker keeps it.
                 c.z = Swift.max(c.z, Walker(x: c.x, y: c.y, ground: renderer.groundHeight).eyeZ(ground: renderer.groundHeight))
                 if let degrees = option("--pitch").flatMap(Double.init) { c.pitch = -degrees * .pi / 180 }
-                let forward = SIMD3<Float>(Float(sin(c.yaw) * cos(c.pitch)), Float(cos(c.yaw) * cos(c.pitch)), Float(sin(c.pitch)))
+                var forward = SIMD3<Float>(Float(sin(c.yaw) * cos(c.pitch)), Float(cos(c.yaw) * cos(c.pitch)), Float(sin(c.pitch)))
+                renderer.walkerPose = nil
+                renderer.rig = nil
+                if let scene {
+                    // The body on the ground at the camera, the chase camera behind it.
+                    let shot = ThirdPerson.shot(c, scene: scene)
+                    c.x = shot.eye.x
+                    c.y = shot.eye.y
+                    c.z = shot.eye.z
+                    forward = shot.forward
+                    renderer.walkerPose = shot.pose
+                    if renderer.walkSpeed != 0 {
+                        renderer.rig = ThirdPerson.rig(from: (shot.body, shot.camera), yaw: view.camera.yaw,
+                                                       speed: renderer.walkSpeed, scene: scene)
+                    }
+                    print(String(format: "  %@: body at %.1f, %.1f, %.2f (%@, slope %.0f°, depth %.2f m), camera %.1f m back",
+                                 view.name, shot.body.position.x, shot.body.position.y, shot.body.position.z,
+                                 shot.body.state.rawValue, shot.body.slope, shot.body.depth,
+                                 simd_distance(shot.eye, shot.body.position + SIMD3(0, 0, ChaseCamera.pivotHeight))))
+                }
                 // nil: the reference sun.
                 for hour in hours.isEmpty ? [nil] : hours.map(Optional.some) {
                     var name = "app-\(view.name)"
