@@ -54,8 +54,8 @@ final class BodyTests: XCTestCase {
         XCTAssertGreaterThan(b.position.x, 1)
     }
 
-    func testClimbsA45DegreeSlopeAtFullSpeed() {
-        let world = ramp(45)
+    func testClimbsA40DegreeSlopeAtFullSpeed() {
+        let world = ramp(40)
         var b = Body(x: 1, y: 0, world: world)
         walk(&b, world, move: SIMD2(1, 0), seconds: 2)
         XCTAssertEqual(b.state, .walking)
@@ -63,14 +63,85 @@ final class BodyTests: XCTestCase {
         XCTAssertEqual(b.position.z, world.terrain(b.position.x, 0), accuracy: 0.05)
     }
 
-    func testScramblesUpA60DegreeSlopeAtHalfSpeed() {
-        let world = ramp(60)
+    /// Scrambling slows with the slope: half the walk at 40°, under a third at 55°.
+    func testScramblesUpA50DegreeSlopeSlowly() {
+        let world = ramp(50)
         var b = Body(x: 1, y: 0, world: world)
         walk(&b, world, move: SIMD2(1, 0), seconds: 2)
         XCTAssertEqual(b.state, .scrambling)
-        XCTAssertEqual(b.speed, Body.walkSpeed * Body.scrambleFactor, accuracy: 0.05)
+        XCTAssertLessThan(b.speed, Body.walkSpeed * 0.45)
+        XCTAssertGreaterThan(b.speed, Body.walkSpeed * 0.3)
         XCTAssertGreaterThan(b.position.x, 1.5)
         XCTAssertEqual(b.position.z, world.terrain(b.position.x, 0), accuracy: 0.05)
+    }
+
+    /// Steeper than 55° it can't climb: it stops at the foot, however it comes at it.
+    func testCantClimbA60DegreeSlope() {
+        let world = ramp(60)
+        for move in [SIMD2(1.0, 0), SIMD2(1, 1) / 2.0.squareRoot()] {
+            var b = Body(x: -3, y: 0, world: world)
+            walk(&b, world, move: move, running: true, seconds: 4)
+            // Coming at it on a slant it slides along its foot, a little way up it.
+            XCTAssertLessThan(b.position.z, move.y == 0 ? 0.4 : 0.6, "moving \(move)")
+            XCTAssertNotEqual(b.state, .sliding)
+        }
+    }
+
+    /// Nor up a face that steep built of steps it could step or hop one at a time.
+    func testStepsAndHopsDontClimbASteepFace() {
+        for (rise, degrees) in [(0.35, 65.0), (0.6, 62.0), (0.9, 65.0)] {
+            let tread = rise / tan(degrees * .pi / 180)
+            let world = WalkerWorld(terrain: { x, _ in x > 0 ? (x / tread).rounded(.up) * rise : 0 })
+            var b = Body(x: -3, y: 0, world: world)
+            walk(&b, world, move: SIMD2(1, 0), seconds: 6)
+            XCTAssertLessThan(b.position.z, rise + 0.01, "\(rise) m steps at \(degrees)°")
+        }
+    }
+
+    /// Nor down one: it stops at the top.
+    func testStopsAtTheTopOfA60DegreeSlope() {
+        let k = tan(60 * Double.pi / 180)
+        let world = WalkerWorld(terrain: { x, _ in -Swift.max(0, x) * k })
+        var b = Body(x: -3, y: 0, world: world)
+        walk(&b, world, move: SIMD2(1, 0), running: true, seconds: 3)
+        XCTAssertGreaterThan(b.position.z, -0.4)
+        XCTAssertNotEqual(b.state, .sliding)
+    }
+
+    /// Put on ground too steep to stand on, it slides back down, facing up it, no faster
+    /// than `slideSpeed`, and gets up at the bottom; it doesn't flicker in and out of sliding.
+    func testSlidesBackDownGroundTooSteepToStandOn() {
+        let k = tan(62 * Double.pi / 180)
+        let world = WalkerWorld(terrain: { x, _ in Swift.max(0, x) * k })
+        var b = Body(x: 6, y: 0, world: world)
+        b.heading = .pi / 2
+        var states: [Body.State] = [], fastest = 0.0
+        for _ in 0..<(8 * 120) {
+            b.update(move: SIMD2(1, 0), running: false, faceTravel: true, yaw: 0, dt: 1.0 / 120, world: world)
+            if states.last != b.state { states.append(b.state) }
+            fastest = Swift.max(fastest, b.speed)
+            if b.state == .sliding { XCTAssertEqual(b.heading, .pi / 2, accuracy: 0.3) }
+        }
+        XCTAssertEqual(states.first, .sliding)
+        XCTAssertEqual(states.filter { $0 == .sliding }.count, 1, "\(states)")
+        XCTAssertLessThanOrEqual(fastest, Body.slideSpeed + 1e-6)
+        XCTAssertGreaterThan(fastest, 1)
+        XCTAssertLessThan(b.position.x, 0.5)
+        XCTAssertNotEqual(b.state, .sliding)
+    }
+
+    /// Between the steepest it climbs and the steepest it stands on, it stands.
+    func testStandsOnA57DegreeSlope() {
+        let world = ramp(57)
+        var b = Body(x: 5, y: 0, world: world)
+        walk(&b, world, move: .zero, seconds: 2)
+        XCTAssertEqual(b.position.x, 5, accuracy: 0.01)
+        XCTAssertNotEqual(b.state, .sliding)
+        // It can't go on up, but can come down.
+        walk(&b, world, move: SIMD2(1, 0), seconds: 2)
+        XCTAssertLessThan(b.position.x, 5.1)
+        walk(&b, world, move: SIMD2(-1, 0), seconds: 2)
+        XCTAssertLessThan(b.position.x, 4.5)
     }
 
     func testA75DegreeSlopeBlocksWithoutJitter() {

@@ -69,7 +69,7 @@ enum ThirdPerson {
 
     /// Test views for the body, found on this island: `tp-lawn` on the airstrip's grass,
     /// `tp-beach` 60 cm deep off a gentle beach, `tp-pali` on a ~60° slope below the cliffs,
-    /// `tp-slope` facing up a ~25° slope near it, `tp-hangar-door` in the hangar's doorway looking in, `tp-forest` among trunks and
+    /// `tp-slope` facing up a ~25° slope near it, `tp-slide` on ~67° ground near it (it slides back down: render a sequence), `tp-hangar-door` in the hangar's doorway looking in, `tp-forest` among trunks and
     /// `tp-apron` on the apron (render it at 21:00 for the lamps).
     static func views(renderer: TerrainRenderer, scene: WalkerScene, overview: Grid,
                       named: [View]) -> [View] {
@@ -130,6 +130,7 @@ enum ThirdPerson {
             let trees = renderer.trunks(x: q.x, y: q.y, radius: 40)
             var best: (x: Double, y: Double, error: Double, uphill: Double)?
             var moderate: (x: Double, y: Double, error: Double, uphill: Double)?
+            var sheer: (x: Double, y: Double, error: Double, uphill: Double)?
             for j in -40...40 {
                 for i in -40...40 {
                     let x = q.x + Double(i) * 0.75, y = q.y + Double(j) * 0.75
@@ -139,6 +140,11 @@ enum ThirdPerson {
                     if error < (best?.error ?? .infinity), ground(x, y) > sea + 1,
                        !trees.contains(where: { hypot($0.x - x, $0.y - y) < 7 }) {
                         best = (x, y, error, atan2(gx, gy))
+                    }
+                    // Ground near 67°, too steep to stand on, for sliding back down.
+                    if abs(slope - 67) < (sheer?.error ?? .infinity), ground(x, y) > sea + 1,
+                       !trees.contains(where: { hypot($0.x - x, $0.y - y) < 7 }) {
+                        sheer = (x, y, abs(slope - 67), atan2(gx, gy))
                     }
                     // A walkable slope near 25° for the gait.
                     let gentle = abs(slope - 25)
@@ -150,6 +156,45 @@ enum ThirdPerson {
             }
             if let b = best { cam("tp-pali", b.x, b.y, yaw: b.uphill, pitch: 0.15) }
             if let b = moderate { cam("tp-slope", b.x, b.y, yaw: b.uphill, pitch: 0.1) }
+            // Ground too steep to stand on (65–69°), for sliding back down: there, or further
+            // up the face.
+            func slopeAt(_ x: Double, _ y: Double) -> Double {
+                let gx = ground(x + 0.5, y) - ground(x - 0.5, y), gy = ground(x, y + 0.5) - ground(x, y - 0.5)
+                return atan((gx * gx + gy * gy).squareRoot()) * 180 / .pi
+            }
+            // (Measured again with the fine ground loaded there: it's gentler than the coarse.)
+            if let b = sheer { renderer.prepareGround(x: b.x, y: b.y) }
+            if sheer.map({ slopeAt($0.x, $0.y) < 59.5 }) ?? true {
+                sheer = nil
+                // The island's steepest overview cells, steepest first, searched round on the
+                // fine ground.
+                var cells: [(i: Int, slope: Double)] = []
+                let w = overview.width, c = overview.cellSize
+                for j in 1..<(overview.height - 1) {
+                    for i in 1..<(w - 1) where Double(overview.values[j * w + i]) > sea + 5 {
+                        let gx = Double(overview.values[j * w + i + 1] - overview.values[j * w + i - 1]) / (2 * c)
+                        let gy = Double(overview.values[(j + 1) * w + i] - overview.values[(j - 1) * w + i]) / (2 * c)
+                        cells.append((j * w + i, gx * gx + gy * gy))
+                    }
+                }
+                cells.sort { $0.slope > $1.slope }
+                search: for cell in cells.prefix(12) {
+                    let cx = (Double(cell.i % w) + 0.5) * c, cy = (Double(cell.i / w) + 0.5) * c
+                    renderer.prepareGround(x: cx, y: cy)
+                    for j in -10...10 {
+                        for i in -10...10 {
+                            let x = cx + Double(i), y = cy + Double(j)
+                            if slopeAt(x, y) >= 60, ground(x, y) > sea + 1,
+                               !renderer.trunks(x: x, y: y, radius: 6).contains(where: { hypot($0.x - x, $0.y - y) < 6 }) {
+                                let gx = ground(x + 0.5, y) - ground(x - 0.5, y), gy = ground(x, y + 0.5) - ground(x, y - 0.5)
+                                sheer = (x, y, 0, atan2(gx, gy))
+                                break search
+                            }
+                        }
+                    }
+                }
+            }
+            if let b = sheer { cam("tp-slide", b.x, b.y, yaw: b.uphill, pitch: 0.1) }
         }
 
         // The hangar's doorway: where the door leaves leave the widest gap, just inside the

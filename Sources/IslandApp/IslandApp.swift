@@ -13,8 +13,10 @@ import Walker
 // `--snapshot DIR` renders the automatic viewpoints offscreen to DIR/app-*.png and exits.
 // Controls (third person, the default): the mouse is captured and turns the chase camera; WASD
 // walk (relative to the camera; the body turns to face its travel), Shift runs, the scroll
-// wheel sets the camera's distance (1.5–8 m). Slopes over 45° are scrambled at half speed,
-// over 70° block; steps up to 0.4 m are climbed, ledges, drops and gaps up to 1 m hopped;
+// wheel sets the camera's distance (1.5–8 m). Slopes over 40° are scrambled (half speed, down
+// to under a third at 55°), over 55° block (up or down); on ground over 58° the body slides
+// back down, scrabbling, until under 50°; steps up to 0.4 m are climbed, ledges, drops and
+// gaps up to 1 m hopped (not up a face steeper than 55° over 2 m);
 // the sea is waded up to 0.9 m deep. V toggles first person (eye in the head, the body
 // following the mouse). Esc releases the mouse, a click captures it again (dragging looks
 // while released). G shows the body's state, slope, water depth and speed in the title bar.

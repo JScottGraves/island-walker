@@ -5,7 +5,11 @@ import Foundation
 /// radius `radius` lying along `heading`, which collides with walls, colliders and trunks.
 ///
 /// The ground ahead decides how it moves, looked at along its travel:
-///  * slopes (over about a metre) up to 45° are walked, 45–70° scrambled at half speed;
+///  * slopes (over about a metre) up to 40° are walked, 40–55° scrambled on all fours at half
+///    the walk slowing to under a third; steeper ones (over a metre ahead, or two for a hop)
+///    it neither climbs nor goes down: it stops at their foot or top, sliding along;
+///  * on ground steeper than 58° (put there, or the ground under it steepening) it slides
+///    back down, facing up the slope, at up to `slideSpeed`, until it is under 50°;
 ///  * a rise steeper than 70° (a step, a ledge, a cliff) is stepped up to 0.4 m, hopped
 ///    up to 1 m, and blocks beyond (the body slides along it);
 ///  * a drop steeper than 70° is stepped down to 0.4 m and hopped down to 1 m; the body stops
@@ -13,7 +17,7 @@ import Foundation
 ///  * water slows it and stops it `deepestWading` deep. No swimming, no jump button.
 public struct Body: Sendable {
     public enum State: String, Sendable {
-        case walking, scrambling, wading, hopping, falling
+        case walking, scrambling, wading, hopping, falling, sliding
     }
 
     /// Feet: x, y and the height of the ground they stand on (m).
@@ -36,14 +40,27 @@ public struct Body: Sendable {
     public static let height = 1.0
     public static let walkSpeed = 1.6
     public static let runSpeed = 4.5
+    /// Scrambling speed, a share of the walk's: this at `walkableSlope`, falling to
+    /// `slowestScramble` at `steepestClimb`.
     public static let scrambleFactor = 0.5
+    public static let slowestScramble = 0.3
+    /// Sliding back down ground too steep to stand on: at most this fast along it (m/s).
+    public static let slideSpeed = 2.5
     public static let acceleration = 10.0
     public static let deceleration = 8.0
     /// Turning towards its travel: the share of the remaining angle closed per second (rate).
     public static let turnRate = 10.0
     public static let gravity = 9.81
     // What it climbs.
-    public static let walkableSlope = 45.0
+    // Slopes (degrees). A person walks up about 30° and scrambles, using their hands, to
+    // 40–45°; the robot on all fours does a little better.
+    public static let walkableSlope = 40.0
+    /// The steepest slope (over a metre ahead; two before a hop) it goes up or down.
+    public static let steepestClimb = 55.0
+    /// Steeper than this under it, it slides back down; it stops sliding under `steadySlope`.
+    public static let slidingSlope = 58.0
+    public static let steadySlope = 50.0
+    /// Steeper than this over a few centimetres is a step's or a ledge's face, not a slope.
     public static let steepestSlope = 70.0
     public static let highestStep = 0.4
     public static let highestHop = 1.0
@@ -134,6 +151,10 @@ public struct Body: Sendable {
             }
         }
         classify(world)
+        if state == .sliding {
+            slide(h: h, world: world)
+            return
+        }
 
         // Turn towards the travel (or the wanted travel, starting off).
         if faceTravel {
@@ -149,7 +170,7 @@ public struct Body: Sendable {
         }
 
         // Speed up or slow down towards the wanted velocity.
-        var factor = state == .scrambling ? Body.scrambleFactor : 1
+        var factor = state == .scrambling ? Body.scrambleFactor(slope: slope) : 1
         factor *= Body.wadingFactor(depth: depth)
         let length = (move * move).sum().squareRoot()
         let wanted = length > 1e-9 ? move / Swift.max(length, 1) * (running ? Body.runSpeed : Body.walkSpeed) * factor
@@ -167,6 +188,9 @@ public struct Body: Sendable {
             guard s > 1e-9 else { break }
             var ahead = probe(direction: velocity / s, reach: s * h, world: world)
             if ahead == .free, let normal = sideBlock(h: h, world: world) { ahead = .blocked(normal: normal) }
+            if case .blocked = ahead {} else if let normal = tooSteep(direction: velocity / s, hop: ahead != .free, world: world) {
+                ahead = .blocked(normal: normal)
+            }
             switch ahead {
             case .free:
                 moveHorizontally(by: velocity * h, world: world)
@@ -186,6 +210,89 @@ public struct Body: Sendable {
         velocity = .zero
     }
 
+    /// Scrambling's share of the walk's speed on a slope of `slope` degrees.
+    public static func scrambleFactor(slope: Double) -> Double {
+        let x = Swift.min(Swift.max((slope - walkableSlope) / (steepestClimb - walkableSlope), 0), 1)
+        return scrambleFactor + (slowestScramble - scrambleFactor) * x
+    }
+
+    /// The ground's slope along `d` (rise over run) over `run` metres ahead of the centre,
+    /// or up to a rise or drop too high to step (a ledge's face, a cliff: the probe's to judge)
+    /// if one comes first; nil if that leaves under half a metre.
+    func gradeAhead(_ d: SIMD2<Double>, run: Double, world: WalkerWorld) -> Double? {
+        let p = SIMD2(position.x, position.y), z = position.z
+        var last = 0.0, reached = 0.0
+        for i in 1...Int((run / Body.probeStep).rounded()) {
+            let q = p + d * (Double(i) * Body.probeStep)
+            let rel = world.ground(q.x, q.y, feet: z + 2 * run) - z
+            if abs(rel - last) > Body.highestStep { break }
+            last = rel
+            reached = Double(i) * Body.probeStep
+        }
+        return reached >= 0.5 ? last / reached : nil
+    }
+
+    /// The normal to slide along if going on along `d` would take it up or down ground
+    /// steeper than `steepestClimb`: over a metre ahead, or two before a hop (so hops and steps
+    /// don't climb a face a ledge at a time). Nil if it may go on.
+    func tooSteep(direction d: SIMD2<Double>, hop: Bool, world: WalkerWorld) -> SIMD2<Double>? {
+        let limit = tan(Body.steepestClimb * .pi / 180)
+        let grade: Double
+        if hop {
+            let q = SIMD2(position.x, position.y) + d * 2
+            grade = (world.ground(q.x, q.y, feet: position.z + 4) - position.z) / 2
+            guard grade > limit else { return nil }
+        } else if let g = gradeAhead(d, run: 1, world: world), abs(g) > limit {
+            grade = g
+        } else {
+            // Nor at a slant: onto ground that steep (over a metre) any higher than here.
+            let q = SIMD2(position.x, position.y) + d * 0.3
+            let e = 0.5
+            let g = SIMD2(world.terrain(q.x + e, q.y) - world.terrain(q.x - e, q.y),
+                          world.terrain(q.x, q.y + e) - world.terrain(q.x, q.y - e))
+            let rise = world.ground(q.x, q.y, feet: position.z + 1) - position.z
+            guard (g * g).sum().squareRoot() > limit, rise > 0.01 else { return nil }
+            grade = rise / 0.3
+        }
+        // Going down off ground already that steep (stood on between `steepestClimb` and
+        // `slidingSlope`) is let be.
+        if grade < 0, slope > Body.steepestClimb { return nil }
+        let p = SIMD2(position.x, position.y) + d * 0.5
+        let e = 0.5
+        let g = SIMD2(world.terrain(p.x + e, p.y) - world.terrain(p.x - e, p.y),
+                      world.terrain(p.x, p.y + e) - world.terrain(p.x, p.y - e))
+        let n = grade > 0 ? -g : g
+        let l = (n * n).sum().squareRoot()
+        if l > 1e-9, (n / l * d).sum() < -0.05 { return n / l }
+        return -d
+    }
+
+    /// Sliding back down: down the slope, faster up to `slideSpeed`, facing up it.
+    mutating func slide(h: Double, world: WalkerWorld) {
+        let x = position.x, y = position.y
+        let g = SIMD2(world.terrain(x + 0.5, y) - world.terrain(x - 0.5, y), world.terrain(x, y + 0.5) - world.terrain(x, y - 0.5))
+        let l = (g * g).sum().squareRoot()
+        guard l > 1e-9 else { state = .walking; return }
+        let down = -g / l
+        let angle = atan(l)
+        // Gravity along the slope less a scrabbling grip.
+        let pull = Body.gravity * (sin(angle) - 0.45 * cos(angle))
+        // (`slideSpeed` along the slope: less across the map.)
+        let along = Swift.min((velocity * down).sum() + Swift.max(pull, 0.5) * cos(angle) * h, Body.slideSpeed * cos(angle))
+        velocity = down * along
+        // Facing up it.
+        let target = atan2(-down.x, -down.y)
+        var diff = (target - heading).truncatingRemainder(dividingBy: 2 * .pi)
+        if diff > .pi { diff -= 2 * .pi } else if diff < -.pi { diff += 2 * .pi }
+        heading += diff * (1 - exp(-Body.turnRate * h))
+        heading = heading.truncatingRemainder(dividingBy: 2 * .pi)
+        if heading < 0 { heading += 2 * .pi }
+        moveHorizontally(by: velocity * h, world: world)
+        let ground = world.ground(position.x, position.y, feet: position.z)
+        let snap = speed * h * tan(Body.steepestSlope * .pi / 180) + 0.02
+        if position.z - ground <= snap { position.z = ground }
+    }
+
     /// Slower the deeper the water: full speed to 10 cm, a third of it at the deepest.
     static func wadingFactor(depth: Double) -> Double {
         1 - 0.65 * Swift.min(Swift.max((depth - 0.1) / (deepestWading - 0.1), 0), 1)
@@ -201,6 +308,8 @@ public struct Body: Sendable {
         depth = world.seaLevel - world.ground(x, y, feet: position.z)
         if depth > 0.1 {
             state = .wading
+        } else if slope > Body.slidingSlope || (state == .sliding && slope > Body.steadySlope) {
+            state = .sliding
         } else if slope > Body.walkableSlope + 0.5 {
             state = .scrambling
         } else {
