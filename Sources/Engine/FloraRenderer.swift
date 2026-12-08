@@ -682,6 +682,14 @@ final class FloraRenderer {
         let oc = origin(canopyCell, canopyCells), os = origin(shrubCell, shrubCells)
         out.append(SIMD4(oc.x, oc.y, os.x, os.y))
         out.append(SIMD4(Float(canopyCells), Float(shrubCells), Float(FloraRenderer.capacity), Float(seed % 65536)))
+        return out + FloraRenderer.scatterTables()
+    }
+
+    /// FloraParams' tables after `counts` (community, canopyShare, shrubShare, plant): the
+    /// densities, cumulative shares and plant sizes the scatter picks with. TreeTrunks picks
+    /// from the same numbers on the CPU.
+    static func scatterTables() -> [SIMD4<Float>] {
+        var out: [SIMD4<Float>] = []
         for e in Communities.table { out.append(SIMD4(Float(e.canopy), Float(e.shrubs), 0, 0)) }
         func cumulative(_ shares: [(plant: Plant, share: Double)]) -> [SIMD4<Float>] {
             var c = [Float](repeating: 0, count: 8)

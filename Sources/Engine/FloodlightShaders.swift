@@ -49,6 +49,7 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
                       texture2d<uint, access::read_write> masks [[texture(3)]],
                       primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
                       constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
+                      constant WalkerShadow &walker [[buffer(7)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint2 g = pass == 0u ? gid * 2u : gid;   // (1: every pixel not traced in pass 0; 2: every one)
     uint2 size = uint2(out.get_width(), out.get_height());
@@ -84,7 +85,8 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
                 traced |= bit;
                 if (isect.intersect(r, buildings).type != intersection_type::none) { hidden |= bit; continue; }
             }
-            seen[i] = 1.0;
+            // The walker's body, per pixel (not in the shared masks).
+            seen[i] = walkerVisibility(walker, s.p + s.n * 0.03, s.n, toLamp, max(dist - kLampClearance, 0.02));
         }
     }
     out.write(half4(seen), g);

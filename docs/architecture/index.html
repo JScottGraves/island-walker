@@ -281,7 +281,7 @@ footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--rule);
 
         <rect x="700" y="215" width="170" height="90" rx="4" style="fill: var(--sheet); stroke: var(--ink-soft)"/>
         <text x="785" y="238" text-anchor="middle" font-size="14" font-weight="700">Walker + input</text>
-        <text x="785" y="256" text-anchor="middle" font-size="11" class="soft">WASD, drag to look, F fly</text>
+        <text x="785" y="256" text-anchor="middle" font-size="11" class="soft">WASD, mouse orbits, V, F fly</text>
         <text x="785" y="271" text-anchor="middle" font-size="11" class="soft">[ ] time · T run time</text>
         <text x="785" y="286" text-anchor="middle" font-size="11" class="soft">ground from level-0 tiles</text>
         <line x1="785" y1="215" x2="785" y2="192" stroke="var(--ink-soft)" stroke-width="1.5" marker-end="url(#ar)"/>
@@ -1202,17 +1202,26 @@ tile name: &lt;level&gt;/&lt;ty&gt;_&lt;tx&gt;.lz4, row 0 south</code></pre>
     <h3>5.8 Walker and controls</h3>
     <div class="two">
       <div class="prose">
-        <p><code>Walker</code> stores a position in Double metres, feet height, yaw and pitch. Walking is 1.4 m/s, running 4 m/s; a step is refused if it would climb steeper than 1:1. Its feet sit on the fine-detail surface where it exists (<a href="#detail">§5.4</a>). Eye height is 1.7 m. Fly mode (F) moves at 60 m/s, 400 with Shift, and never goes below 2 m over the ground. The app starts on the island's highest point, or with <code>--view coast</code> (or summit, ridge, pali) at that snapshot viewpoint.</p>
-        <p>The title bar is the debug overlay: time of day, GPU ms, nodes drawn, resident tiles and tiles still loading.</p>
+        <p><b>Third person</b> is the default. <code>Body</code> (<code>Sources/Walker/Body.swift</code>) is a 0.4 m-radius capsule, 1 m tall, its feet in Double metres on the fine-detail surface (<a href="#detail">§5.4</a>). It walks at 1.6 m/s and runs at 4.5, accelerating at 10 m/s². Slopes up to 45° are walked, 45–70° scrambled at half speed, steeper ones block and the body slides along them. Steps up to 0.4 m are climbed in stride; ledges up to 1 m are hopped up, drops up to 1 m hopped down and gaps under 1 m hopped across, each in a 0.4–0.6 s arc. Higher drops stop it at the edge. In the sea it wades, slower the deeper, and stops at 0.9 m.</p>
+        <p><b>Collision</b> (<code>WalkerWorld</code>): the hangar's walls as segments, Blender models' <code>COL_</code> boxes with their heights (a low one is stood on, a tall one blocks; each box's top is raised to the model's geometry inside it), and tree trunks. The trunks come from <code>TreeTrunks</code>, a CPU copy of the GPU scatter's hash, biome sampling and plant pick, so the trunk the body bumps into is the one drawn (<code>TreeTrunkTests</code> checks it against the kernel over 262,144 cells). Grass and shrubs don't block.</p>
+        <p><b>Camera</b> (<code>ChaseCamera</code>): 3.5 m behind a pivot 1.6 m up and 0.4 m right of the feet; the mouse orbits it and the scroll wheel sets 1.5–8 m. Its position follows on a spring, and while running without mouse input it swings in behind. It is pulled in fast (eased out slowly) by the ground, walls, colliders and trunks, and the body dithers out when the camera comes within 1 m. V blends over 0.3 s to first person, the eye in the head 1 m up, the body then following the mouse.</p>
+        <p><b>The stand-in body</b> (<code>WalkerBodyRenderer</code>) is two rounded boxes of grey painted metal drawn through the buildings' shading path. It writes its own motion vectors in the prepass, and <code>sunShadow</code> and <code>lampLight</code> trace a ray against its two boxes per pixel, so it casts sun shadows and blocks the floodlights. <code>--third-person</code> snapshots stand it at each view with the chase camera behind, and add the test views tp-lawn, tp-beach, tp-pali, tp-hangar-door, tp-forest and tp-apron.</p>
+        <p>Fly mode (F) is a debug camera at 60 m/s, 400 with Shift, never below 2 m over the ground; leaving it drops the body to the ground under the camera. The app starts on the island's highest point, or with <code>--view coast</code> (or summit, ridge, pali) at that snapshot viewpoint. The mouse is captured at start; Esc releases it and a click captures it again.</p>
+        <p>The title bar is the debug overlay: time of day, GPU ms, nodes drawn, resident tiles and tiles still loading. G swaps it for the body's state (walking, scrambling, wading, hopping, falling), slope, water depth, speed and the camera's distance.</p>
       </div>
       <div class="tablewrap">
         <table>
           <thead><tr><th>Key</th><th>Does</th></tr></thead>
           <tbody>
-            <tr><td><kbd>W A S D</kbd></td><td>walk</td></tr>
+            <tr><td><kbd>W A S D</kbd></td><td>walk, relative to the camera</td></tr>
             <tr><td><kbd>Shift</kbd></td><td>run / fly fast</td></tr>
-            <tr><td>drag</td><td>look</td></tr>
-            <tr><td><kbd>F</kbd></td><td>toggle fly; <kbd>Space</kbd>/<kbd>C</kbd> up/down</td></tr>
+            <tr><td>mouse</td><td>orbit the camera (look, in first person); drag while released</td></tr>
+            <tr><td>scroll</td><td>camera distance, 1.5–8 m</td></tr>
+            <tr><td><kbd>V</kbd></td><td>first / third person</td></tr>
+            <tr><td><kbd>Esc</kbd> / click</td><td>release / capture the mouse</td></tr>
+            <tr><td><kbd>G</kbd></td><td>body state in the title bar</td></tr>
+            <tr><td><kbd>F</kbd></td><td>toggle fly (debug); <kbd>Space</kbd>/<kbd>C</kbd> up/down</td></tr>
+            <tr><td><kbd>R</kbd></td><td>to the airstrip, on foot</td></tr>
             <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>scrub time, 1.5 h per second</td></tr>
             <tr><td><kbd>T</kbd></td><td>let time run, 1 h per 20 s</td></tr>
           </tbody>
@@ -1328,7 +1337,7 @@ tile name: &lt;level&gt;/&lt;ty&gt;_&lt;tx&gt;.lz4, row 0 south</code></pre>
         <tr><td>4.2 LOD and streaming</td><td><span class="pill ok">done</span></td><td>CDLOD with morphing, tile cache + page table (instead of sparse textures and mesh shaders)</td></tr>
         <tr><td>4.3 Shading</td><td><span class="pill part">partial</span></td><td>Hillaire sky, aerial perspective, RT + horizon shadows, flat water. Procedural albedo only: no texture layers, triplanar or moisture-driven materials.</td></tr>
         <tr><td>Time of day, clouds (added)</td><td><span class="pill ok">done</span></td><td>Moving sun, trade-wind clouds with shadows</td></tr>
-        <tr><td>4.4 Walker</td><td><span class="pill part">basic</span></td><td>Slope limit and fly mode; no capsule, step-up or sliding</td></tr>
+        <tr><td>4.4 Walker</td><td><span class="pill part">milestone 1</span></td><td>Third-person body: capsule, steps, hops, scramble, wading, collisions, chase camera, stand-in mesh; no animation yet</td></tr>
         <tr><td>Debug overlay</td><td><span class="pill part">basic</span></td><td>Title bar: time, GPU ms, nodes, tiles</td></tr>
         <tr><td>Native vegetation (added)</td><td><span class="pill part">trees done</span></td><td>Biome bake, six tree and shrub species, eight-view impostors with timed LOD fades, shadow-mapped tree shadows, per-community ground textures (§5.9). Far forest to the horizon: stand patches to 2.5 km, canopy shading beyond, photo-guided pali walls, occlusion culling (PR #38). Native grasses and sedges near the walker (PR #44); ferns, uluhe and walker trails still to come.</td></tr>
         <tr><td>Man-made structures (added)</td><td><span class="pill part">airstrip done</span></td><td>Site planner and grading in the bake, structure map at runtime (§3.9, §5.10). One abandoned paved airstrip per island, on all three seeds and Oʻahu. Props (windsock, hangar, apron) next; more structure types to follow.</td></tr>

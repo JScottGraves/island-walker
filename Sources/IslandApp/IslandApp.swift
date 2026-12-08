@@ -11,15 +11,22 @@ import Walker
 // Launch with `swift run -c release IslandApp [path/to/island.bundle | path/to/height.r32]`.
 // With a bundle or .r32 from islandgen it shows that island; otherwise it bakes a quick 512² one.
 // `--snapshot DIR` renders the automatic viewpoints offscreen to DIR/app-*.png and exits.
-// Controls: WASD walk, Shift run, drag to look, F toggles fly mode, Space/C up/down in fly mode,
-// [ and ] move the time of day, T lets time run (an hour every 20 s). `--time 16.5` starts at
+// Controls (third person, the default): the mouse is captured and turns the chase camera; WASD
+// walk (relative to the camera; the body turns to face its travel), Shift runs, the scroll
+// wheel sets the camera's distance (1.5–8 m). Slopes over 45° are scrambled at half speed,
+// over 70° block; steps up to 0.4 m are climbed, ledges, drops and gaps up to 1 m hopped;
+// the sea is waded up to 0.9 m deep. V toggles first person (eye in the head, the body
+// following the mouse). Esc releases the mouse, a click captures it again (dragging looks
+// while released). G shows the body's state, slope, water depth and speed in the title bar.
+// F toggles fly mode, a debug camera (Space/C up/down, Shift faster); leaving it drops the
+// body to the ground under the camera. [ and ] move the time of day, T lets time run (an hour every 20 s). `--time 16.5` starts at
 // 16:30 local solar time, `--day N` picks the day of year, `--shadows horizon` skips ray tracing,
 // `--view coast` starts at that snapshot viewpoint (summit, ridge, coast, pali), `--camera X,Y,YAW,PITCH`
 // (metres, degrees) at that spot, and `--flora off` draws no trees. `--cover off` draws no grasses and
 // sedges; `--cover-range M` (default 50) and `--cover-density X` (default 1) tune them.
 // `--parallax off` draws the ground textures, the near trunks' bark and the block walls' joints flat; P toggles that live (ISLAND_PARALLAX
 // and ISLAND_BARK_PARALLAX tune them). `--bark-parallax off` flattens only the bark.
-// R puts the walker on the airstrip, on the centreline short of the runway looking down it (on foot).
+// R puts the body on the airstrip, on the centreline short of the runway looking down it (on foot).
 // `--view airstrip` (or `--camera airstrip`) starts at the runway's threshold looking down it; `--structures off`
 // draws the island as if it had none (its heights stay graded), `--models off` without the Blender models they name; `--lamps off|hps|lps` keeps the
 // apron floodlight dark or swaps its sodium lamps (high or low pressure); `--upkeep 1` keeps structures whose bundle doesn't say
@@ -72,28 +79,79 @@ final class InputMTKView: MTKView {
     var keys = Set<UInt16>()
     var shift = false
     var lookDelta = SIMD2<Double>(0, 0)
+    /// Scroll since the last frame (points; positive: towards the user, pulling the camera in).
+    var scroll = 0.0
+    /// The mouse is hidden and held still while it turns the camera; Esc lets it go.
+    private(set) var captured = false
 
     override var acceptsFirstResponder: Bool { true }
+
+    func capture() {
+        guard !captured, window?.isKeyWindow == true else { return }
+        captured = true
+        NSCursor.hide()
+        CGAssociateMouseAndMouseCursorPosition(0)
+    }
+
+    func release() {
+        guard captured else { return }
+        captured = false
+        CGAssociateMouseAndMouseCursorPosition(1)
+        NSCursor.unhide()
+    }
+
+    @objc func windowResigned(_ note: Notification) { release() }
+
     override func viewDidMoveToWindow() {
         window?.makeFirstResponder(self)
+        window?.acceptsMouseMovedEvents = true
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResigned),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+            // Captured from the start, once the window is in front.
+            DispatchQueue.main.async { [weak self] in self?.capture() }
+        }
         // `--screen N`: fill that screen's visible area, for comparing displays.
         if let window, let n = Snapshots.option("--screen").flatMap(Int.init), NSScreen.screens.indices.contains(n) {
             DispatchQueue.main.async { window.setFrame(NSScreen.screens[n].visibleFrame, display: true) }
         }
     }
-    override func keyDown(with event: NSEvent) { keys.insert(event.keyCode) }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { release(); return }  // Esc
+        keys.insert(event.keyCode)
+    }
     override func keyUp(with event: NSEvent) { keys.remove(event.keyCode) }
     override func flagsChanged(with event: NSEvent) { shift = event.modifierFlags.contains(.shift) }
+    override func mouseDown(with event: NSEvent) {
+        if !captured { capture() }
+    }
+    override func mouseMoved(with event: NSEvent) {
+        if captured { lookDelta += SIMD2(Double(event.deltaX), Double(event.deltaY)) }
+    }
     override func mouseDragged(with event: NSEvent) {
         lookDelta += SIMD2(Double(event.deltaX), Double(event.deltaY))
+    }
+    override func scrollWheel(with event: NSEvent) {
+        // Trackpads report points, wheels lines.
+        scroll += Double(event.scrollingDeltaY) * (event.hasPreciseScrollingDeltas ? 1 : 10)
     }
 }
 
 final class Coordinator: NSObject, MTKViewDelegate {
     var renderer: TerrainRenderer?
+    /// The fly camera (F), and before the body is placed where it starts.
     var walker: Walker?
+    /// The walker's body and the camera that follows it (third person, or first with V).
+    var body: Body?
+    var camera = ChaseCamera(yaw: 0, pitch: -0.12)
+    var scene: WalkerScene?
+    var debugOverlay = false
+    var vWasDown = false
+    var gWasDown = false
     var flying = false
     var flyHeight = 0.0
+    /// The chase camera's eye last frame (where F starts flying from).
+    var lastEye: SIMD3<Double>?
     var lastTime = CACurrentMediaTime()
     var fWasDown = false
     var tWasDown = false
@@ -101,14 +159,6 @@ final class Coordinator: NSObject, MTKViewDelegate {
     var rWasDown = false
     /// Where R puts the walker: the `airstrip` snapshot view, read from the bundle once.
     lazy var airstripView = Snapshots.structureViews().first { $0.name == "airstrip" }
-    /// The buildings' walls, which the walker can't walk through: the hangar's, and round the
-    /// colliders of structures modelled in Blender.
-    lazy var buildingWalls: [(structure: Structure, walls: [BuildingWall])] =
-        IslandSource.structures().compactMap { s in
-            if let hangar = Hangar(s) { return (s, hangar.walls()) }
-            if let model = try? StructureModel(s) { return (s, model.walls()) }
-            return nil
-        }
     var savedParallax: Float = 1
     /// Local solar time of day and day of year; the sun follows them.
     var hour = 9.5
@@ -125,7 +175,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
     // macOS virtual key codes
     let kW: UInt16 = 13, kA: UInt16 = 0, kS: UInt16 = 1, kD: UInt16 = 2
     let kF: UInt16 = 3, kSpace: UInt16 = 49, kC: UInt16 = 8
-    let kP: UInt16 = 35, kR: UInt16 = 15
+    let kP: UInt16 = 35, kR: UInt16 = 15, kV: UInt16 = 9, kG: UInt16 = 5
     let kT: UInt16 = 17, kLeftBracket: UInt16 = 33, kRightBracket: UInt16 = 30
 
     func attach(_ view: InputMTKView) {
@@ -153,6 +203,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
             print("renderer failed: \(error)")
             return
         }
+        if let renderer { scene = WalkerScene(renderer: renderer, structures: IslandSource.structures()) }
         hour = Snapshots.option("--time").flatMap { Double($0) } ?? hour
         day = Snapshots.option("--day").flatMap { Int($0) } ?? day
         guard let overview = try? tiles.grid(level: tiles.overviewLevel()) else { return }
@@ -175,6 +226,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
                 w.z = flyHeight
             }
             walker = w
+            if !flying { place(x: w.x, y: w.y, yaw: w.yaw, pitch: w.pitch) }
             return
         }
         var best = 0
@@ -183,19 +235,25 @@ final class Coordinator: NSObject, MTKViewDelegate {
         let sy = (Double(best / overview.width) + 0.5) * overview.cellSize
         renderer?.prepareGround(x: sx, y: sy)
         walker = Walker(x: sx, y: sy, ground: ground)
+        place(x: sx, y: sy, yaw: 0, pitch: -0.12)
+    }
+
+    /// Stands the body on the ground at x, y facing yaw, the camera behind it.
+    func place(x: Double, y: Double, yaw: Double, pitch: Double) {
+        guard let scene else { return }
+        let world = scene.world(near: x, y)
+        var b = Body(x: x, y: y, world: world)
+        b.heading = yaw
+        body = b
+        let firstPerson = camera.firstPerson
+        camera = ChaseCamera(yaw: yaw, pitch: Swift.min(pitch, 0.1) - 0.12)
+        camera.firstPerson = firstPerson
     }
 
     func ground(_ x: Double, _ y: Double) -> Double {
         renderer?.groundHeight(x: x, y: y) ?? 0
     }
 
-    /// Within a body's half width (0.3 m) of a building's wall.
-    func blocked(_ x: Double, _ y: Double) -> Bool {
-        buildingWalls.contains { b in
-            let q = b.structure.local(x: x, y: y)
-            return b.walls.contains { $0.distance(u: q.u, v: q.v) < $0.halfThickness + 0.3 }
-        }
-    }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         guard frameLog else { return }
@@ -209,16 +267,43 @@ final class Coordinator: NSObject, MTKViewDelegate {
         let dt = Swift.min(now - lastTime, 0.1)
         lastTime = now
 
-        w.yaw += view.lookDelta.x * 0.003
-        w.pitch = Swift.max(-1.4, Swift.min(1.4, w.pitch - view.lookDelta.y * 0.003))
+        if flying {
+            w.yaw += view.lookDelta.x * 0.003
+            w.pitch = Swift.max(-1.4, Swift.min(1.4, w.pitch - view.lookDelta.y * 0.003))
+        } else {
+            camera.look(yaw: view.lookDelta.x * 0.003, pitch: -view.lookDelta.y * 0.003)
+        }
         view.lookDelta = .zero
+        if !flying && view.scroll != 0 { camera.zoom(by: -view.scroll * 0.02) }
+        view.scroll = 0
 
+        // F: the fly camera (debug), from where the camera is, 50 m up; back on foot, the body
+        // drops to the ground under it.
         let fDown = view.keys.contains(kF)
         if fDown && !fWasDown {
             flying.toggle()
-            flyHeight = w.z + 50
+            if flying {
+                let eye = lastEye ?? SIMD3(w.x, w.y, w.z)
+                w.x = eye.x
+                w.y = eye.y
+                w.yaw = camera.yaw
+                w.pitch = camera.pitch
+                flyHeight = eye.z + 50
+            } else {
+                renderer.prepareGround(x: w.x, y: w.y)
+                place(x: w.x, y: w.y, yaw: w.yaw, pitch: w.pitch)
+            }
         }
         fWasDown = fDown
+
+        // V: first person (eye in the head) and back, blended over 0.3 s.
+        let vDown = view.keys.contains(kV)
+        if vDown && !vWasDown && !flying { camera.firstPerson.toggle() }
+        vWasDown = vDown
+        // G: the body's state in the title bar.
+        let gDown = view.keys.contains(kG)
+        if gDown && !gWasDown { debugOverlay.toggle(); shownTick = -1 }
+        gWasDown = gDown
 
         // P switches the ground textures' parallax off and back on, for comparing.
         let pDown = view.keys.contains(kP)
@@ -238,6 +323,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
                 moved.pitch = spot.camera.pitch
                 w = moved
                 flying = false
+                place(x: spot.camera.x, y: spot.camera.y, yaw: spot.camera.yaw, pitch: spot.camera.pitch)
             } else {
                 print("this island has no airstrip")
             }
@@ -282,8 +368,15 @@ final class Coordinator: NSObject, MTKViewDelegate {
             shownMinute = minute
             shownTick = now10
             let s = renderer.stats
-            view.window?.title = String(format: "Island Walker · %02d:%02d · GPU %.1f ms · %d nodes · %d tiles (%d loading)",
-                                        minute / 60, minute % 60, s.gpuMilliseconds, s.nodes, s.residentTiles, s.loadingTiles)
+            if debugOverlay, let b = body {
+                let speed = simd_length(b.velocity)
+                view.window?.title = String(format: "%02d:%02d · %@%@ · slope %.0f° · depth %.2f m · %.1f m/s · camera %.1f m · GPU %.1f ms",
+                                            minute / 60, minute % 60, b.state.rawValue, flying ? " (flying)" : "",
+                                            b.slope, Swift.max(b.depth, 0), speed, camera.distance, s.gpuMilliseconds)
+            } else {
+                view.window?.title = String(format: "Island Walker · %02d:%02d · GPU %.1f ms · %d nodes · %d tiles (%d loading)",
+                                            minute / 60, minute % 60, s.gpuMilliseconds, s.nodes, s.residentTiles, s.loadingTiles)
+            }
         }
 
         let forward = (view.keys.contains(kW) ? 1.0 : 0) - (view.keys.contains(kS) ? 1.0 : 0)
@@ -296,14 +389,26 @@ final class Coordinator: NSObject, MTKViewDelegate {
             if view.keys.contains(kC) { flyHeight -= speed * dt }
             flyHeight = Swift.max(flyHeight, ground(w.x, w.y) + 2)
             w.z = flyHeight
-        } else {
-            w.update(forward: forward, strafe: strafe, running: view.shift, dt: dt, ground: ground, blocked: blocked)
+            walker = w
+            let dir = SIMD3<Float>(Float(sin(w.yaw) * cos(w.pitch)), Float(cos(w.yaw) * cos(w.pitch)), Float(sin(w.pitch)))
+            // The body stays where it was left, drawn.
+            renderer.draw(in: view, eye: SIMD3(w.x, w.y, w.z), forward: dir)
+            return
         }
         walker = w
-
-        let dir = SIMD3<Float>(Float(sin(w.yaw) * cos(w.pitch)), Float(cos(w.yaw) * cos(w.pitch)), Float(sin(w.pitch)))
-        let eye = SIMD3<Double>(w.x, w.y, flying ? w.z : w.eyeZ(ground: ground))
-        renderer.draw(in: view, eye: eye, forward: dir)
+        guard var b = body, let scene else { return }
+        let world = scene.world(near: b.position.x, b.position.y)
+        // Keys move relative to the camera's heading.
+        let ahead = SIMD2(sin(camera.yaw), cos(camera.yaw)), right = SIMD2(ahead.y, -ahead.x)
+        var move = ahead * forward + right * strafe
+        if simd_length(move) > 1 { move = simd_normalize(move) }
+        b.update(move: move, running: view.shift, faceTravel: !camera.firstPerson, yaw: camera.yaw, dt: dt, world: world)
+        body = b
+        let shot = camera.update(body: b, world: world, running: view.shift && simd_length(move) > 0, dt: dt)
+        renderer.walkerPose = WalkerScene.pose(b, world: world, opacity: shot.bodyOpacity)
+        lastEye = shot.eye
+        let f = shot.forward
+        renderer.draw(in: view, eye: shot.eye, forward: SIMD3(Float(f.x), Float(f.y), Float(f.z)))
     }
 }
 #else

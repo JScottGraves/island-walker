@@ -72,6 +72,19 @@ public enum Plant: Int, CaseIterable, Sendable {
         }
     }
 
+    /// The radius (m) round a plant built at `referenceHeight` that the walker can't enter:
+    /// the trunk's base, with its stems' spread (Builders). Nil for plants it pushes through
+    /// (shrubs and the dwarf ʻōhiʻa). Instances scale it with their height.
+    public var trunkRadius: Double? {
+        switch self {
+        case .ohia: return 0.42     // 0.32 m stems, up to three leaning apart from the base
+        case .koa: return 0.5       // 0.42 m, one or two stems
+        case .loulu: return 0.17    // the palm's 0.14 m trunk, swollen at the base
+        case .hapuu: return 0.3     // the tree fern's 0.22 m trunk, half again at the base
+        case .ohiaDwarf, .naupaka, .aalii: return nil
+        }
+    }
+
     /// Height the meshes are built at (metres); instances scale from it.
     public var referenceHeight: Double {
         switch self {

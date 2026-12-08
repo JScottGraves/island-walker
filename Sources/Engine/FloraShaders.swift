@@ -125,16 +125,20 @@ void floraAppend(device atomic_uint *counts, device FloraInstance *instances, ui
 // subcanopy. A tree always stands at the same place on revisits, and nothing is stored
 // per tree. Fills everything in `inst` but the fade. Shared by the draw scatter and the
 // shadow casters' scatter, so shadows stand exactly where the trees are drawn.
-bool floraCandidate(constant Uniforms &u, constant FloraParams &f, constant TerrainParams &t,
-                    constant DetailParams &d, const device int *pages, texture2d_array<ushort, access::read> tiles,
-                    texture2d_array<float, access::read> detail, texture2d<float> biome0, texture2d<float> biome1,
-                    texture2d<float> biome2, const device uchar *structures, bool canopy, int2 cell, float range,
-                    thread FloraInstance &inst, thread int &plantOut, thread int &variantOut) {
+// Where a hash-grid cell's plant would stand, and the cell's hash.
+float2 floraCellPosition(constant FloraParams &f, bool canopy, int2 cell, thread uint &h) {
     float cellSize = canopy ? f.cells.x : f.cells.y;
-    uint h = floraHash(cell, canopy ? 0u : 1u, uint(f.counts.w));
-    float2 xy = (float2(cell) + float2(floraRandom(h, 0), floraRandom(h, 1))) * cellSize;
-    float2 rel = xy - u.cameraPosition.xy;
-    if (dot(rel, rel) > range * range) return false;
+    h = floraHash(cell, canopy ? 0u : 1u, uint(f.counts.w));
+    return (float2(cell) + float2(floraRandom(h, 0), floraRandom(h, 1))) * cellSize;
+}
+
+// The cell's pick before the ground has its say: whether a plant grows at xy, which, and how
+// tall. TreeTrunks (the walker's trunk collisions) makes the same pick on the CPU: keep the
+// two in step (TreeTrunkTests runs this against it).
+bool floraPick(constant FloraParams &f, texture2d<float> biome0, texture2d<float> biome1, texture2d<float> biome2,
+               const device uchar *structures, bool canopy, float2 xy, uint h,
+               thread int &plantOut, thread float &heightOut) {
+    float cellSize = canopy ? f.cells.x : f.cells.y;
     // Nothing woody on or over ground where only grass may grow (StructureMap); the crown
     // kept clear of it by about its radius once the height is known.
     float clearance = structureClearance(structures, xy);
@@ -151,6 +155,28 @@ bool floraCandidate(constant Uniforms &u, constant FloraParams &f, constant Terr
     int plant = floraPickPlant(canopy ? f.canopyShare : f.shrubShare, community, floraRandom(h, 4));
     if (plant < 0) return false;
     float4 info = f.plant[plant];
+    // Taller where wetter and sheltered (site, in biome2.w), with some spread.
+    float site = w2.w;
+    float height = mix(info.x, info.y, 0.2 + 0.8 * site) * (0.75 + 0.4 * floraRandom(h, 5));
+    if (clearance < 0.3 * height) return false;
+    plantOut = plant;
+    heightOut = height;
+    return true;
+}
+
+bool floraCandidate(constant Uniforms &u, constant FloraParams &f, constant TerrainParams &t,
+                    constant DetailParams &d, const device int *pages, texture2d_array<ushort, access::read> tiles,
+                    texture2d_array<float, access::read> detail, texture2d<float> biome0, texture2d<float> biome1,
+                    texture2d<float> biome2, const device uchar *structures, bool canopy, int2 cell, float range,
+                    thread FloraInstance &inst, thread int &plantOut, thread int &variantOut) {
+    uint h;
+    float2 xy = floraCellPosition(f, canopy, cell, h);
+    float2 rel = xy - u.cameraPosition.xy;
+    if (dot(rel, rel) > range * range) return false;
+    int plant;
+    float height;
+    if (!floraPick(f, biome0, biome1, biome2, structures, canopy, xy, h, plant, height)) return false;
+    float4 info = f.plant[plant];
 
     float2 gradient;
     // On the terrain level drawn at this distance: the CDLOD rings go by 3D distance from
@@ -160,10 +186,6 @@ bool floraCandidate(constant Uniforms &u, constant FloraParams &f, constant Terr
     float roughGround = levelHeight(t, pages, tiles, min(2, t.levels - 1), xy);
     float ground = floraGround(t, d, detail, pages, tiles, xy, length(float3(rel, u.cameraPosition.z - roughGround)), gradient);
     if (ground < f.lods.z + 0.5 || length(gradient) > info.w) return false;
-    // Taller where wetter and sheltered (site, in biome2.w), with some spread.
-    float site = w2.w;
-    float height = mix(info.x, info.y, 0.2 + 0.8 * site) * (0.75 + 0.4 * floraRandom(h, 5));
-    if (clearance < 0.3 * height) return false;
 
     inst.position = packed_float3(xy.x, xy.y, ground);
     inst.scale = height / info.z;

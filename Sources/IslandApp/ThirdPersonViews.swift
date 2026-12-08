@@ -1,0 +1,183 @@
+#if os(macOS)
+import Foundation
+import simd
+import Engine
+import IslandCore
+import IslandGen
+import Walker
+
+/// `--third-person` snapshots: the walker's body stood on the ground at each view's camera,
+/// facing its way, and the chase camera settled behind it; plus test views found on the
+/// island for the body's cases (`views`).
+enum ThirdPerson {
+    static var enabled: Bool { CommandLine.arguments.contains("--third-person") }
+
+    typealias View = (name: String, camera: GroundView.Camera, eye: Double?)
+
+    /// The body on the ground at the view's camera facing its yaw, and the camera behind it
+    /// after it has settled: the eye, where it looks and the body's pose.
+    static func shot(_ c: GroundView.Camera, scene: WalkerScene)
+        -> (eye: SIMD3<Double>, forward: SIMD3<Float>, pose: WalkerBodyPose, body: Body, camera: ChaseCamera) {
+        let world = scene.world(near: c.x, c.y)
+        var body = Body(x: c.x, y: c.y, world: world)
+        body.heading = c.yaw
+        // One still step: settles the body's state, slope and depth where it stands.
+        body.update(move: .zero, running: false, faceTravel: true, yaw: c.yaw, dt: 1.0 / 60, world: world)
+        body.heading = c.yaw
+        var camera = ChaseCamera(yaw: c.yaw, pitch: Swift.min(c.pitch, 0.1) - 0.12)
+        var view = camera.update(body: body, world: world, running: false, dt: 1.0 / 60)
+        for _ in 0..<180 { view = camera.update(body: body, world: world, running: false, dt: 1.0 / 60) }
+        let f = view.forward
+        return (view.eye, SIMD3(Float(f.x), Float(f.y), Float(f.z)),
+                WalkerScene.pose(body, world: world, opacity: view.bodyOpacity), body, camera)
+    }
+
+    /// For a sequence (`--sequence` with `--walk V`): the body walks (or runs, over 2 m/s) the
+    /// view's way from the shot, the camera following; seconds since the start → the frame.
+    static func rig(from start: (body: Body, camera: ChaseCamera), yaw: Double, speed: Double, scene: WalkerScene)
+        -> (Double) -> (eye: SIMD3<Double>, forward: SIMD3<Float>, body: WalkerBodyPose?) {
+        var body = start.body, camera = start.camera
+        var simulated = 0.0
+        let move = speed > 0 ? SIMD2(sin(yaw), cos(yaw)) : SIMD2<Double>(0, 0)
+        return { t in
+            let world = scene.world(near: body.position.x, body.position.y)
+            var view = camera.update(body: body, world: world, running: speed > 2, dt: 0)
+            while simulated < t - 1e-9 {
+                let dt = Swift.min(1.0 / 60, t - simulated)
+                body.update(move: move, running: speed > 2, faceTravel: true, yaw: camera.yaw, dt: dt, world: world)
+                view = camera.update(body: body, world: world, running: speed > 2, dt: dt)
+                simulated += dt
+            }
+            let f = view.forward
+            return (view.eye, SIMD3(Float(f.x), Float(f.y), Float(f.z)),
+                    WalkerScene.pose(body, world: world, opacity: view.bodyOpacity))
+        }
+    }
+
+    /// Test views for the body, found on this island: `tp-lawn` on the airstrip's grass,
+    /// `tp-beach` 60 cm deep off a gentle beach, `tp-pali` on a ~60° slope below the cliffs,
+    /// `tp-hangar-door` in the hangar's doorway looking in, `tp-forest` among trunks and
+    /// `tp-apron` on the apron (render it at 21:00 for the lamps).
+    static func views(renderer: TerrainRenderer, scene: WalkerScene, overview: Grid,
+                      named: [View]) -> [View] {
+        var out: [View] = []
+        func cam(_ name: String, _ x: Double, _ y: Double, yaw: Double, pitch: Double = -0.05) {
+            out.append((name, GroundView.Camera(x: x, y: y, z: 0, yaw: yaw, pitch: pitch), nil))
+        }
+        let ground = { (x: Double, y: Double) in renderer.groundHeight(x: x, y: y) }
+        let sea = Double(renderer.seaLevel)
+        let bundle = IslandSource.bundle()
+        let airstrip = bundle?.structures().first { $0.kind == "airstrip" }
+        if let s = airstrip, let runway = s.zones.first(where: { $0.surface == .paved }) {
+            let p = s.world(u: -runway.halfLength + 250, v: s.gradedHalfWidth - 7)
+            cam("tp-lawn", p.x, p.y, yaw: (s.heading - 35) * .pi / 180)
+        }
+
+        // A gentle beach: along rays out from the domain's middle, where the sea floor reaches
+        // 40 cm deep; the gentlest of them.
+        let domain = Double(overview.width) * overview.cellSize
+        var beach: (x: Double, y: Double, yaw: Double, slope: Double)?
+        for k in 0..<72 {
+            let a = Double(k) * 2 * .pi / 72
+            let d = SIMD2(sin(a), cos(a))
+            var r = 0.0, last = ground(domain / 2, domain / 2)
+            while r < domain / 2 {
+                r += 10
+                let q = SIMD2(domain / 2, domain / 2) + d * r
+                let h = ground(q.x, q.y)
+                if last > sea - 0.4 && h <= sea - 0.4 {
+                    let slope = abs(ground(q.x - d.x * 15, q.y - d.y * 15) - ground(q.x + d.x * 15, q.y + d.y * 15)) / 30
+                    if slope < (beach?.slope ?? .infinity) { beach = (q.x, q.y, a, slope) }
+                    break
+                }
+                last = h
+            }
+        }
+        if let b = beach {
+            renderer.prepareGround(x: b.x, y: b.y)
+            // Fine: back up the ray to where the detailed floor is 60 cm under the sea.
+            let d = SIMD2(sin(b.yaw), cos(b.yaw))
+            var q = SIMD2(b.x, b.y) - d * 12
+            for _ in 0..<600 where sea - ground(q.x, q.y) < 0.6 { q += d * 0.15 }
+            cam("tp-beach", q.x, q.y, yaw: b.yaw)
+        }
+
+        // The pali: from its viewpoint along the view to where the ground turns steep, then
+        // the spot nearest 60° over a metre round there.
+        if let pali = named.first(where: { $0.name == "pali" })?.camera {
+            let d = SIMD2(sin(pali.yaw), cos(pali.yaw))
+            var q = SIMD2(pali.x, pali.y)
+            for _ in 0..<400 {
+                let a = ground(q.x, q.y), b = ground(q.x + d.x * 20, q.y + d.y * 20)
+                if (b - a) / 20 > tan(30 * Double.pi / 180) { break }
+                q += d * 10
+            }
+            renderer.prepareGround(x: q.x, y: q.y)
+            // Clear of trees (a crown over the slope would fill the chase camera's view).
+            let trees = renderer.trunks(x: q.x, y: q.y, radius: 40)
+            var best: (x: Double, y: Double, error: Double, uphill: Double)?
+            for j in -40...40 {
+                for i in -40...40 {
+                    let x = q.x + Double(i) * 0.75, y = q.y + Double(j) * 0.75
+                    let gx = ground(x + 0.5, y) - ground(x - 0.5, y), gy = ground(x, y + 0.5) - ground(x, y - 0.5)
+                    let slope = atan((gx * gx + gy * gy).squareRoot()) * 180 / .pi
+                    let error = abs(slope - 60)
+                    if error < (best?.error ?? .infinity), ground(x, y) > sea + 1,
+                       !trees.contains(where: { hypot($0.x - x, $0.y - y) < 7 }) {
+                        best = (x, y, error, atan2(gx, gy))
+                    }
+                }
+            }
+            if let b = best { cam("tp-pali", b.x, b.y, yaw: b.uphill, pitch: 0.15) }
+        }
+
+        // The hangar's doorway: where the door leaves leave the widest gap, just inside the
+        // door's line, looking in.
+        if let s = bundle?.structures().first(where: { $0.kind == "hangar" }), let shed = Hangar(s) {
+            let door = shed.doorSide, half = shed.depth / 2
+            var best: (u: Double, clear: Double)?
+            for k in 0...Int(shed.doorWidth / 0.25) {
+                let u = -shed.doorWidth / 2 + Double(k) * 0.25
+                var clear = Double.infinity
+                for v in stride(from: half - 1.2, through: half + 0.2, by: 0.2) {
+                    let p = s.world(u: u, v: door * v)
+                    for w in scene.walls {
+                        clear = Swift.min(clear, simd_distance(w.closest(SIMD2(p.x, p.y)), SIMD2(p.x, p.y)) - w.halfThickness)
+                    }
+                }
+                if clear > (best?.clear ?? -1) { best = (u, clear) }
+            }
+            if let b = best {
+                let p = s.world(u: b.u, v: door * (half - 0.2)), inside = s.world(u: b.u, v: 0)
+                cam("tp-hangar-door", p.x, p.y, yaw: atan2(inside.x - p.x, inside.y - p.y), pitch: 0.05)
+            }
+        }
+
+        // Among trunks: of points scattered over the land, the one with the most trunks within
+        // 8 m but none within 1.2 m.
+        var rng = SplitMix64(seed: 42)
+        var forest: (x: Double, y: Double, count: Int, yaw: Double)?
+        for _ in 0..<600 {
+            let x = Double(rng.next() % 1_000_000) / 1_000_000 * domain
+            let y = Double(rng.next() % 1_000_000) / 1_000_000 * domain
+            let h = ground(x, y)
+            guard h > sea + 20 else { continue }
+            let trunks = renderer.trunks(x: x, y: y, radius: 8)
+            guard trunks.allSatisfy({ hypot($0.x - x, $0.y - y) > 1.2 + $0.radius }) else { continue }
+            let big = trunks.filter { $0.height > 5 }
+            if big.count > (forest?.count ?? 3) {
+                // Facing the nearest big trunk.
+                let n = big.min { hypot($0.x - x, $0.y - y) < hypot($1.x - x, $1.y - y) }!
+                forest = (x, y, big.count, atan2(n.x - x, n.y - y) + 0.4)
+            }
+        }
+        if let f = forest { cam("tp-forest", f.x, f.y, yaw: f.yaw) }
+
+        // In the floodlight's pool when there is one (at night the body is lit and casts its shadow).
+        if let apron = (named.first(where: { $0.name == "floodlight-apron" }) ?? named.first(where: { $0.name == "airstrip-apron" }))?.camera {
+            cam("tp-apron", apron.x, apron.y, yaw: apron.yaw)
+        }
+        return out
+    }
+}
+#endif

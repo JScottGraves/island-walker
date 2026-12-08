@@ -1,0 +1,472 @@
+import Foundation
+
+/// The walker's body for the third-person view: a man-sized robot on all fours (for now a
+/// grey stand-in block). Its feet's centre is `position`; its footprint is a capsule of
+/// radius `radius` lying along `heading`, which collides with walls, colliders and trunks.
+///
+/// The ground ahead decides how it moves, looked at along its travel:
+///  * slopes (over about a metre) up to 45° are walked, 45–70° scrambled at half speed;
+///  * a rise steeper than 70° (a step, a ledge, a cliff) is stepped up to 0.4 m, hopped
+///    up to 1 m, and blocks beyond (the body slides along it);
+///  * a drop steeper than 70° is stepped down to 0.4 m and hopped down to 1 m; the body stops
+///    at the edge of a deeper one, unless the ground comes back within 1 m (a gap, hopped across);
+///  * water slows it and stops it `deepestWading` deep. No swimming, no jump button.
+public struct Body: Sendable {
+    public enum State: String, Sendable {
+        case walking, scrambling, wading, hopping, falling
+    }
+
+    /// Feet: x, y and the height of the ground they stand on (m).
+    public var position: SIMD3<Double>
+    /// Horizontal velocity (m/s).
+    public var velocity = SIMD2<Double>(0, 0)
+    /// Vertical speed while falling (m/s, up positive).
+    public var verticalSpeed = 0.0
+    /// Which way the body faces: radians clockwise from north, like the camera's yaw.
+    public var heading = 0.0
+    public private(set) var state = State.walking
+    /// Steepness of the ground under it over about a metre (degrees) and the water's depth (m).
+    public private(set) var slope = 0.0
+    public private(set) var depth = 0.0
+
+    // Size and gait.
+    public static let radius = 0.4
+    /// Half the distance between the footprint capsule's two end circles' centres.
+    public static let halfSpine = 0.2
+    public static let height = 1.0
+    public static let walkSpeed = 1.6
+    public static let runSpeed = 4.5
+    public static let scrambleFactor = 0.5
+    public static let acceleration = 10.0
+    public static let deceleration = 8.0
+    /// Turning towards its travel: the share of the remaining angle closed per second (rate).
+    public static let turnRate = 10.0
+    public static let gravity = 9.81
+    // What it climbs.
+    public static let walkableSlope = 45.0
+    public static let steepestSlope = 70.0
+    public static let highestStep = 0.4
+    public static let highestHop = 1.0
+    public static let widestGap = 1.0
+    public static let deepestWading = 0.9
+    /// How far the probe ahead steps (m).
+    static let probeStep = 0.05
+
+    /// Stands it on the ground at (x, y).
+    public init(x: Double, y: Double, world: WalkerWorld) {
+        let t = world.terrain(x, y)
+        position = SIMD3(x, y, world.ground(x, y, feet: t))
+    }
+
+    public var speed: Double { (velocity * velocity).sum().squareRoot() }
+
+    /// The footprint's circle centres (each `radius` round): the capsule's ends and middle.
+    public func footprint() -> [SIMD2<Double>] {
+        let f = SIMD2(sin(heading), cos(heading)) * Body.halfSpine
+        let c = SIMD2(position.x, position.y)
+        return [c - f, c, c + f]
+    }
+
+    // ---- Hops ----
+
+    struct Hop: Sendable {
+        var from: SIMD3<Double>
+        var to: SIMD3<Double>
+        var duration: Double
+        /// Extra height of the arc at its middle (m).
+        var lift: Double
+        var elapsed = 0.0
+    }
+    var hop: Hop?
+
+    /// How far along its hop (0…1), or nil when not hopping.
+    public var hopProgress: Double? { hop.map { Swift.min($0.elapsed / $0.duration, 1) } }
+
+    // ---- Moving ----
+
+    /// One frame. `move`: the wanted direction in world xy (length ≤ 1, camera-relative input
+    /// already turned into the world); `faceTravel`: the body turns towards its travel (third
+    /// person), else it faces `yaw` (first person, following the mouse).
+    public mutating func update(move: SIMD2<Double>, running: Bool, faceTravel: Bool, yaw: Double, dt: Double,
+                                world: WalkerWorld) {
+        guard dt > 0 else { return }
+        // Small substeps: the probe and collisions see at most a few centimetres of travel.
+        let steps = Swift.max(1, Int((dt * 120).rounded(.up)), Int((Body.runSpeed * dt / 0.04).rounded(.up)))
+        let h = dt / Double(steps)
+        for _ in 0..<steps { step(move: move, running: running, faceTravel: faceTravel, yaw: yaw, h: h, world: world) }
+    }
+
+    mutating func step(move: SIMD2<Double>, running: Bool, faceTravel: Bool, yaw: Double, h: Double, world: WalkerWorld) {
+        if var hop {
+            hop.elapsed += h
+            let s = Swift.min(hop.elapsed / hop.duration, 1)
+            let flat = hop.from + (hop.to - hop.from) * s
+            position = SIMD3(flat.x, flat.y, flat.z + 4 * hop.lift * s * (1 - s))
+            if s >= 1 {
+                self.hop = nil
+                state = .walking
+                classify(world)
+            } else {
+                self.hop = hop
+            }
+            return
+        }
+        if !faceTravel { heading = yaw }
+        let ground = world.ground(position.x, position.y, feet: position.z)
+        if state == .falling || position.z > ground + 1e-9 {
+            // Off the ground: snap back down a slope it is walking down, else fall.
+            let snap = speed * h * tan(Body.steepestSlope * .pi / 180) + 0.02
+            if state != .falling && position.z - ground <= snap {
+                position.z = ground
+            } else {
+                state = .falling
+                verticalSpeed -= Body.gravity * h
+                position.z += verticalSpeed * h
+                moveHorizontally(by: velocity * h, world: world)
+                let below = world.ground(position.x, position.y, feet: position.z)
+                if position.z <= below {
+                    position.z = below
+                    verticalSpeed = 0
+                    state = .walking
+                    classify(world)
+                }
+                return
+            }
+        }
+        classify(world)
+
+        // Turn towards the travel (or the wanted travel, starting off).
+        if faceTravel {
+            let wanted = (move * move).sum() > 0.01 ? move : (speed > 0.05 ? velocity : .zero)
+            if (wanted * wanted).sum() > 0 {
+                let target = atan2(wanted.x, wanted.y)
+                var diff = (target - heading).truncatingRemainder(dividingBy: 2 * .pi)
+                if diff > .pi { diff -= 2 * .pi } else if diff < -.pi { diff += 2 * .pi }
+                heading += diff * (1 - exp(-Body.turnRate * h))
+                heading = heading.truncatingRemainder(dividingBy: 2 * .pi)
+                if heading < 0 { heading += 2 * .pi }
+            }
+        }
+
+        // Speed up or slow down towards the wanted velocity.
+        var factor = state == .scrambling ? Body.scrambleFactor : 1
+        factor *= Body.wadingFactor(depth: depth)
+        let length = (move * move).sum().squareRoot()
+        let wanted = length > 1e-9 ? move / Swift.max(length, 1) * (running ? Body.runSpeed : Body.walkSpeed) * factor
+                                   : SIMD2<Double>(0, 0)
+        let dv = wanted - velocity
+        let change = (dv * dv).sum().squareRoot()
+        let rate = (wanted * wanted).sum() >= (velocity * velocity).sum() ? Body.acceleration : Body.deceleration
+        velocity += change > rate * h ? dv / change * rate * h : dv
+        if speed < 1e-9 { velocity = .zero; return }
+
+        // What lies ahead: walk on, hop, or slide along what blocks (twice: after sliding the
+        // new direction may meet something else).
+        for _ in 0..<3 {
+            let s = speed
+            guard s > 1e-9 else { break }
+            var ahead = probe(direction: velocity / s, reach: s * h, world: world)
+            if ahead == .free, let normal = sideBlock(h: h, world: world) { ahead = .blocked(normal: normal) }
+            switch ahead {
+            case .free:
+                moveHorizontally(by: velocity * h, world: world)
+                let g = world.ground(position.x, position.y, feet: position.z)
+                // Up a step at once, down a slope with it; off a step it falls (next substep).
+                let snap = speed * h * tan(Body.steepestSlope * .pi / 180) + 0.02
+                if g > position.z || position.z - g <= snap { position.z = g }
+                return
+            case .hop(let to, let top):
+                startHop(to: to, over: top)
+                return
+            case .blocked(let normal):
+                let into = (velocity * normal).sum()
+                if into < 0 { velocity -= normal * into }
+            }
+        }
+        velocity = .zero
+    }
+
+    /// Slower the deeper the water: full speed to 10 cm, a third of it at the deepest.
+    static func wadingFactor(depth: Double) -> Double {
+        1 - 0.65 * Swift.min(Swift.max((depth - 0.1) / (deepestWading - 0.1), 0), 1)
+    }
+
+    /// Slope, depth and the state that follows from them (on the ground).
+    mutating func classify(_ world: WalkerWorld) {
+        let x = position.x, y = position.y
+        // Over a metre of the terrain (colliders are steps, not slopes).
+        let gx = world.terrain(x + 0.5, y) - world.terrain(x - 0.5, y)
+        let gy = world.terrain(x, y + 0.5) - world.terrain(x, y - 0.5)
+        slope = atan((gx * gx + gy * gy).squareRoot()) * 180 / .pi
+        depth = world.seaLevel - world.ground(x, y, feet: position.z)
+        if depth > 0.1 {
+            state = .wading
+        } else if slope > Body.walkableSlope + 0.5 {
+            state = .scrambling
+        } else {
+            state = .walking
+        }
+    }
+
+    enum Ahead: Equatable {
+        case free
+        /// Hop to there, the arc clearing `top`.
+        case hop(to: SIMD3<Double>, top: Double)
+        /// Can't go on: the unit normal (horizontal, towards the body) of what blocks.
+        case blocked(normal: SIMD2<Double>)
+    }
+
+    /// How far the footprint reaches from its centre along `d`.
+    func frontExtent(_ d: SIMD2<Double>) -> Double {
+        let f = SIMD2(sin(heading), cos(heading))
+        return Body.radius + Body.halfSpine * abs((f * d).sum())
+    }
+
+    /// Looks along `d` from the centre for a rise or drop steeper than 70° that the front
+    /// meets within `reach`, and for water too deep to wade.
+    func probe(direction d: SIMD2<Double>, reach: Double, world: WalkerWorld) -> Ahead {
+        let p = SIMD2(position.x, position.y)
+        let z = position.z
+        let ds = Body.probeStep
+        let front = frontExtent(d)
+        // The centre may not go into water deeper than the body wades.
+        let next = p + d * reach
+        if world.depth(next.x, next.y) > Body.deepestWading
+            && world.depth(next.x, next.y) > world.depth(p.x, p.y) {
+            return .blocked(normal: shoreNormal(at: next, d: d, world: world))
+        }
+        var rel: [Double] = []
+        func at(_ i: Int) -> Double {
+            while rel.count <= i {
+                let q = p + d * (Double(rel.count) * ds)
+                rel.append(world.ground(q.x, q.y, feet: z) - z)
+            }
+            return rel[i]
+        }
+        let steep = tan(Body.steepestSlope * .pi / 180) * ds
+        let last = Int(((front + reach) / ds).rounded(.up))
+        var k = -1
+        for i in 0..<last where abs(at(i + 1) - at(i)) > steep {
+            k = i
+            break
+        }
+        guard k >= 0 else { return .free }
+        // The whole steep run: the edge's height.
+        let up = at(k + 1) > at(k)
+        let farthest = Int(((front + reach + Body.widestGap + 1.2) / ds).rounded(.up))
+        var m = k + 1
+        while m < farthest, abs(at(m + 1) - at(m)) > steep, (at(m + 1) > at(m)) == up { m += 1 }
+        let rise = at(m) - at(k)
+        if abs(rise) <= Body.highestStep { return .free }
+        let edge = p + d * (Double(k) * ds + 0.5 * ds)
+
+        /// A landing `beyond` metres past index j along d, on ground at most a step from
+        /// where it lands and clear of every obstacle; nil if there's none.
+        func landing(from j: Int) -> SIMD3<Double>? {
+            let end = j + Int((0.5 / ds).rounded())
+            for i in j..<end where abs(at(i + 1) - at(i)) > steep { return nil }
+            let q = p + d * (Double(end) * ds)
+            let g = z + at(end)
+            if world.depth(q.x, q.y) > Body.deepestWading { return nil }
+            var landed = self
+            landed.position = SIMD3(q.x, q.y, g)
+            landed.heading = atan2(d.x, d.y)
+            if landed.overlaps(world: world) { return nil }
+            return SIMD3(q.x, q.y, g)
+        }
+
+        if up {
+            if rise <= Body.highestHop, let to = landing(from: m) { return .hop(to: to, top: z + rise) }
+        } else {
+            // A gap: the ground back within a step of this level within a metre.
+            var j = m
+            while j < farthest - 12, Double(j - k) * ds <= Body.widestGap {
+                if abs(at(j)) <= Body.highestStep && abs(at(j + 1) - at(j)) <= steep {
+                    if let to = landing(from: j) { return .hop(to: to, top: z + Swift.max(at(j), 0)) }
+                    break
+                }
+                j += 1
+            }
+            if -rise <= Body.highestHop, let to = landing(from: m) { return .hop(to: to, top: z) }
+        }
+        return .blocked(normal: edgeNormal(at: edge, d: d, up: up, world: world))
+    }
+
+    /// Looks round the footprint (every 45°) for an edge it may not cross that the travel
+    /// brings it onto: approached at a slant, the probe along the travel sees a cliff's foot
+    /// only once the body is on it. Returns the normal to slide along, or nil.
+    func sideBlock(h: Double, world: WalkerWorld) -> SIMD2<Double>? {
+        let p = SIMD2(position.x, position.y)
+        let z = position.z
+        let ds = Body.probeStep
+        let steep = tan(Body.steepestSlope * .pi / 180) * ds
+        for k in 0..<8 {
+            let a = Double(k) * .pi / 4
+            let d = SIMD2(sin(a), cos(a))
+            let toward = (velocity * d).sum() * h
+            guard toward > 1e-9 else { continue }
+            let reach = frontExtent(d) + toward
+            var previous = world.ground(p.x, p.y, feet: z) - z
+            var i = 1
+            while Double(i - 1) * ds < reach {
+                let q = p + d * (Double(i) * ds)
+                let rel = world.ground(q.x, q.y, feet: z) - z
+                if abs(rel - previous) > steep {
+                    // The whole run: a step it may cross, else an edge.
+                    var top = rel, j = i + 1, last = rel
+                    while j < i + 40 {
+                        let r = p + d * (Double(j) * ds)
+                        let next = world.ground(r.x, r.y, feet: z) - z
+                        guard abs(next - last) > steep, (next > last) == (rel > previous) else { break }
+                        last = next
+                        top = next
+                        j += 1
+                    }
+                    if abs(top - previous) > Body.highestStep {
+                        let edge = p + d * ((Double(i) - 0.5) * ds)
+                        return edgeNormal(at: edge, d: d, up: rel > previous, world: world)
+                    }
+                    break
+                }
+                previous = rel
+                i += 1
+            }
+        }
+        return nil
+    }
+
+    /// The horizontal normal of a rise (pointing down it) or a drop's edge (pointing back up
+    /// onto the level), towards the body; straight back along d where the ground can't tell.
+    func edgeNormal(at q: SIMD2<Double>, d: SIMD2<Double>, up: Bool, world: WalkerWorld) -> SIMD2<Double> {
+        let e = 0.1, z = position.z
+        let g = SIMD2(world.ground(q.x + e, q.y, feet: z) - world.ground(q.x - e, q.y, feet: z),
+                      world.ground(q.x, q.y + e, feet: z) - world.ground(q.x, q.y - e, feet: z))
+        let n = up ? -g : g
+        let l = (n * n).sum().squareRoot()
+        guard l > 1e-9 else { return -d }
+        let unit = n / l
+        return (unit * d).sum() < -0.05 ? unit : -d
+    }
+
+    /// Towards the shore: up the sea floor.
+    func shoreNormal(at q: SIMD2<Double>, d: SIMD2<Double>, world: WalkerWorld) -> SIMD2<Double> {
+        let e = 0.5
+        let g = SIMD2(world.terrain(q.x + e, q.y) - world.terrain(q.x - e, q.y),
+                      world.terrain(q.x, q.y + e) - world.terrain(q.x, q.y - e))
+        let l = (g * g).sum().squareRoot()
+        guard l > 1e-9 else { return -d }
+        let unit = g / l
+        return (unit * d).sum() < -0.05 ? unit : -d
+    }
+
+    mutating func startHop(to: SIMD3<Double>, over top: Double) {
+        let from = position
+        let run = SIMD2(to.x - from.x, to.y - from.y)
+        let distance = (run * run).sum().squareRoot()
+        let duration = Swift.min(Swift.max(0.4 + 0.08 * distance + 0.06 * abs(to.z - from.z), 0.4), 0.6)
+        // Up over the top of what it hops onto (with 10 cm to spare) by the arc's middle,
+        // and a little arc however it goes.
+        let lift = Swift.max(0.2, top + 0.1 - 0.5 * (from.z + to.z))
+        hop = Hop(from: from, to: to, duration: duration, lift: lift)
+        state = .hopping
+        verticalSpeed = 0
+    }
+
+    // ---- Collisions ----
+
+    /// Moves by `delta`, then pushes the footprint out of walls, tall colliders and trunks;
+    /// the velocity loses what pointed into them (sliding along).
+    mutating func moveHorizontally(by delta: SIMD2<Double>, world: WalkerWorld) {
+        position.x += delta.x
+        position.y += delta.y
+        for _ in 0..<4 {
+            guard let push = penetration(world: world) else { break }
+            position.x += push.x
+            position.y += push.y
+            let l = (push * push).sum().squareRoot()
+            let n = push / l
+            let into = (velocity * n).sum()
+            if into < 0 { velocity -= n * into }
+        }
+    }
+
+    func overlaps(world: WalkerWorld) -> Bool { penetration(world: world) != nil }
+
+    /// The push that most frees the footprint from what it overlaps, or nil if it is clear.
+    func penetration(world: WalkerWorld) -> SIMD2<Double>? {
+        var total = SIMD2<Double>(0, 0)
+        var any = false
+        let z = position.z
+        for c in footprint() {
+            var best = SIMD2<Double>(0, 0), deepest = 0.0
+            func consider(_ closest: SIMD2<Double>, _ inflate: Double) {
+                let away = c - closest
+                let dist = (away * away).sum().squareRoot()
+                let depth = Body.radius + inflate - dist
+                if depth > deepest, dist > 1e-9 {
+                    deepest = depth
+                    best = away / dist * depth
+                }
+            }
+            for w in world.walls where w.top > z + Body.highestStep {
+                consider(w.closest(c), w.halfThickness)
+            }
+            for t in world.trunks {
+                consider(SIMD2(t.x, t.y), t.radius)
+            }
+            for b in world.boxes where world.blocks(b, feet: z) {
+                let q = b.local(c)
+                if abs(q.x) < b.half.x && abs(q.y) < b.half.y {
+                    // Inside: out through the nearest side.
+                    let gx = b.half.x - abs(q.x), gy = b.half.y - abs(q.y)
+                    let out = gx < gy ? SIMD2(q.x < 0 ? -1.0 : 1.0, 0) : SIMD2(0, q.y < 0 ? -1.0 : 1.0)
+                    let depth = Swift.min(gx, gy) + Body.radius
+                    if depth > deepest {
+                        deepest = depth
+                        best = (b.world(out) - b.centre) * depth
+                    }
+                } else {
+                    consider(b.closest(c), 0)
+                }
+            }
+            if deepest > 1e-9 {
+                // The deepest of the circles decides (summing would double-push a wall that
+                // two circles touch).
+                if deepest > (total * total).sum().squareRoot() { total = best }
+                any = true
+            }
+        }
+        return any ? total : nil
+    }
+
+    // ---- Pose ----
+
+    /// How the body sits on the ground: feet's centre, heading, pitch (nose up positive) and
+    /// roll (right side down positive), from the ground under its four corners.
+    public struct Pose: Sendable, Equatable {
+        public var position: SIMD3<Double>
+        public var heading: Double
+        public var pitch: Double
+        public var roll: Double
+
+        public init(position: SIMD3<Double>, heading: Double, pitch: Double = 0, roll: Double = 0) {
+            self.position = position
+            self.heading = heading
+            self.pitch = pitch
+            self.roll = roll
+        }
+    }
+
+    public func pose(world: WalkerWorld) -> Pose {
+        guard hop == nil, state != .falling else { return Pose(position: position, heading: heading) }
+        let f = SIMD2(sin(heading), cos(heading)), r = SIMD2(f.y, -f.x)
+        let c = SIMD2(position.x, position.y), z = position.z
+        func g(_ q: SIMD2<Double>) -> Double { world.ground(q.x, q.y, feet: z) }
+        let front = g(c + f * 0.5), back = g(c - f * 0.5)
+        let right = g(c + r * 0.25), left = g(c - r * 0.25)
+        let limit = 35 * Double.pi / 180
+        let pitch = Swift.min(Swift.max(atan2(front - back, 1.0), -limit), limit)
+        let roll = Swift.min(Swift.max(atan2(left - right, 0.5), -limit), limit)
+        return Pose(position: position, heading: heading, pitch: pitch, roll: roll)
+    }
+}

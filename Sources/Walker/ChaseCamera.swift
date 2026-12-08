@@ -1,0 +1,171 @@
+import Foundation
+import simd
+
+/// The third-person chase camera (and the first-person eye it blends into): over the body's
+/// right shoulder, the mouse orbiting it, the scroll wheel setting how far back it stands.
+///
+/// It follows the body with a spring (it lags a little behind a sudden move) while the mouse
+/// turns it at once; running with the mouse left alone, it swings round behind the body. On
+/// its way back from the pivot it stops short of the ground (keeping the walker's near-plane
+/// clearance, so it never looks through a cliff), walls, tall colliders and trunks: pulled in
+/// at once, easing back out over a second or two. Close up the body fades out.
+public struct ChaseCamera: Sendable {
+    /// Where it looks: radians clockwise from north, and up from the horizon.
+    public var yaw: Double
+    public var pitch: Double
+    /// How far behind the pivot it would stand (scroll wheel).
+    public var distance = ChaseCamera.defaultDistance
+    /// V: the eye in the head instead (blended over `switchTime`).
+    public var firstPerson = false
+
+    public static let defaultDistance = 3.5
+    public static let nearest = 1.5
+    public static let farthest = 8.0
+    /// The pivot: above the feet and to the right of the view.
+    public static let pivotHeight = 1.6
+    public static let pivotRight = 0.4
+    /// First person: the eye in the head, ahead of the feet's centre and above them.
+    public static let firstPersonEye = 1.0
+    public static let firstPersonAhead = 0.45
+    public static let switchTime = 0.3
+    /// How far from what it may not see into the camera keeps (m).
+    public static let clearance = 0.3
+    static let pitchRange = -1.25...1.1
+
+    /// The spring-smoothed pivot, the distance collisions leave it, and first person's share.
+    var pivot: SIMD3<Double>?
+    var pivotVelocity = SIMD3<Double>(0, 0, 0)
+    public private(set) var allowed = ChaseCamera.defaultDistance
+    var current: Double?
+    var blend = 0.0
+    var idle = 0.0
+
+    public init(yaw: Double, pitch: Double) {
+        self.yaw = yaw
+        self.pitch = pitch
+    }
+
+    /// Turns the view (radians); resets the idle clock the swing waits on.
+    public mutating func look(yaw dy: Double, pitch dp: Double) {
+        yaw = (yaw + dy).truncatingRemainder(dividingBy: 2 * .pi)
+        if yaw < 0 { yaw += 2 * .pi }
+        pitch = Swift.min(Swift.max(pitch + dp, ChaseCamera.pitchRange.lowerBound), ChaseCamera.pitchRange.upperBound)
+        if dy != 0 || dp != 0 { idle = 0 }
+    }
+
+    /// Scroll: positive moves the camera back.
+    public mutating func zoom(by metres: Double) {
+        distance = Swift.min(Swift.max(distance + metres, ChaseCamera.nearest), ChaseCamera.farthest)
+    }
+
+    public struct View: Sendable {
+        public var eye: SIMD3<Double>
+        public var forward: SIMD3<Double>
+        /// 1 drawn solid, 0 not at all (dithered between).
+        public var bodyOpacity: Double
+        /// The pivot (smoothed) and the distance back it stands, for the debug overlay.
+        public var pivot: SIMD3<Double>
+        public var distance: Double
+    }
+
+    public var forward: SIMD3<Double> { SIMD3(sin(yaw) * cos(pitch), cos(yaw) * cos(pitch), sin(pitch)) }
+
+    public mutating func update(body: Body, world: WalkerWorld, running: Bool, dt: Double) -> View {
+        idle += dt
+        // Running with the mouse left alone: swing round behind.
+        if running && body.speed > 1 && idle > 0.8 && !firstPerson {
+            var diff = (body.heading - yaw).truncatingRemainder(dividingBy: 2 * .pi)
+            if diff > .pi { diff -= 2 * .pi } else if diff < -.pi { diff += 2 * .pi }
+            yaw += diff * (1 - exp(-1.5 * dt))
+        }
+        let f = forward
+        let right = SIMD3(cos(yaw), -sin(yaw), 0)
+        let target = body.position + SIMD3(0, 0, ChaseCamera.pivotHeight) + right * ChaseCamera.pivotRight
+        // A critically damped spring after the pivot (lag, no overshoot).
+        if var p = pivot {
+            let omega = 12.0
+            let a = (target - p) * (omega * omega) - pivotVelocity * (2 * omega)
+            pivotVelocity += a * dt
+            p += pivotVelocity * dt
+            // Never more than a metre behind (a hop, a teleport).
+            let off = target - p
+            let l = simd_length(off)
+            if l > 1 { p = target - off / l }
+            pivot = p
+        } else {
+            pivot = target
+        }
+        let p = pivot ?? target
+
+        // How far back it may go along the view: marched out from the pivot.
+        allowed = 0
+        let step = 0.1
+        var s = step
+        while s <= distance + 1e-9 {
+            guard clear(p - f * s, world: world) else { break }
+            allowed = s
+            s += step
+        }
+        if allowed >= distance - step { allowed = distance }
+        let wanted = Swift.min(distance, allowed)
+        if let c = current, c <= wanted {
+            current = c + (wanted - c) * (1 - exp(-1.5 * dt))
+        } else {
+            current = wanted
+        }
+        var eye = p - f * (current ?? wanted)
+        // The walker's near-plane rule: ground near the eye stays well below it.
+        eye.z = Walker.eyeZ(x: eye.x, y: eye.y, feet: eye.z, eyeHeight: 0, ground: world.terrain)
+
+        // First person: the eye in the head, blended in and out.
+        let goal = firstPerson ? 1.0 : 0.0
+        let rate = dt / ChaseCamera.switchTime
+        blend = blend < goal ? Swift.min(goal, blend + rate) : Swift.max(goal, blend - rate)
+        let head = body.position + SIMD3(sin(body.heading), cos(body.heading), 0) * ChaseCamera.firstPersonAhead
+            + SIMD3(0, 0, ChaseCamera.firstPersonEye)
+        let t = blend * blend * (3 - 2 * blend)
+        let shown = eye + (head - eye) * t
+
+        // Faded out under a metre from the body, gone in first person.
+        let near = Self.distanceToBody(shown, body: body)
+        var opacity = Swift.min(Swift.max((near - 0.3) / 0.7, 0), 1)
+        opacity *= 1 - Swift.min(blend / 0.5, 1)
+        return View(eye: shown, forward: f, bodyOpacity: opacity, pivot: p, distance: current ?? wanted)
+    }
+
+    /// Whether the camera may stand at q: clear of the ground (by the near-plane clearance's
+    /// headroom round it), walls, tall colliders and trunks.
+    func clear(_ q: SIMD3<Double>, world: WalkerWorld) -> Bool {
+        if world.terrain(q.x, q.y) + Walker.headroom > q.z { return false }
+        for k in 0..<8 {
+            let a = Double(k) * .pi / 4
+            let r = Walker.nearClearance
+            if world.terrain(q.x + r * sin(a), q.y + r * cos(a)) + Walker.headroom > q.z { return false }
+        }
+        let xy = SIMD2(q.x, q.y)
+        let c = ChaseCamera.clearance
+        for w in world.walls where q.z < w.top + c {
+            let d = w.closest(xy) - xy
+            if (d * d).sum().squareRoot() < w.halfThickness + c { return false }
+        }
+        for b in world.boxes where q.z > b.bottom - c && q.z < b.top + c && b.top > q.z - 3 {
+            let d = b.closest(xy) - xy
+            if (d * d).sum().squareRoot() < c { return false }
+        }
+        for t in world.trunks {
+            if hypot(t.x - q.x, t.y - q.y) < t.radius + c && q.z < world.terrain(t.x, t.y) + 4 { return false }
+        }
+        return true
+    }
+
+    /// From q to the stand-in body's box (1.2 × 0.6 m, a metre tall, on the feet).
+    static func distanceToBody(_ q: SIMD3<Double>, body: Body) -> Double {
+        let f = SIMD2(sin(body.heading), cos(body.heading)), r = SIMD2(f.y, -f.x)
+        let d = SIMD2(q.x - body.position.x, q.y - body.position.y)
+        let along = (d * f).sum(), across = (d * r).sum()
+        let up = q.z - body.position.z
+        let ex = Swift.max(abs(along) - 0.6, 0), ey = Swift.max(abs(across) - 0.3, 0)
+        let ez = Swift.max(Swift.max(-up, up - Body.height), 0)
+        return (ex * ex + ey * ey + ez * ez).squareRoot()
+    }
+}
