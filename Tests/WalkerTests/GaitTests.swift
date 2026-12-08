@@ -1,0 +1,188 @@
+import XCTest
+import simd
+@testable import Walker
+
+/// The robot macaque's gait: timing from macaque data (research/macaque-gait.md), feet that
+/// stay put in stance and clear the ground in swing, joints that stay joined.
+final class GaitTests: XCTestCase {
+    typealias Limb = Gait.Limb
+
+    /// Walks (or runs) the gait in a straight line at `speed` along `direction` (heading,
+    /// radians) for `seconds` at 120 Hz over `ground`, calling `each` with every pose.
+    func stride(speed: Double, heading: Double = 0, seconds: Double, ground: @escaping (Double, Double) -> Double,
+                start: SIMD2<Double> = .zero, each: (Double, SIMD3<Double>, Gait.Pose) -> Void) throws {
+        let skeleton = try Skeleton.robotMacaque()
+        let d = SIMD2(sin(heading), cos(heading))
+        var p = start
+        var gait = Gait(skeleton: skeleton, position: SIMD3(p.x, p.y, ground(p.x, p.y)), heading: heading, ground: ground)
+        let dt = 1.0 / 120
+        for k in 0..<Int(seconds * 120) {
+            p += d * speed * dt
+            let position = SIMD3(p.x, p.y, ground(p.x, p.y))
+            let pose = gait.update(dt: dt, position: position, heading: heading, velocity: d * speed, ground: ground)
+            each(Double(k) * dt, position, pose)
+        }
+    }
+
+    static let flat: (Double, Double) -> Double = { _, _ in 0 }
+
+    func testSkeletonComesFromTheModel() throws {
+        let s = try Skeleton.robotMacaque()
+        XCTAssertEqual(s.names.count, 22)
+        let shank = try XCTUnwrap(s.index("l_shank"))
+        // Body frame: x right, y forward, z up (Blender's frame): the left knee is ahead of the hip.
+        XCTAssertEqual(s.pivots[shank], SIMD3(0.19, -0.10, 0.46), accuracy: 1e-4)
+        XCTAssertEqual(s.parents[shank], s.index("l_thigh"))
+    }
+
+    /// At the measured walk (Fr 0.31): duty factors 0.59 fore and 0.575 hind, limb phase 0.66,
+    /// footfalls in diagonal sequence (a hind foot, then the opposite forefoot).
+    func testWalkTimingIsTheMacaques() {
+        let v = (0.31 * 9.81 * Gait.legLength).squareRoot()
+        let p = Gait.parameters(speed: v)
+        XCTAssertEqual(p.froude, 0.31, accuracy: 1e-6)
+        XCTAssertEqual(p.duty[Limb.leftFore.rawValue], 0.59, accuracy: 0.01)
+        XCTAssertEqual(p.duty[Limb.leftHind.rawValue], 0.575, accuracy: 0.01)
+        let lh = p.touchdown[Limb.leftHind.rawValue], lf = p.touchdown[Limb.leftFore.rawValue]
+        var limbPhase = (lf - lh).truncatingRemainder(dividingBy: 1)
+        if limbPhase < 0 { limbPhase += 1 }
+        XCTAssertEqual(limbPhase, 0.66, accuracy: 0.01)
+        // After the left hind: right fore, right hind, left fore.
+        let order = Limb.allCases.sorted { a, b in
+            func after(_ l: Limb) -> Double { var x = (p.touchdown[l.rawValue] - lh).truncatingRemainder(dividingBy: 1); if x < 0 { x += 1 }; return x }
+            return after(a) < after(b)
+        }
+        XCTAssertEqual(order, [.leftHind, .rightFore, .rightHind, .leftFore])
+        XCTAssertEqual(p.gallop, 0)
+    }
+
+    /// Slower walks stand longer on each foot (towards a primate's 0.75); the run is a gallop,
+    /// every duty factor under a half, with a moment all four are off the ground.
+    func testDutyFactorFallsWithSpeedIntoAGallop() {
+        let slow = Gait.parameters(speed: 0.5), walk = Gait.parameters(speed: 1.6), run = Gait.parameters(speed: 4.5)
+        XCTAssertGreaterThan(slow.duty[0], walk.duty[0] + 0.05)
+        XCTAssertGreaterThan(slow.duty[0], 0.68)
+        XCTAssertEqual(walk.froude, 1.6 * 1.6 / (9.81 * Gait.legLength), accuracy: 1e-9)
+        XCTAssertEqual(walk.gallop, 0)
+        XCTAssertEqual(run.gallop, 1)
+        XCTAssertTrue(run.duty.allSatisfy { $0 < 0.5 })
+        // Some phase of the stride with no limb in stance.
+        let airborne = (0..<200).contains { k -> Bool in
+            let t = Double(k) / 200
+            return Limb.allCases.allSatisfy { l in
+                var x = (t - run.touchdown[l.rawValue]).truncatingRemainder(dividingBy: 1)
+                if x < 0 { x += 1 }
+                return x >= run.duty[l.rawValue]
+            }
+        }
+        XCTAssertTrue(airborne)
+        XCTAssertGreaterThan(run.stride, walk.stride)
+        XCTAssertGreaterThan(run.frequency, walk.frequency)
+        XCTAssertEqual(walk.stride * walk.frequency, 1.6, accuracy: 1e-9)
+    }
+
+    /// A part's joint is where its parent puts it, in every pose: limbs stay attached.
+    func testJointsStayJoined() throws {
+        let s = try Skeleton.robotMacaque()
+        for speed in [0.0, 1.6, 4.5] {
+            try stride(speed: speed, seconds: 3, ground: Self.flat) { _, _, pose in
+                for i in s.names.indices {
+                    guard let p = s.parents[i] else { continue }
+                    let mine = pose.parts[i] * SIMD4(s.pivots[i], 1), theirs = pose.parts[p] * SIMD4(s.pivots[i], 1)
+                    XCTAssertLessThan(simd_distance(mine, theirs), 0.002, "\(s.names[i]) at \(speed) m/s")
+                }
+            }
+        }
+    }
+
+    /// Feet and hands stay where they landed for the whole of each stance, and clear the
+    /// ground in swing: on the flat, up and across a 30° slope, walking and running.
+    func testStanceFeetDoNotSlide() throws {
+        let slope = tan(30 * Double.pi / 180)
+        let grounds: [(String, (Double, Double) -> Double, Double)] = [
+            ("flat", Self.flat, 0), ("uphill", { x, y in y * slope }, 0), ("across", { x, _ in x * slope }, 0),
+        ]
+        for (name, ground, heading) in grounds {
+            for speed in [1.6, 4.5] {
+                var planted: [SIMD3<Double>?] = Array(repeating: nil, count: 4)
+                var worst = 0.0, highest = Array(repeating: -1.0, count: 4), below = 0.0
+                try stride(speed: speed, heading: heading, seconds: 4, ground: ground) { t, _, pose in
+                    guard t > 1 else { return }
+                    for l in 0..<4 {
+                        let b = pose.ball[l]
+                        if pose.contact[l] {
+                            if let p = planted[l] { worst = Swift.max(worst, simd_distance(p, b)) } else { planted[l] = b }
+                        } else {
+                            planted[l] = nil
+                            highest[l] = Swift.max(highest[l], b.z - ground(b.x, b.y))
+                            below = Swift.max(below, ground(b.x, b.y) - b.z)
+                        }
+                    }
+                }
+                XCTAssertLessThan(worst, 0.005, "\(name) \(speed) m/s: a planted foot moved \(worst) m")
+                XCTAssertLessThan(below, 0.01, "\(name) \(speed) m/s: a swinging foot went \(below) m into the ground")
+                XCTAssertTrue(highest.allSatisfy { $0 > 0.04 }, "\(name) \(speed) m/s: swing heights \(highest)")
+            }
+        }
+    }
+
+    /// On bumpy ground each planted foot or hand rests on the ground under it.
+    func testFeetReachBumpyGround() throws {
+        let bumpy: (Double, Double) -> Double = { x, y in 0.05 * sin(x * 3.1) * cos(y * 2.3) + 0.03 * sin(y * 7.0) }
+        var worst = 0.0
+        try stride(speed: 1.6, seconds: 4, ground: bumpy) { t, _, pose in
+            guard t > 1 else { return }
+            for l in 0..<4 where pose.contact[l] {
+                let b = pose.ball[l]
+                worst = Swift.max(worst, abs(b.z - bumpy(b.x, b.y)))
+            }
+        }
+        XCTAssertLessThan(worst, 0.01)
+    }
+
+    /// Stopped, it settles: within a couple of seconds every limb is down and the pose holds.
+    func testComesToRest() throws {
+        let skeleton = try Skeleton.robotMacaque()
+        var gait = Gait(skeleton: skeleton, position: .zero, heading: 0, ground: Self.flat)
+        var y = 0.0
+        for _ in 0..<240 {
+            y += 1.6 / 120
+            _ = gait.update(dt: 1.0 / 120, position: SIMD3(0, y, 0), heading: 0, velocity: SIMD2(0, 1.6), ground: Self.flat)
+        }
+        var last: Gait.Pose?
+        for _ in 0..<360 { last = gait.update(dt: 1.0 / 120, position: SIMD3(0, y, 0), heading: 0, velocity: .zero, ground: Self.flat) }
+        let still = try XCTUnwrap(last)
+        XCTAssertEqual(still.contact, [true, true, true, true])
+        let next = gait.update(dt: 1.0 / 120, position: SIMD3(0, y, 0), heading: 0, velocity: .zero, ground: Self.flat)
+        for i in still.parts.indices {
+            XCTAssertLessThan(simd_distance(still.parts[i].columns.3, next.parts[i].columns.3), 1e-4)
+        }
+        // And the feet came back under the body.
+        for l in 0..<4 {
+            let neutral = skeleton.neutralBall[l] + SIMD3(0, y, 0)
+            XCTAssertLessThan(simd_distance(SIMD2(still.ball[l].x, still.ball[l].y), SIMD2(neutral.x, neutral.y)), 0.2)
+        }
+    }
+
+    /// Turning on the spot steps the feet round with the body instead of wringing the legs.
+    func testTurningOnTheSpotSteps() throws {
+        let skeleton = try Skeleton.robotMacaque()
+        var gait = Gait(skeleton: skeleton, position: .zero, heading: 0, ground: Self.flat)
+        var pose: Gait.Pose?
+        for k in 0..<480 {
+            let heading = Swift.min(Double(k) / 120, 1.5)   // a quarter turn and a bit, then hold
+            pose = gait.update(dt: 1.0 / 120, position: .zero, heading: heading, velocity: .zero, ground: Self.flat)
+        }
+        let p = try XCTUnwrap(pose)
+        let h = 1.5
+        for l in 0..<4 {
+            let n = skeleton.neutralBall[l]
+            let world = SIMD2(n.x * cos(h) + n.y * sin(h), -n.x * sin(h) + n.y * cos(h))
+            XCTAssertLessThan(simd_distance(SIMD2(p.ball[l].x, p.ball[l].y), world), 0.2, "limb \(l)")
+        }
+    }
+}
+
+private func XCTAssertEqual(_ a: SIMD3<Double>, _ b: SIMD3<Double>, accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertLessThan(simd_distance(a, b), accuracy, "\(a) vs \(b)", file: file, line: line)
+}

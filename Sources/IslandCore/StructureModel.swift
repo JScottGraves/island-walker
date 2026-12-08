@@ -38,6 +38,19 @@ public struct StructureModel: Sendable {
     public var lamps: [Lamp] = []
     /// Vertices under SUN_ nodes, and where each such node's origin stands (u, v).
     var sunParts: [(vertices: Range<Int>, pivot: SIMD2<Double>)] = []
+    /// Every drawn node with a mesh, in the order read: its vertices, its origin (the joint a
+    /// part of an articulated model turns about, like the walker's limbs) and the node it hangs
+    /// from, by name.
+    public var parts: [Part] = []
+
+    /// A drawn node: `vertices` index `mesh.vertices` (one per triangle corner, so they are
+    /// its triangles too), `pivot` is its origin in the structure's frame.
+    public struct Part: Sendable, Equatable {
+        public var name: String
+        public var vertices: Range<Int>
+        public var pivot: SIMD3<Double>
+        public var parent: String?
+    }
 
     /// A spot light: where it is and where it points (unit length) in the structure's frame
     /// (u, v, up), and its cone's half angles (radians): full inside `innerCone`, dark past
@@ -200,10 +213,10 @@ public struct StructureModel: Sendable {
 
         // Every node under the scene's roots, with its transform from the model's root and the
         // origin of the SUN_ node it's under (if any).
-        var stack: [(Int, simd_double4x4, SIMD2<Double>?)] = (doc.scenes?[safe: doc.scene ?? 0]?.nodes ?? [])
-            .map { ($0, matrix_identity_double4x4, nil) }
+        var stack: [(Int, simd_double4x4, SIMD2<Double>?, String?)] = (doc.scenes?[safe: doc.scene ?? 0]?.nodes ?? [])
+            .map { ($0, matrix_identity_double4x4, nil, nil) }
         var visited = Set<Int>()
-        while let (n, parent, sunPivot) = stack.popLast() {
+        while let (n, parent, sunPivot, parentName) = stack.popLast() {
             guard let node = doc.nodes?[safe: n], visited.insert(n).inserted else { continue }
             let transform = parent * node.transform
             var pivot = sunPivot
@@ -211,7 +224,7 @@ public struct StructureModel: Sendable {
                 let o = Self.toStructure(SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z))
                 pivot = SIMD2(o.x, o.y)
             }
-            for c in node.children ?? [] { stack.append((c, transform, pivot)) }
+            for c in node.children ?? [] { stack.append((c, transform, pivot, node.name)) }
             if let index = node.extensions?.KHR_lights_punctual?.light,
                let light = doc.extensions?.KHR_lights_punctual?.lights[safe: index], light.type == "spot" {
                 let o = transform * SIMD4(0, 0, 0, 1)
@@ -223,10 +236,15 @@ public struct StructureModel: Sendable {
             }
             guard let meshIndex = node.mesh, let gmesh = doc.meshes?[safe: meshIndex] else { continue }
             let firstVertex = mesh.vertices.count
+            let collider = (node.name ?? "").hasPrefix("COL_")
             defer {
                 if let pivot, mesh.vertices.count > firstVertex { sunParts.append((firstVertex..<mesh.vertices.count, pivot)) }
+                if !collider, mesh.vertices.count > firstVertex {
+                    let o = transform * SIMD4(0, 0, 0, 1)
+                    parts.append(Part(name: node.name ?? "part \(n)", vertices: firstVertex..<mesh.vertices.count,
+                                      pivot: Self.toStructure(SIMD3(o.x, o.y, o.z)), parent: parentName))
+                }
             }
-            let collider = (node.name ?? "").hasPrefix("COL_")
             let normalMatrix = simd_transpose(simd_inverse(Self.upperLeft(transform)))
             var lo = SIMD3(Double.infinity, .infinity, .infinity), hi = -lo
             for prim in gmesh.primitives {

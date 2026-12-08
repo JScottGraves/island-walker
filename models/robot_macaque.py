@@ -924,9 +924,25 @@ def save(path=os.path.join(HERE, f"{NAME}.blend")):
     bpy.ops.wm.save_as_mainfile(filepath=path)
 
 
-if __name__ == "__main__" and bpy.app.background:
+def export_engine(path):
+    """The model as the engine reads it (docs/models.md): a fresh build, without the look
+    renders' procedural wear or their stage, one glTF node per part (its origin at its joint,
+    parented down the chain), written to `path`."""
+    sys.path.insert(0, HERE)
+    import export as engine_export
     build()
-    look_materials()
-    stage()
-    save()
-    print("triangles", triangles())
+    engine_export.export(path)
+
+
+if __name__ == "__main__" and bpy.app.background:
+    # blender -b --python models/robot_macaque.py                 (the .blend, for renders)
+    # blender -b --python models/robot_macaque.py -- export OUT.glb (the engine's model)
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if argv[:1] == ["export"] and len(argv) == 2:
+        export_engine(argv[1])
+    else:
+        build()
+        look_materials()
+        stage()
+        save()
+        print("triangles", triangles())
