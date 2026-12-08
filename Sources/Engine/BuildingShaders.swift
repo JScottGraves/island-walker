@@ -511,6 +511,8 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     float occlusion = buildingShelter(structures, in.world + n * 0.2);
     occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
     occlusion *= cavity;
+    // The walker's body darkens the floors and walls beside it (not itself).
+    if (in.material != kWalker) occlusion *= walkerSkyOcclusion(u, in.world, n);
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
     if (kRayTraced) color += lampAlbedo(u, look.albedo) * lampsOn(u, lamps, in.world, nm, n, false, reliefLamp) * cavity;
     // A lit lamp's glass: brightest looking into it, the reflector's glow at an angle.

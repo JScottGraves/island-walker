@@ -86,7 +86,7 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
                 if (isect.intersect(r, buildings).type != intersection_type::none) { hidden |= bit; continue; }
             }
             // The walker's body, per pixel (not in the shared masks).
-            seen[i] = walkerVisibility(walker, s.p + s.n * 0.03, toLamp, max(dist - kLampClearance, 0.02));
+            seen[i] = walkerVisibility(walker, s.p + s.n * 0.03, s.n, toLamp, max(dist - kLampClearance, 0.02));
         }
     }
     out.write(half4(seen), g);

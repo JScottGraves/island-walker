@@ -175,6 +175,17 @@ final class WalkerBodyRenderer {
         return Draw(model: model, previous: before, info: SIMD4(Float(pose.opacity), known, 0, 0))
     }
 
+    /// Three spheres along the body (back, middle, front) for its occlusion of the sky.
+    static func occluders(_ pose: WalkerBodyPose?) -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
+        guard let pose else { return (.zero, .zero, .zero) }
+        let r = pose.rotation
+        func sphere(_ y: Double) -> SIMD4<Float> {
+            let c = pose.position + r * SIMD3(0, y, 0.5)
+            return SIMD4(Float(c.x), Float(c.y), Float(c.z), 0.36)
+        }
+        return (sphere(-0.36), sphere(0), sphere(0.36))
+    }
+
     /// The pose's boxes for the sun and lamp rays.
     static func shadow(_ pose: WalkerBodyPose?) -> Shadow {
         guard let pose else { return .none }

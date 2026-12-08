@@ -16,7 +16,7 @@ final class WalkerShadowTests: XCTestCase {
         uint n = uint(grid.w);
         if (gid.x >= n || gid.y >= n) return;
         float3 p = float3(grid.xy + (float2(gid) + 0.5) * grid.z, 0.0);
-        out[gid.y * n + gid.x] = walkerVisibility(w, p + float3(0.0, 0.0, 0.02), sun.xyz, 300.0);
+        out[gid.y * n + gid.x] = walkerVisibility(w, p + float3(0.0, 0.0, 0.02), float3(0.0, 0.0, 1.0), sun.xyz, 300.0);
     }
     """
 
@@ -92,5 +92,43 @@ final class WalkerShadowTests: XCTestCase {
             }
         }
         print("walker shadow vs mesh: worst \(worst)")
+    }
+
+    /// With the sun high the ground right under the body, where it shows below its rounded
+    /// edges, is in its shadow (it was lit: taken for a point on the body).
+    func testGroundUnderTheBodyIsShaded() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let library = try device.makeLibrary(source: terrainShaderSource + Self.probeSource, options: MTLCompileOptions())
+        let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "walkerShadowProbe")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let side = 64, cell = 0.025
+        let out = try XCTUnwrap(device.makeBuffer(length: side * side * 4, options: .storageModeShared))
+        var shadow = WalkerBodyRenderer.shadow(WalkerBodyPose(position: .zero, heading: 0))
+        var sun = SIMD4<Float>(0, 0.02, 1, 0)
+        sun = SIMD4(simd_normalize(SIMD3(sun.x, sun.y, sun.z)), 0)
+        var grid = SIMD4<Float>(Float(-Double(side) * cell / 2), Float(-Double(side) * cell / 2), Float(cell), Float(side))
+        let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+        let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+        enc.setComputePipelineState(pipeline)
+        enc.setBytes(&shadow, length: MemoryLayout<WalkerBodyRenderer.Shadow>.stride, index: 0)
+        enc.setBytes(&sun, length: 16, index: 1)
+        enc.setBytes(&grid, length: 16, index: 2)
+        enc.setBuffer(out, offset: 0, index: 3)
+        enc.dispatchThreads(MTLSize(width: side, height: side, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        let gpu = out.contents().bindMemory(to: Float.self, capacity: side * side)
+        var under = 0, lit = 0
+        for j in 0..<side {
+            for i in 0..<side {
+                let x = Double(grid.x) + (Double(i) + 0.5) * cell, y = Double(grid.y) + (Double(j) + 0.5) * cell
+                guard abs(x) < 0.27, abs(y) < 0.57 else { continue }
+                under += 1
+                if gpu[j * side + i] > 0.5 { lit += 1 }
+            }
+        }
+        XCTAssertGreaterThan(under, 100)
+        XCTAssertEqual(lit, 0, "\(lit) of \(under) points under the body are lit")
     }
 }

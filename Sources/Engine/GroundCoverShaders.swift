@@ -542,7 +542,7 @@ fragment float4 coverFragment(CoverOut in [[stage_in]], bool front [[front_facin
     sunVisibility *= cloudSun;
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
-    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, occlusion, cloudSun);
+    float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, occlusion * walkerSkyOcclusion(u, in.world, float3(0.0, 0.0, 1.0)), cloudSun);
     if (kRayTraced) {
         // Lit as a layer, wrapped like a leaf card's (no relief).
         LampsSeen lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, true);

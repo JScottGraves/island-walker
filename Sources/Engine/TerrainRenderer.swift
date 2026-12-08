@@ -55,6 +55,8 @@ public final class TerrainRenderer {
         var lampLight: SIMD4<Float> = .zero
         var lampGlass: SIMD4<Float> = .zero
         var lampColour: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        /// The walker's body as three spheres hiding the sky (walkerSkyOcclusion).
+        var walkerSpheres: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
     }
 
     /// How terrain casts sun shadows.
@@ -1253,6 +1255,7 @@ public final class TerrainRenderer {
         let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
         if walkerPose == nil { walkerBody.previous = nil }
         var walkerShadow = WalkerBodyRenderer.shadow(walkerPose)
+        u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
         // 0. Fine detail for the ground the camera has moved over, then this frame's trees on it

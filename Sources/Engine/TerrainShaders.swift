@@ -104,7 +104,25 @@ struct Uniforms {
     float4 lampLight;       // how many are lit (w; 0 by day)
     float4 lampGlass;       // lit glass's radiance (x), a floodlight's intensity (y: lampReach), 1 for monochromatic light (w)
     float4 lampColour[4];   // each lamp's colour at its output (luminance), its intensity (w: irradiance at 1 m on axis)
+    float4 walkerSpheres[3];  // the walker's body as spheres hiding the sky: centre (xyz), radius (w; 0 without one)
 };
+
+// How much of the sky the walker's body leaves a point facing n: the analytic occlusion of
+// each sphere standing in for it (its solid angle projected on n), so the ground under and
+// beside the body darkens the way a contact shadow does, fading over a metre or so.
+float walkerSkyOcclusion(constant Uniforms &u, float3 p, float3 n) {
+    float visible = 1.0;
+    for (int k = 0; k < 3; k++) {
+        float4 s = u.walkerSpheres[k];
+        if (s.w <= 0.0) continue;
+        float3 d = s.xyz - p;
+        float l2 = dot(d, d);
+        if (l2 > 16.0 * s.w * s.w) continue;
+        float l = sqrt(l2);
+        visible *= 1.0 - saturate(saturate(dot(n, d) / l) * s.w * s.w / l2);
+    }
+    return visible;
+}
 
 // How far lamp i reaches (m): 220 for a floodlight, less as the square root of a
 // dimmer lamp's intensity (Floodlights.range).
@@ -1778,6 +1796,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     sunVisibility *= 1.0 - 0.85 * sunCover;
     // Under a building's roof, only the light its door lets in.
     float shelter = buildingShelter(structures, in.world + float3(0.0, 0.0, 0.2));
+    shelter *= walkerSkyOcclusion(u, in.world, n);
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, skyVisibility, (1.0 - 0.5 * underCanopy) * shelter, cloudSun);
     float3 lamp = float3(0.0);
     if (kRayTraced) lamp = lampsOn(u, lamps, in.world, n, nGeometric, false, groundLamp);
@@ -2092,16 +2111,26 @@ float walkerBoxDistance(constant WalkerShadow &w, int k, float3 p) {
 
 // 0 where the body stands between p and a light along d (within tmax), else 1: a march
 // through the distance to its two rounded boxes, so the shadow has the drawn body's shape.
-// A box p lies on (a point of the body itself) is left out for p: its facing shades it,
-// but the head still shadows the back and the back the ground beside it.
-float walkerVisibility(constant WalkerShadow &w, float3 p, float3 d, float tmax) {
+// A box p lies on (a point of the body itself, facing out of it along n) is left out for p:
+// its facing shades it, but the head still shadows the back, and the ground right under the
+// body, a few centimetres below it but facing into it, stays in its shadow.
+float walkerVisibility(constant WalkerShadow &w, float3 p, float3 n, float3 d, float tmax) {
     if (w.bounds.w <= 0.0) return 1.0;
     float3 c = w.bounds.xyz - p;
     float along = dot(c, d);
     float3 miss = c - d * clamp(along, 0.0, tmax);
     if (dot(miss, miss) > w.bounds.w * w.bounds.w) return 1.0;
     bool use[2];
-    for (int k = 0; k < 2; k++) use[k] = w.centre[k].w > 0.5 && walkerBoxDistance(w, k, p) > 0.015;
+    for (int k = 0; k < 2; k++) {
+        use[k] = w.centre[k].w > 0.5;
+        if (use[k] && walkerBoxDistance(w, k, p) < 0.015) {
+            const float e = 0.005;
+            float3 grad = float3(walkerBoxDistance(w, k, p + float3(e, 0, 0)) - walkerBoxDistance(w, k, p - float3(e, 0, 0)),
+                                 walkerBoxDistance(w, k, p + float3(0, e, 0)) - walkerBoxDistance(w, k, p - float3(0, e, 0)),
+                                 walkerBoxDistance(w, k, p + float3(0, 0, e)) - walkerBoxDistance(w, k, p - float3(0, 0, e)));
+            use[k] = dot(n, grad) < 0.3 * length(grad);
+        }
+    }
     float t = max(along - w.bounds.w, 0.0), end = min(along + w.bounds.w, tmax);
     for (int i = 0; i < 48 && t < end; i++) {
         float3 q = p + d * t;
@@ -2221,7 +2250,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
     }
     // The walker's body, per pixel (with the trees' share: the buildings' is shared over blocks).
-    if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walker, s.p + s.n * 0.02, l, 300.0);
+    if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walker, s.p + s.n * 0.02, s.n, l, 300.0);
     out.write(float4(visibility, leaves, 0.0, built), g);
 }
 
