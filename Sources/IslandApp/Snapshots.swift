@@ -353,7 +353,7 @@ enum Snapshots {
                     forward = shot.forward
                     // `--body off`: the same camera without the body (for timing what it costs).
                     renderer.walkerPose = option("--body") == "off" ? nil : shot.pose
-                    if renderer.walkSpeed != 0 {
+                    if renderer.walkSpeed != 0 || ThirdPerson.drop > 0 {
                         renderer.rig = ThirdPerson.rig(from: (shot.body, shot.camera), yaw: view.camera.yaw,
                                                        speed: renderer.walkSpeed, scene: scene)
                     }
