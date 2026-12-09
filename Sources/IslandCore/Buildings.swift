@@ -33,6 +33,10 @@ public enum BuildingMaterial: Int, Sendable {
     case solar = 8
     /// A lamp's glass: lit from inside by the floodlights when they're on (Floodlights).
     case lamp = 9
+    /// A glTF PBR material drawn from its own maps and factors (base colour, normal,
+    /// metal-rough, occlusion, emissive): the vertex's `textureSet` names which. Codes 10–13
+    /// are the walker's own (WalkerBodyRenderer).
+    case textured = 14
 }
 
 /// Triangles in a building's own frame: u along its structure's axis, v across it (+v right
@@ -45,6 +49,10 @@ public struct BuildingMesh: Sendable {
         public var material: BuildingMaterial
         /// The paint's colour (linear RGB), for `paint`.
         public var colour: SIMD3<Float> = SIMD3(1, 1, 1)
+        /// For `textured`: the material's texture coordinates (glTF's: 0…1 across an image, v
+        /// down) and its texture set (StructureModel.textureSets); −1 for every other material.
+        public var texcoord: SIMD2<Float> = .zero
+        public var textureSet: Int = -1
     }
     public var vertices: [Vertex] = []
     public var indices: [UInt32] = []

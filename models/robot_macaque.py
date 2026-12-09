@@ -708,13 +708,19 @@ def head():
 
 def meshy_part(blend, name, origin, parent=None):
     """A part made in Meshy: mesh `meshy_<name>` from `blend` (models/), modelled about its
-    joint, its texture already split into the walker's flat materials (by name)."""
+    joint, textured with Meshy's own maps where its UVs are Meshy's, the faces added since
+    (the eyes, the neck cap) in the walker's flat materials (by name)."""
     with bpy.data.libraries.load(os.path.join(HERE, blend)) as (src, dst):
         dst.meshes = [f"meshy_{name}"]
     me = dst.meshes[0]
     keys = {"paint_yellow": "yellow", "paint_gunmetal": "frame", "paint_gunmetal_dark": "frame_dark",
             "lamp_orange": "led_orange", "paint_lens": "lens"}
-    mats = [M[keys[m.name.split(".")[0]]] for m in me.materials]
+    # Meshy's own textures (meshy_GROUP, models/meshy_textures.py) stay as they are: the engine
+    # draws them from their maps. The flat colours left (the eyes, the neck cap) map to the
+    # walker's materials.
+    # One material per Meshy group, however many parts load it (each load appends a copy).
+    mats = [(bpy.data.materials.get(m.name.split(".")[0]) or m) if m.name.startswith("meshy_")
+            else M[keys[m.name.split(".")[0]]] for m in me.materials]
     bm = bmesh.new()
     bm.from_mesh(me)
     bmesh.ops.translate(bm, verts=bm.verts, vec=origin)
