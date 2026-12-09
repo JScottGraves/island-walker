@@ -350,7 +350,8 @@ final class StructureModelTests: XCTestCase {
     /// pivot (node origin) at its joint and its parent the part it hangs from.
     func testRobotMacaqueParts() throws {
         let model = try StructureModel.named("robot-macaque")
-        XCTAssertEqual(model.parts.count, 22)
+        XCTAssertEqual(model.parts.count, 21)
+        XCTAssertFalse(model.parts.contains { $0.name == "battery" }, "no battery pack for now")
         XCTAssertTrue(model.boxes.isEmpty)
         // Ranges tile the vertices.
         var next = 0
@@ -376,5 +377,118 @@ final class StructureModelTests: XCTestCase {
         // The lamps on its brow are lamp glass.
         let head = try part("head")
         XCTAssertTrue(model.mesh.vertices[head.vertices].contains { $0.material == .lamp })
+    }
+
+    /// The head is the Meshy-generated one, split into flat colours: its eyes are orange lens
+    /// rings lit like the LEDs (lamp_orange), round a near-black lens, and it turns about the
+    /// same neck joint as before.
+    func testRobotMacaqueMeshyHead() throws {
+        let model = try StructureModel.named("robot-macaque")
+        let head = try XCTUnwrap(model.parts.first { $0.name == "head" })
+        XCTAssertEqual(head.pivot.x, 0, accuracy: 1e-4)
+        XCTAssertEqual(head.pivot.y, -0.47, accuracy: 1e-4)
+        XCTAssertEqual(head.pivot.z, 1.07, accuracy: 1e-4)
+        let vertices = model.mesh.vertices[head.vertices]
+        let orange = vertices.filter { $0.material == .lamp && $0.colour.x > 0.9 && $0.colour.y > 0.2 && $0.colour.y < 0.5 && $0.colour.z < 0.1 }
+        XCTAssertGreaterThan(orange.count, 100, "orange lens rings")
+        // Both eyes, either side of the midline.
+        XCTAssertTrue(orange.contains { $0.position.x > 0.03 })
+        XCTAssertTrue(orange.contains { $0.position.x < -0.03 })
+        XCTAssertTrue(vertices.contains { $0.material == .paint && $0.colour.max() < 0.03 }, "lens")
+    }
+
+    /// The arms are one Meshy arm cut at the elbow, wrist and knuckles, each piece laid on its
+    /// old bone, and mirrored for the right: old pivots and parents, Meshy colours.
+    func testRobotMacaqueMeshyArms() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
+            // Blender (x, y, z) is the structure's (u, −v, up).
+            for (name, pivot, parent) in [("upper_arm", SIMD3<Float>(0.20 * s, -0.28, 0.94), "chest"),
+                                          ("forearm", SIMD3<Float>(0.22 * s, -0.20, 0.54), side + "upper_arm"),
+                                          ("hand", SIMD3<Float>(0.21 * s, -0.30, 0.13), side + "forearm"),
+                                          ("fingers", SIMD3<Float>(0.215 * s, -0.425, 0.035), side + "hand")] {
+                let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
+                XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
+                XCTAssertEqual(part.parent, parent, part.name)
+                let vertices = model.mesh.vertices[part.vertices]
+                XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(part.name): dark frame")
+                // Nothing below the ground in the rest pose.
+                XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
+            }
+            // Palms down: the fingers curl towards the palm, so their tips reach lower than their
+            // knuckle end; and the thumb (the hand's widest reach sideways) is on the inner side.
+            let hand = try XCTUnwrap(model.parts.first { $0.name == side + "hand" })
+            let fingers = try XCTUnwrap(model.parts.first { $0.name == side + "fingers" })
+            let digits = model.mesh.vertices[fingers.vertices].sorted { $0.position.y < $1.position.y }   // −v is forward
+            let fifth = digits.count / 5
+            let tips = digits.prefix(fifth).map(\.position.z).min() ?? 0
+            let knuckles = digits.suffix(fifth).map(\.position.z).min() ?? 0
+            XCTAssertLessThan(tips, knuckles - 0.005, "\(side)fingers: palm down")
+            let inner = model.mesh.vertices[hand.vertices].map { $0.position.x * s }.min() ?? 0
+            let fingersInner = model.mesh.vertices[fingers.vertices].map { $0.position.x * s }.min() ?? 0
+            XCTAssertLessThan(inner, fingersInner - 0.03, "\(side)hand: thumb inside")
+        }
+    }
+
+    /// The legs are one Meshy hind leg cut at the knee, ankle and toes, each piece on its old
+    /// bone, and mirrored: old pivots and parents, Meshy colours, the sole flat on the ground
+    /// (its underside facing down) and the big toe on the inner side.
+    /// The chest's neck socket is capped: no hollow ring shows behind the head.
+    func testRobotMacaqueMeshyNeckCapped() throws {
+        let model = try StructureModel.named("robot-macaque")
+        let chest = try XCTUnwrap(model.parts.first { $0.name == "chest" })
+        let cap = model.mesh.vertices[chest.vertices].filter {
+            simd_length(SIMD2<Float>($0.position.x, $0.position.y + 0.294)) < 0.012 && $0.position.z > 1.14
+        }
+        XCTAssertFalse(cap.isEmpty, "neck socket capped")
+    }
+
+    func testRobotMacaqueMeshyLegs() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
+            for (name, pivot, parent) in [("thigh", SIMD3<Float>(0.16 * s, 0.26, 0.80), "pelvis"),
+                                          ("shank", SIMD3<Float>(0.19 * s, 0.10, 0.46), side + "thigh"),
+                                          ("foot", SIMD3<Float>(0.18 * s, 0.34, 0.13), side + "shank"),
+                                          ("toes", SIMD3<Float>(0.185 * s, 0.21, 0.03), side + "foot")] {
+                let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
+                XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
+                XCTAssertEqual(part.parent, parent, part.name)
+                let vertices = model.mesh.vertices[part.vertices]
+                XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(part.name): dark frame")
+                XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
+            }
+            let foot = try XCTUnwrap(model.parts.first { $0.name == side + "foot" })
+            let sole = model.mesh.vertices[foot.vertices].filter { $0.position.z < 0.012 }
+            XCTAssertGreaterThan(sole.count, 30, "\(side)foot: flat sole")
+            XCTAssertGreaterThan(sole.filter { $0.normal.z < -0.7 }.count, sole.count / 3, "\(side)foot: sole faces down")
+            // The toes are cut at the walker's toe joint, so they bend where they join the foot:
+            // nothing of the toes behind the pivot, nothing of the foot far ahead of it.
+            let toePart = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
+            let toePivot = Float(toePart.pivot.y)
+            XCTAssertLessThan(model.mesh.vertices[toePart.vertices].map(\.position.y).max() ?? 1, toePivot + 0.005, "\(side)toes behind joint")
+            XCTAssertGreaterThan(model.mesh.vertices[foot.vertices].map(\.position.y).min() ?? -1, toePivot - 0.005, "\(side)foot ahead of toe joint")
+            // The big toe reaches furthest to the inside.
+            let toes = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
+            let xs = model.mesh.vertices[toes.vertices].map { $0.position.x * s }
+            let mid = Float(toes.pivot.x) * s
+            XCTAssertGreaterThan(mid - (xs.min() ?? mid), (xs.max() ?? mid) - mid, "\(side)toes: big toe inside")
+        }
+    }
+
+    /// The torso is the Meshy-generated one, cut at the old joints into pelvis, abdomen and
+    /// chest: each its old pivot and parent, each in the Meshy flat colours (yellow plates and
+    /// the darker gunmetal frame that only the Meshy parts use).
+    func testRobotMacaqueMeshyTorso() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (name, pivot, parent) in [("pelvis", SIMD3<Float>(0, 0.27, 0.82), nil),
+                                      ("abdomen", SIMD3<Float>(0, 0.17, 0.86), "pelvis"),
+                                      ("chest", SIMD3<Float>(0, -0.09, 0.90), "abdomen")] as [(String, SIMD3<Float>, String?)] {
+            let part = try XCTUnwrap(model.parts.first { $0.name == name }, name)
+            XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-4, name)
+            XCTAssertEqual(part.parent, parent, name)
+            let vertices = model.mesh.vertices[part.vertices]
+            XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(name): dark frame")
+            XCTAssertTrue(vertices.contains { $0.material == .paint && $0.colour.x > 0.7 && $0.colour.z < 0.1 }, "\(name): yellow")
+        }
     }
 }

@@ -177,11 +177,15 @@ final class WalkerBodyRenderer {
             cov = cov + simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
         }
         let axes = eigenvectors(cov)
-        var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
-        for p in points {
-            let q = axes.transpose * (p - mean)
-            lo = simd_min(lo, q)
-            hi = simd_max(hi, q)
+        // Extent along each axis, leaving out the outer 2% either side: a few loose bits (a
+        // ring's flange, a cable) would otherwise stretch the box well past the bulk of the part.
+        let local = points.map { axes.transpose * ($0 - mean) }
+        var lo = SIMD3<Double>(), hi = SIMD3<Double>()
+        for k in 0..<3 {
+            let sorted = local.map { $0[k] }.sorted()
+            let cut = Int(Double(sorted.count) * 0.02)
+            lo[k] = sorted[cut]
+            hi[k] = sorted[sorted.count - 1 - cut]
         }
         let half = (hi - lo) / 2
         return Box(part: part, centre: mean + axes * ((hi + lo) / 2), axes: axes, half: half,

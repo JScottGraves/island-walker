@@ -127,7 +127,7 @@ the shack, the hangar and the floodlight).
 ## Articulated models: the robot macaque
 
 `models/robot_macaque.py` builds the walker's body (`Models/robot-macaque.glb`) as one glTF
-node per rigid part (pelvis, abdomen, chest, neck, head, battery, and per limb thigh/shank/
+node per rigid part (pelvis, abdomen, chest, neck, head, a battery pack when `BATTERY` is on, and per limb thigh/shank/
 foot/toes or upper arm/forearm/hand/fingers), each with its origin at its joint and parented
 down the chain. Export it with:
 
@@ -140,7 +140,28 @@ in one draw, each vertex naming its part. Material names map as usual, with the 
 codes: paint → kWalker (yellow, gunmetal, black stencils, red labels; lightly worn through
 to stainless), a near-black paint (darker than 0.03) → the eyes' lenses, galvanised →
 brushed stainless, lamp → the eyes' tiny indicator LEDs in their own colour (`lamp_red`,
-`lamp_blue`), always lit.
+`lamp_blue`, and the Meshy head's orange lens rings, `lamp_orange`), always lit.
+
+The head is generated in Meshy rather than built in the script: `models/meshy-head.blend` holds
+it already fitted (facing +Y, scaled to the walker, its origin at the head joint) and split from
+its texture into flat colours per face (`paint_yellow`, `paint_gunmetal`, `paint_gunmetal_dark`,
+`paint_lens`, `lamp_orange`), since the engine reads no textures. `meshy_head()` loads it in place
+of the procedural head; set `MESHY_HEAD = False` for the old one. The torso is the same:
+`models/meshy-torso.blend` holds one Meshy torso fitted so its shoulder and hip sockets sit on
+the old joints, cut across the body at gaps between its rings into `meshy_pelvis`,
+`meshy_abdomen` and `meshy_chest`, each about its old joint (`MESHY_TORSO`). The shadow boxes
+leave out the outer 2% of each part's vertices along each axis, so a loose flange doesn't
+stretch a box past the part.
+The arms are one Meshy arm (`models/meshy-arms.blend`), generated hanging straight, cut at its
+elbow and wrist centres and across the knuckles; each piece is turned onto its old bone (elbow
+hinge along x, palm down, fingers forward on the ground) about its old joint, and the whole arm
+mirrored for the right (`MESHY_ARMS`).
+The legs are one Meshy hind leg (`models/meshy-legs.blend`), standing straight, cut at its
+knee and ankle centres and across the toes' roots: thigh and shank on their old bones (kneecap
+forward), the foot and toes scaled 0.85 so the ankle keeps its height with the sole flat on the
+ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`). The toes are cut at the walker's
+toe joint, so they bend where they join the foot. The chest's open neck socket is capped with a
+low gunmetal dome.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.

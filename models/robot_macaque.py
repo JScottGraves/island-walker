@@ -55,6 +55,24 @@ WARNING = (0.45, 0.025, 0.02)
 LED_RED = (1.0, 0.04, 0.02)
 LED_BLUE = (0.05, 0.25, 1.0)
 LED_STRENGTH = 8.0
+# The Meshy head's lens rings (linear RGB, lit like the LEDs) and its darkest frame plates.
+LED_ORANGE = (1.0, 0.35, 0.03)
+GUNMETAL_DARK = (0.04, 0.042, 0.045)   # above the engine's lens-glass cut (0.03)
+
+# The head: the Meshy-generated one (models/meshy-head.blend, flat colours from its texture),
+# or the procedural one below when False.
+MESHY_HEAD = True
+# The torso (pelvis, abdomen, chest): the Meshy-generated one (models/meshy-torso.blend), cut at
+# the old joints, or the procedural one when False.
+MESHY_TORSO = True
+# The arms: one Meshy arm (models/meshy-arms.blend) cut at the elbow, wrist and knuckles and
+# mirrored, or the procedural ones when False.
+MESHY_ARMS = True
+# The legs: one Meshy hind leg (models/meshy-legs.blend) cut at the knee, ankle and toes and
+# mirrored, or the procedural ones when False.
+MESHY_LEGS = True
+# The battery pack on the chest's back (left off with the Meshy torso for now).
+BATTERY = False
 
 # ---- Stance: joints (x right, y forward, z up), left side; the right mirrors x ----
 SHOULDER = Vector((0.20, 0.28, 0.94))
@@ -102,11 +120,14 @@ def setup():
         ("stencil", STENCIL, 0.6, 0.0),
         ("warning", WARNING, 0.55, 0.0),
         ("led_blue", LED_BLUE, 0.1, 0.0),
+        ("led_orange", LED_ORANGE, 0.1, 0.0),
+        ("frame_dark", GUNMETAL_DARK, 0.45, 0.6),
     ]:
         name = {"yellow": "paint_yellow", "frame": "paint_gunmetal", "steel": "steel", "galv": "galvanised",
                 "rubber": "rubber", "lens": "paint_lens", "cable": "rubber_cable",
                 "led_red": "lamp_red", "stencil": "paint_stencil", "warning": "paint_warning",
-                "led_blue": "lamp_blue"}[key]
+                "led_blue": "lamp_blue", "led_orange": "lamp_orange",
+                "frame_dark": "paint_gunmetal_dark"}[key]
         m = bpy.data.materials.new(name)
         m.use_nodes = True
         bsdf = m.node_tree.nodes.get("Principled BSDF")
@@ -367,6 +388,9 @@ def slots():
 
 def torso():
     """Pelvis, abdomen (an exposed spine between armour) and the chest with its shoulder yoke."""
+    if MESHY_TORSO:
+        meshy_torso()
+        return
     pelvis_c = Vector((0, -0.27, 0.82))
     bm = bmesh.new()
     rounded_box(bm, (0.17, 0.12, 0.12), pelvis_c, bevel=0.05, mat=1)
@@ -548,6 +572,9 @@ def head():
         cable(bm, [(dx * s, 0.50, 1.05), (dx * s * 1.2, 0.43, 1.0), (dx * s * 1.1, 0.36, 0.96), (dx * s, 0.30, 0.95)],
               r=0.008)
     part("neck", bm, slots(), C["head"], NECK_BASE, parent="chest")
+    if MESHY_HEAD:
+        meshy_head()
+        return
 
     S = Vector((0, 0.56, 1.13))
     P = lambda x, y, z: S + Vector((x, y, z))
@@ -679,6 +706,62 @@ def head():
     part("head", bm, slots(), C["head"], HEAD_JOINT, parent="neck")
 
 
+def meshy_part(blend, name, origin, parent=None):
+    """A part made in Meshy: mesh `meshy_<name>` from `blend` (models/), modelled about its
+    joint, its texture already split into the walker's flat materials (by name)."""
+    with bpy.data.libraries.load(os.path.join(HERE, blend)) as (src, dst):
+        dst.meshes = [f"meshy_{name}"]
+    me = dst.meshes[0]
+    keys = {"paint_yellow": "yellow", "paint_gunmetal": "frame", "paint_gunmetal_dark": "frame_dark",
+            "lamp_orange": "led_orange", "paint_lens": "lens"}
+    mats = [M[keys[m.name.split(".")[0]]] for m in me.materials]
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.translate(bm, verts=bm.verts, vec=origin)
+    bpy.data.meshes.remove(me)
+    group = ("head" if name == "head" else "arms" if any(k in name for k in ("arm", "hand", "fingers"))
+             else "legs" if any(k in name for k in ("thigh", "shank", "foot", "toes")) else "body")
+    return part(name, bm, mats, C[group], origin, parent=parent)
+
+
+def meshy_head():
+    """The head generated in Meshy (a round-skulled robot macaque, 6,304 triangles), fitted in
+    ~/JScottGraves/meshy/parts/walker-parts.blend: turned to face +Y, scaled to the old head's
+    size, its origin at the head joint (the oval socket under the cranium sits on the neck).
+    Its texture is split into flat colours per face: yellow armour, gunmetal and darker
+    gunmetal frame, and in each eye a near-black lens in an orange ring lit like the LEDs."""
+    meshy_part("meshy-head.blend", "head", HEAD_JOINT, parent="neck")
+
+
+def meshy_torso():
+    """The torso generated in Meshy in one piece (a barrel chest with the neck and shoulder
+    sockets, a waist of armoured rings, a pelvis with the hip sockets; 9,070 triangles),
+    fitted in walker-parts.blend: turned to face +Y, scaled (0.98) so its shoulder and hip
+    sockets sit on the old shoulder and hip joints, pitched 10 degrees nose up to match, then
+    cut across the body's axis at gaps between its rings near the old waist and back joints
+    into pelvis, abdomen and chest, each about its old joint, so the gait is unchanged."""
+    meshy_part("meshy-torso.blend", "pelvis", Vector((0, -0.27, 0.82)))
+    meshy_part("meshy-torso.blend", "abdomen", Vector((0, -0.17, 0.86)), parent="pelvis")
+    meshy_part("meshy-torso.blend", "chest", Vector((0, 0.09, 0.90)), parent="abdomen")
+
+
+def meshy_arms():
+    """One left arm generated in Meshy, hanging straight (a ball at the shoulder, a round hub at
+    the elbow, a wrist ball, a hand with separate fingers; 6,597 triangles), scaled 1.1 and cut
+    at the elbow and wrist centres and across the knuckles; each piece turned onto its old bone
+    (elbow hinge along x, palm down, fingers forward on the ground) about its old joint, and
+    mirrored for the right arm."""
+    for s, prefix in ((1, "l_"), (-1, "r_")):
+        sh = Vector((SHOULDER.x * s, SHOULDER.y, SHOULDER.z))
+        el = Vector((ELBOW.x * s, ELBOW.y, ELBOW.z))
+        wr = Vector((WRIST.x * s, WRIST.y, WRIST.z))
+        fg = Vector((0.215 * s, WRIST.y + 0.125, 0.035))
+        meshy_part("meshy-arms.blend", f"{prefix}upper_arm", sh, parent="chest")
+        meshy_part("meshy-arms.blend", f"{prefix}forearm", el, parent=f"{prefix}upper_arm")
+        meshy_part("meshy-arms.blend", f"{prefix}hand", wr, parent=f"{prefix}forearm")
+        meshy_part("meshy-arms.blend", f"{prefix}fingers", fg, parent=f"{prefix}hand")
+
+
 def hand(side, wrist, prefix):
     """Palm flat on the ground with a rubber pad, four two-jointed fingers and a thumb."""
     s = side
@@ -715,6 +798,9 @@ def hand(side, wrist, prefix):
 def arms():
     """Upper arm and forearm (armour shells over a frame, a ram across the elbow, cables from the
     shoulder) and the hands, both sides."""
+    if MESHY_ARMS:
+        meshy_arms()
+        return
     for s, prefix in ((1, "l_"), (-1, "r_")):
         sh = Vector((SHOULDER.x * s, SHOULDER.y, SHOULDER.z))
         el = Vector((ELBOW.x * s, ELBOW.y, ELBOW.z))
@@ -747,6 +833,24 @@ def arms():
         hand(s, wr, prefix)
 
 
+def meshy_legs():
+    """One hind leg generated in Meshy, standing straight (a ball at the hip, a round hub at the
+    knee, an ankle ball, a long foot with five toes; 6,622 triangles), cut at the knee and ankle
+    centres and across the toes' roots. Thigh and shank are turned onto their old bones at full
+    size (knee hinge along x, kneecap forward), the foot and toes scaled 0.85 so the ankle sits
+    at its old height with the sole flat on the ground and the toes forward; the big toe on the
+    inner side, the right leg mirrored for the left."""
+    for s, prefix in ((1, "l_"), (-1, "r_")):
+        hp = Vector((HIP.x * s, HIP.y, HIP.z))
+        kn = Vector((KNEE.x * s, KNEE.y, KNEE.z))
+        an = Vector((ANKLE.x * s, ANKLE.y, ANKLE.z))
+        toes = Vector((an.x + 0.005 * s, an.y + 0.13, 0.03))
+        meshy_part("meshy-legs.blend", f"{prefix}thigh", hp, parent="pelvis")
+        meshy_part("meshy-legs.blend", f"{prefix}shank", kn, parent=f"{prefix}thigh")
+        meshy_part("meshy-legs.blend", f"{prefix}foot", an, parent=f"{prefix}shank")
+        meshy_part("meshy-legs.blend", f"{prefix}toes", toes, parent=f"{prefix}foot")
+
+
 def foot(side, ankle, prefix):
     """A long sole flat on the ground with a rubber pad, three toes ahead and a big toe set
     apart on the inside (grasping)."""
@@ -776,6 +880,9 @@ def foot(side, ankle, prefix):
 
 def legs():
     """Thigh and shank (shells, a ram behind the knee, cables from the hip) and the feet."""
+    if MESHY_LEGS:
+        meshy_legs()
+        return
     for s, prefix in ((1, "l_"), (-1, "r_")):
         hp = Vector((HIP.x * s, HIP.y, HIP.z))
         kn = Vector((KNEE.x * s, KNEE.y, KNEE.z))
@@ -809,6 +916,8 @@ def legs():
 
 def details():
     """The battery pack with its vent on the back, and a hazard stencil plate."""
+    if not BATTERY:
+        return
     bm = bmesh.new()
     pack = Vector((0, 0.17, 1.12))
     rounded_box(bm, (0.12, 0.09, 0.045), pack, bevel=0.02, mat=1)
@@ -849,25 +958,29 @@ def markings():
         bm.free()
         ob.data.set_sharp_from_angle(angle=math.radians(35))
 
-    for s in (1, -1):
+    for s in (1, -1) if not MESHY_TORSO else ():   # the procedural torso's own markings
         ob, p, n = surface("chest", (0.5 * s, 0.21, 0.885), (-s, 0, 0))
         add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.032))
         ob, p, n = surface("chest", (0.5 * s, 0.21, 0.835), (-s, 0, 0))
         add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "MAC-100", p - o, (0, s, 0), n, 0.012))
     S = Vector((0, 0.56, 1.13))
-    ob, p, n = surface("head", S + Vector((0, -0.5, 0.075)), (0, 1, 0))
-    add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.085, 0.026, pitch=0.022))
-    for s in (1, -1):
-        ob, p, n = surface("head", S + Vector((0.05 * s, -0.025, 0.4)), (0, 0, -1))
-        add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.011))
-    ob, p, n = surface("head", S + Vector((-0.09, 0.5, -0.005)), (0, -1, 0))
-    add(ob, lambda bm, o: stencil(bm, "MAC-100", p - o, (-1, 0, 0), n, 0.0065, mat=0))
-    ob, p, n = surface("pelvis", (0, -0.9, 0.84), (0, 1, 0))
-    add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
-    ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))
-    add(ob, lambda bm, o: label(bm, p - o, (0, 1, 0), n, 0.05, 0.022))
-    ob, p, n = surface("r_upper_arm", (-0.6, 0.255, 0.80), (1, 0, 0))
-    add(ob, lambda bm, o: label(bm, p - o, (0, -1, 0), n, 0.045, 0.02))
+    if not MESHY_HEAD:   # the procedural head's own markings
+        ob, p, n = surface("head", S + Vector((0, -0.5, 0.075)), (0, 1, 0))
+        add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.085, 0.026, pitch=0.022))
+        for s in (1, -1):
+            ob, p, n = surface("head", S + Vector((0.05 * s, -0.025, 0.4)), (0, 0, -1))
+            add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.011))
+        ob, p, n = surface("head", S + Vector((-0.09, 0.5, -0.005)), (0, -1, 0))
+        add(ob, lambda bm, o: stencil(bm, "MAC-100", p - o, (-1, 0, 0), n, 0.0065, mat=0))
+    if not MESHY_TORSO:
+        ob, p, n = surface("pelvis", (0, -0.9, 0.84), (0, 1, 0))
+        add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
+    if not MESHY_LEGS:
+        ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))
+        add(ob, lambda bm, o: label(bm, p - o, (0, 1, 0), n, 0.05, 0.022))
+    if not MESHY_ARMS:
+        ob, p, n = surface("r_upper_arm", (-0.6, 0.255, 0.80), (1, 0, 0))
+        add(ob, lambda bm, o: label(bm, p - o, (0, -1, 0), n, 0.045, 0.02))
 
 def build():
     setup()

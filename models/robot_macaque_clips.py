@@ -33,7 +33,7 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 FPS = 30
-PARTS = ["pelvis", "abdomen", "chest", "neck", "head", "battery",
+PARTS = ["pelvis", "abdomen", "chest", "neck", "head",
          "l_thigh", "l_shank", "l_foot", "l_toes", "r_thigh", "r_shank", "r_foot", "r_toes",
          "l_upper_arm", "l_forearm", "l_hand", "l_fingers", "r_upper_arm", "r_forearm", "r_hand", "r_fingers"]
 CLIPS = [("rise", 0.8), ("stand", 4.0), ("shuffle", 1.3), ("lower", 0.6)]
@@ -166,7 +166,6 @@ def trunk(pose, k, breathe=0.0, roll=0.0, yaw=0.0, look=0.0):
     pose.pitch("pelvis", TRUNK[0] * k, turn)
     pose.pitch("abdomen", TRUNK[1] * k + 0.5 * breathe, turn)
     pose.pitch("chest", TRUNK[2] * k + breathe, turn)
-    pose.abs["battery"] = pose.abs["chest"]
     pose.pitch("neck", NECK * k, rot("Z", yaw + 0.5 * look) @ rot("Y", roll))
     pose.pitch("head", HEAD * k, rot("Z", yaw + look))
 
