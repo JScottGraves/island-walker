@@ -1344,6 +1344,16 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     farthest *= outer;
     nearest *= inner;
     if (!first && innerAt < nearest * (1.0 - 2.0 * kLodHysteresis)) return;
+    // Out of view whatever the ground's height: skipped before any lookup. A column from the
+    // sea to the highest ground, as wide as the largest card a cell this size holds.
+    {
+        float reach = 1.5 * size + 30.0;
+        float3 low = float3(xy, f.lods.z) - u.cameraPosition, high = float3(xy, u.maxHeight + 40.0) - u.cameraPosition;
+        for (int i = 0; i < 6; i++) {
+            float4 plane = f.planes[i];
+            if (max(dot(plane.xyz, low), dot(plane.xyz, high)) + plane.w < -reach) return;
+        }
+    }
     // Only the outer edge is cut here, horizontally: the inner edge goes by 3D distance
     // below, as the single trees' end does. Cutting it horizontally too left a ring with
     // neither trees nor patches under a camera high above the ground.
@@ -1363,19 +1373,6 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     float ground = floraGround(t, d, detail, pages, tiles, xy, length(rel), gradient);
     // Walls steeper than 40° are the canopy shading's: a card there stands off the slope.
     if (ground < f.lods.z + 0.5 || length(gradient) > 0.84) return;
-    // A coarser card spans more ground: none where any of it is sea, nor where much of it is
-    // wall (the pali keep their mat).
-    if (tier > 0) {
-        int steep = 0;
-        for (int k = 0; k < 4; k++) {
-            float2 o = 0.35 * size * float2(k & 1 ? 1.0 : -1.0, k & 2 ? 1.0 : -1.0);
-            float2 g;
-            float z = floraGround(t, d, detail, pages, tiles, xy + o, length(rel + o), g);
-            if (z < f.lods.z + 0.5) return;
-            steep += length(g) > 0.84 ? 1 : 0;
-        }
-        if (steep >= 2) return;
-    }
 
     FloraInstance inst;
     float scale = 0.85 + 0.3 * floraRandom(h, 4);
@@ -1393,6 +1390,19 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
         if (dot(f.planes[i].xyz, centre) + f.planes[i].w < -radius) return;
     }
     if (floraOccluded(hzbInfo, hzb, centre + u.cameraPosition, radius)) return;
+    // Seen, a coarser card spans more ground: none where any of it is sea, nor where much
+    // of it is wall (the pali keep their mat).
+    if (tier > 0) {
+        int steep = 0;
+        for (int k = 0; k < 4; k++) {
+            float2 o = 0.35 * size * float2(k & 1 ? 1.0 : -1.0, k & 2 ? 1.0 : -1.0);
+            float2 g;
+            float z = floraGround(t, d, detail, pages, tiles, xy + o, length(rel + o), g);
+            if (z < f.lods.z + 0.5) return;
+            steep += length(g) > 0.84 ? 1 : 0;
+        }
+        if (steep >= 2) return;
+    }
 
     // In range or not, faded in time as the trees' LODs are (state 0 drawn, 3 not).
     float dist = length(centre);
