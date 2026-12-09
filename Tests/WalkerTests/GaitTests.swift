@@ -28,7 +28,7 @@ final class GaitTests: XCTestCase {
 
     func testSkeletonComesFromTheModel() throws {
         let s = try Skeleton.robotMacaque()
-        XCTAssertEqual(s.names.count, 22)
+        XCTAssertEqual(s.names.count, 21)   // no battery pack
         let shank = try XCTUnwrap(s.index("l_shank"))
         // Body frame: x right, y forward, z up (Blender's frame): the left knee is ahead of the hip.
         XCTAssertEqual(s.pivots[shank], SIMD3(0.19, -0.10, 0.46), accuracy: 1e-4)

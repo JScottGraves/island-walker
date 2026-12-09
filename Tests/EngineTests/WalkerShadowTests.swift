@@ -47,7 +47,7 @@ final class WalkerShadowTests: XCTestCase {
     func testMeshIsTheRobotMacaque() throws {
         let mesh = WalkerBodyRenderer.mesh()
         let parts = WalkerBodyRenderer.partCount
-        XCTAssertEqual(parts, 22)
+        XCTAssertEqual(parts, 21)
         XCTAssertGreaterThan(mesh.count, 18_000 * 3)
         XCTAssertTrue(mesh.allSatisfy { Int($0.pattern.w) >= 0 && Int($0.pattern.w) < parts })
         let materials = Set(mesh.map { Int($0.position.w) })

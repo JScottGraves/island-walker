@@ -65,6 +65,8 @@ MESHY_HEAD = True
 # The torso (pelvis, abdomen, chest): the Meshy-generated one (models/meshy-torso.blend), cut at
 # the old joints, or the procedural one when False.
 MESHY_TORSO = True
+# The battery pack on the chest's back (left off with the Meshy torso for now).
+BATTERY = False
 
 # ---- Stance: joints (x right, y forward, z up), left side; the right mirrors x ----
 SHOULDER = Vector((0.20, 0.28, 0.94))
@@ -866,6 +868,8 @@ def legs():
 
 def details():
     """The battery pack with its vent on the back, and a hazard stencil plate."""
+    if not BATTERY:
+        return
     bm = bmesh.new()
     pack = Vector((0, 0.17, 1.12))
     rounded_box(bm, (0.12, 0.09, 0.045), pack, bevel=0.02, mat=1)

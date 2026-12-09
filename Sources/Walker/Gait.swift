@@ -987,7 +987,7 @@ public struct Gait: Sendable {
             put(limb.digits, digits)
             ball[l] = frame.world(Self.apply(digits, restContact))
         }
-        // Anything else (the battery) rides on its parent.
+        // Anything else (the battery pack, when the model has one) rides on its parent.
         for i in s.names.indices where !set[i] {
             var p = s.parents[i]
             while let q = p, !set[q] { p = s.parents[q] }

@@ -350,7 +350,8 @@ final class StructureModelTests: XCTestCase {
     /// pivot (node origin) at its joint and its parent the part it hangs from.
     func testRobotMacaqueParts() throws {
         let model = try StructureModel.named("robot-macaque")
-        XCTAssertEqual(model.parts.count, 22)
+        XCTAssertEqual(model.parts.count, 21)
+        XCTAssertFalse(model.parts.contains { $0.name == "battery" }, "no battery pack for now")
         XCTAssertTrue(model.boxes.isEmpty)
         // Ranges tile the vertices.
         var next = 0

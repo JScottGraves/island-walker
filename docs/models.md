@@ -127,7 +127,7 @@ the shack, the hangar and the floodlight).
 ## Articulated models: the robot macaque
 
 `models/robot_macaque.py` builds the walker's body (`Models/robot-macaque.glb`) as one glTF
-node per rigid part (pelvis, abdomen, chest, neck, head, battery, and per limb thigh/shank/
+node per rigid part (pelvis, abdomen, chest, neck, head, a battery pack when `BATTERY` is on, and per limb thigh/shank/
 foot/toes or upper arm/forearm/hand/fingers), each with its origin at its joint and parented
 down the chain. Export it with:
 
