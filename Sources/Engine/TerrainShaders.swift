@@ -1641,6 +1641,10 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float4 farStand = float4(0.0), farLeaves = float4(0.0);
     float3 wallAlbedo = 0.0;
     CanopyTexel crowns, clumps, average;
+    // The far ground cover (coverFarLayer): how much of the ground it shows over, its colour.
+    float coverShown = 0.0;
+    float coverSunlit = 1.0;
+    float3 coverAlbedo = 0.0, canopyBase = 0.0;
     if (h < 0.0) {
         // The sea floor: the water shades it itself (oceanFloor), so it only shows here where
         // it peeks out at the waterline.
@@ -1674,17 +1678,6 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                           lamps.toStrongest, d, jitter, parallax, reliefSun, reliefLamp);
             groundSun = mix(1.0, reliefSun, near);
             groundLamp = mix(1.0, reliefLamp, near);
-            // Where the ground cover thins out with distance (coverRange: its full-density
-            // distance, its end, 1 if drawn), the texture takes the cover's colour, so the
-            // edge of the blades doesn't show.
-            if (coverRange.z > 0.0) {
-                float4 tint = coverFarTint(in.world.xy, groundWeights0.sample(linear, in.world.xy / u.cloudLayer.w),
-                                           groundWeights1.sample(linear, in.world.xy / u.cloudLayer.w),
-                                           groundWeights2.sample(linear, in.world.xy / u.cloudLayer.w));
-                // No cover on the beach face the waves run up (coverGenerate), so no tint there.
-                float blades = smoothstep(1.5, 2.5, h);
-                ground = mix(ground, tint.rgb, tint.a * blades * smoothstep(0.7 * coverRange.x, coverRange.y, d));
-            }
             albedo = mix(albedo, ground, near);
             n = normalize(mix(n, textured, near));
         }
@@ -1703,6 +1696,38 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             groundLamp = mix(groundLamp, crackLamp, share);
             albedo = mix(albedo, surfaceAlbedo, share);
             n = normalize(mix(n, meshNormal, share));
+        }
+        // The canopy's own colour (the forest below) comes from the ground's far albedo, not
+        // from the grass over it.
+        canopyBase = albedo;
+        // The ground cover past its blades, out to the horizon (coverFarLayer): where the
+        // blades thin out (coverRange: their full-density distance, their end, 1 if drawn) the
+        // ground takes on what they hide of it, more the more slanting the view.
+        if (communities) {
+            float2 uv = in.world.xy / u.cloudLayer.w;
+            float handoff = smoothstep(0.7 * coverRange.x, coverRange.y, d);
+            if (coverRange.z <= 0.0) handoff = smoothstep(17.5, 50.0, d);
+            if (handoff > 0.0) {
+                float3 toEyeDir = (u.cameraPosition - in.world) / max(d, 1e-3);
+                float cosZenith = saturate(dot(nGeometric, toEyeDir));
+                float slopeTan = sqrt(max(1.0 - nGeometric.z * nGeometric.z, 0.0)) / max(nGeometric.z, 0.05);
+                float footprint = d * 1.1547 / u.frame.y / max(cosZenith, 0.1);
+                float shade = wooded ? canopyCover.sample(linear, uv).r : 0.0;
+                CoverLayer c = coverFarLayer(in.world.xy, groundWeights0.sample(linear, uv), groundWeights1.sample(linear, uv),
+                                             groundWeights2.sample(linear, uv), mown, built.structure >= 0 ? built.upkeep : 1.0,
+                                             built.plants, slopeTan, shade, h, cosZenith, footprint);
+                if (c.cover > 0.0) {
+                    float3 grass = coverFarDetail(c, in.world.xy, cosZenith, footprint, u.cloudWind, u.cloudLayer.z);
+                    coverShown = c.cover * handoff;
+                    coverAlbedo = grass * c.occlusion;
+                    coverSunlit = c.sunlit;
+                    albedo = mix(albedo, coverAlbedo, coverShown);
+                    // The soil's relief and its self-shadowing are under the grass.
+                    n = normalize(mix(n, nGeometric, coverShown));
+                    groundSun = mix(groundSun, 1.0, coverShown);
+                    groundLamp = mix(groundLamp, 1.0, coverShown);
+                }
+            }
         }
         if (communities && d > 30.0 && wooded) {
             float2 uv = in.world.xy / u.cloudLayer.w;
@@ -1903,6 +1928,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
 
     float skyVisibility = saturate(in.light.x);
     float nDotL = saturate(dot(n, l));
+    // Grass lit as a layer: its leaves face every way, wrapped as the blades are (coverFragment).
+    if (coverShown > 0.0) nDotL = mix(nDotL, saturate((dot(n, l) + 0.4) / 1.4), coverShown);
     // Cloud shadows drifting over the terrain; under thick cloud no ray is worth tracing.
     float cloudSun = cloudSunlight(u, cloudShadows, surface);
     float sunVisibility = 0.0;
@@ -1915,6 +1942,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
         }
     }
     sunVisibility *= cloudSun * groundSun;
+    sunVisibility *= mix(1.0, coverSunlit, coverShown);
     // Sunflecks get through gaps in the crowns; the sky is half hidden by them.
     sunVisibility *= 1.0 - 0.85 * sunCover;
     // Under a building's roof, only the light its door lets in.
@@ -1924,12 +1952,19 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float3 lamp = float3(0.0);
     if (kRayTraced) lamp = lampsOn(u, lamps, in.world, n, nGeometric, false, groundLamp);
     color += lampAlbedo(u, albedo) * lamp;
+    if (coverShown > 0.0) {
+        // Sun through the grass looking towards a low sun, as through the blades' tips
+        // (coverFragment), over the share of the view they fill.
+        float back = saturate(dot(normalize(in.world - u.cameraPosition), l));
+        float low = 1.0 - smoothstep(0.2, 0.7, l.z);
+        color += coverAlbedo * u.sunRadiance * (0.35 * sunVisibility * back * back * low * coverShown);
+    }
     if (forest > 0.0) {
         // Foliage colour: the community's canopy, and on pali the fern green outright,
         // whatever soil the far albedo shows beneath; hue drifting over tens of metres.
         float drift = groundNoise(in.world.xy / 61.0 + 2.3);
         float3 fern = kCliffGreen * float3(0.9 + 0.25 * drift, 1.0, 0.9 + 0.2 * (1.0 - drift));
-        float3 plants = mix(albedo, fern, saturate(2.0 * matGreen)) * (0.9 + 0.2 * drift);
+        float3 plants = mix(canopyBase, fern, saturate(2.0 * matGreen)) * (0.9 + 0.2 * drift);
         plants = mix(plants, wallAlbedo, wallMix);
         // The canopy lit like the ground beneath, with its crowns' normals, colour, shade and
         // occlusion; crowns and their average blended by how many fit in a pixel.

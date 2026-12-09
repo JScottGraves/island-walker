@@ -1,4 +1,5 @@
 import IslandCore
+import Foundation
 
 /// Native grasses and sedges drawn as blades near the walker (docs/flora.md §12): which
 /// grows in each plant community, how densely and in what shape. Pure data, shared by the
@@ -66,6 +67,9 @@ public enum GroundCover {
         public var density: Double
         public var patchiness: Double
         public var cover: Double
+        /// Blade height as a factor of the species' (the strip's lawn is cut short, rank grass
+        /// taller; coverGenerate).
+        public var height: Double = 1
     }
 
     /// In the bundle's biome channel order (Look.communities).
@@ -83,6 +87,101 @@ public enum GroundCover {
         Community(channel: "biome-cliff", species: .uki, density: 0, patchiness: 1, cover: 0),
         Community(channel: "biome-montane", species: .uki, density: 30, patchiness: 0.4, cover: 0.3),
     ]
+
+    /// The cover past the blades (terrainFragment's coverFarLayer): how much of the ground
+    /// the grasses hide, worked out from the blades' own size and density so the layer carries
+    /// on what they show where they end. Seen from above a community hides its `cover`; seen
+    /// at a slant the line of sight runs through more grass. Its chance of reaching the ground
+    /// is exp(-(τ + λ tan θ)), θ from straight down: τ = -ln(1 - cover) (the top view), λ the
+    /// blades' side-on area per m² of ground (density × the share of candidates a bunch keeps
+    /// × a blade's side-on area, bunches counting for less since their blades hide each other).
+    public enum Far {
+        /// Leaves a blade draws where the blades thin (LOD1: two leaves, widened by 1.35).
+        public static let leavesSeen = 2.7
+        /// Bunched blades hide one another: their side-on area counts for this much.
+        public static let bunchClumping = 0.6
+
+        /// Side-on area of one blade (its tuft of leaves), m², seen from a random side.
+        public static func frontalArea(_ s: Species, heightFactor: Double = 1) -> Double {
+            let shape = s.shape
+            let height = 0.5 * (shape.height.lowerBound + shape.height.upperBound) * heightFactor
+            // Tapered to the tip (coverVertex); a bent blade stands lower.
+            let taper = shape.round ? 0.7 : 1 / 1.8
+            let standing = 1 - 0.225 * shape.bend
+            // A flat leaf turned any way shows 2/π of its width; a round stem all of it.
+            let facing = shape.round ? 1 : 2 / Double.pi
+            return leavesSeen * shape.width * taper * height * standing * facing
+        }
+
+        /// The share of a community's candidates that grow for a bunch species: those within
+        /// bunch × (0.7…1.3) clump spacings of a clump's centre (coverGenerate); 1 for runners.
+        public static func bladeShare(_ s: Species) -> Double {
+            let b = s.shape.bunch
+            guard b > 0 else { return 1 }
+            // E[(0.7 + 0.6u)²] over u in 0…1.
+            return Double.pi * b * b * (0.49 + 0.42 + 0.12)
+        }
+
+        /// λ per blade per m² of the community's density.
+        public static func perBlade(_ s: Species, heightFactor: Double = 1) -> Double {
+            frontalArea(s, heightFactor: heightFactor) * bladeShare(s) * (s.shape.bunch > 0 ? bunchClumping : 1)
+        }
+
+        /// The share of the ground a community covers in patches (coverPatch), on average.
+        public static func patchMean(_ patchiness: Double) -> Double {
+            let lo = patchiness - 0.12, hi = patchiness + 0.12
+            var sum = 0.0
+            for n in patchNoise {
+                let t = min(max((n - lo) / (hi - lo), 0), 1)
+                sum += t * t * (3 - 2 * t)
+            }
+            return sum / Double(patchNoise.count)
+        }
+
+        /// The share of the ground hidden seen at cosZenith from straight down, inside grown
+        /// patches if `patch` is 1, on average over them if nil.
+        public static func coverage(_ c: Community, cosZenith: Double, patch: Double? = nil) -> Double {
+            let grown = patch ?? patchMean(c.patchiness)
+            let tau = -log(1 - min(c.cover, 0.999)) * grown
+            let lambda = c.density * perBlade(c.species, heightFactor: c.height) * grown
+            let cz = max(cosZenith, 0.004)
+            let tangent = (1 - cz * cz).squareRoot() / cz
+            return 1 - exp(-(tau + lambda * tangent))
+        }
+
+        /// The airstrip's grass (coverGenerate): a mown lawn of short ʻakiʻaki, and left alone,
+        /// rank grass: kawelu bunches (55 %) among ʻakiʻaki runs, both a little taller than the wild's.
+        public static let lawn = Community(channel: "lawn", species: .akiaki, density: 52, patchiness: 0, cover: 0.95, height: 0.65)
+        public static let rankBunchShare = 0.55
+        public static let rankBunches = Community(channel: "rank-kawelu", species: .kawelu, density: 58, patchiness: 0.22, cover: 0.8, height: 1.27)
+        public static let rankRuns = Community(channel: "rank-akiaki", species: .akiaki, density: 58, patchiness: 0.22, cover: 0.8, height: 1.27)
+
+        /// coverPatch's noise (GroundCoverShaders, reproduced bit for bit) on a 256² grid 1.37 m apart.
+        static let patchNoise: [Double] = {
+            func hash(_ x: Double, _ y: Double) -> Double {
+                var h = UInt32(bitPattern: Int32(x)) &* 0x8da6b343 ^ UInt32(bitPattern: Int32(y)) &* 0xd8163841
+                h ^= h >> 15; h = h &* 0x2c1b3c6d; h ^= h >> 12; h = h &* 0x297a2d39; h ^= h >> 15
+                return Double(h & 0xffff) / 65535
+            }
+            func noise(_ x: Double, _ y: Double) -> Double {
+                let ix = x.rounded(.down), iy = y.rounded(.down)
+                var fx = x - ix, fy = y - iy
+                fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy)
+                let a = hash(ix, iy) + (hash(ix + 1, iy) - hash(ix, iy)) * fx
+                let b = hash(ix, iy + 1) + (hash(ix + 1, iy + 1) - hash(ix, iy + 1)) * fx
+                return a + (b - a) * fy
+            }
+            var out: [Double] = []
+            out.reserveCapacity(256 * 256)
+            for j in 0..<256 {
+                for i in 0..<256 {
+                    let x = 1000 + Double(i) * 1.37, y = 2000 + Double(j) * 1.37
+                    out.append(0.6 * noise(x / 7 + 3.1, y / 7 + 3.1) + 0.4 * noise(x / 2.3 + 17.9, y / 2.3 + 17.9))
+                }
+            }
+            return out
+        }()
+    }
 
     /// Tiles the cover is generated in (metres), and candidates per tile on a jittered grid
     /// (`tileGrid`² of them): one blade at most per candidate.
@@ -127,6 +226,13 @@ public enum GroundCover {
         let tips = shapes.map { rgb($0.tip) }, roots = shapes.map { rgb($0.root) }
         let c = communities.map { "float4(\($0.species.rawValue), \(f($0.density)), \(f($0.patchiness)), \(f($0.cover)))" }
         let n = Species.allCases.count
+        let perBlade = Species.allCases.map { f(Far.perBlade($0)) }
+        let farHeight = shapes.map { f(0.5 * ($0.height.lowerBound + $0.height.upperBound)) }
+        let patchMeans = communities.map { f(Far.patchMean($0.patchiness)) }
+        // A strip's grass: λ per unit of density and height (bunch share already in), τ, patch mean, height factor.
+        func strip(_ c: Community) -> String {
+            "float4(\(f(c.density * Far.perBlade(c.species, heightFactor: c.height))), \(f(-log(1 - c.cover))), \(f(Far.patchMean(c.patchiness))), \(f(c.height)))"
+        }
         return """
         constant int kCoverSpecies = \(n);
         constant float4 kCoverShapeA[\(n)] = { \(a.joined(separator: ", ")) };   // height min, max (m), width (m), bend
@@ -137,6 +243,12 @@ public enum GroundCover {
         constant float4 kCoverCommunity[\(communities.count)] = { \(c.joined(separator: ", ")) };  // species, blades/m², patchiness, cover
         constant float kCoverTile = \(f(tileSize));
         constant int kCoverGrid = \(tileGrid);
+        constant float kCoverFarPerBlade[\(n)] = { \(perBlade.joined(separator: ", ")) };  // far layer: λ per blade/m² (GroundCover.Far)
+        constant float kCoverFarHeight[\(n)] = { \(farHeight.joined(separator: ", ")) };   // mean blade height (m)
+        constant float kCoverPatchMean[\(communities.count)] = { \(patchMeans.joined(separator: ", ")) };
+        constant float4 kCoverFarLawn = \(strip(Far.lawn));   // λ, τ, patch mean, height factor
+        constant float4 kCoverFarRank[2] = { \(strip(Far.rankBunches)), \(strip(Far.rankRuns)) };
+        constant float kCoverFarRankBunchShare = \(f(Far.rankBunchShare));
 
         """
     }

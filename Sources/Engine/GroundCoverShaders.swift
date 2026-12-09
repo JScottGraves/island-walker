@@ -24,6 +24,54 @@ float2 tradeWindGust(float4 cloudWind, float clock, float2 xy) {
     return along * (0.035 * speed / 7.5) * gust;
 }
 
+// The far layer's look over its mean colour: its clumps while a pixel is smaller than them
+// (the blades' own Voronoi clumps and heights, coverGenerate: taller ones catch more light,
+// the ground between them darker seen from above), and the trade wind's gusts rolling
+// across it (tradeWindGust's field, which bends the blades: a gust lays them over and shows
+// their paler sides). Both fade to their mean as a pixel grows, so nothing shimmers.
+float3 coverFarDetail(CoverLayer c, float2 p, float cosZenith, float footprint, float4 cloudWind, float clock) {
+    float3 albedo = c.albedo;
+    float spacing = kCoverShapeB[c.species].y;
+    float detail = 1.0 - smoothstep(0.2, 0.6, footprint / spacing);
+    if (detail > 0.0) {
+        // Each clump a soft tuft round its centre (the blades' clumps, coverGenerate), summed
+        // over the neighbours: taller clumps lighter, the hollows between them darker.
+        float2 q = p / spacing;
+        float2 q0 = floor(q);
+        float weight = 0.0, tall = 0.0;
+        for (int j = -1; j <= 1; j++) {
+            for (int i = -1; i <= 1; i++) {
+                float2 k = q0 + float2(float(i), float(j));
+                float2 o = k + float2(coverHash(k * 1.7 + 0.3), coverHash(k * 2.3 + 5.1));
+                float2 e = q - o;
+                float w = exp(-4.0 * dot(e, e));
+                weight += w;
+                tall += w * (coverHash(k + 1.9) - 0.5);
+            }
+        }
+        // 0.785: the tufts' mean summed weight (π/4 per clump), so the pattern averages out.
+        float tuft = 1.0 + 0.5 * tall / max(weight, 0.05) + 0.3 * (min(weight, 1.6) - 0.785) * saturate(3.0 * cosZenith + 0.3);
+        albedo *= mix(1.0, tuft, detail);
+    }
+    float speed = length(cloudWind.xy);
+    if (speed > 1e-3) {
+        float2 along = cloudWind.xy / speed;
+        float2 across = float2(-along.y, along.x);
+        float2 q = float2(dot(p, along) - clock * speed, dot(p, across));
+        float coarse = 1.0 - smoothstep(4.0, 12.0, footprint);
+        float fine = 1.0 - smoothstep(1.0, 3.0, footprint);
+        if (coarse > 0.0) {
+            float g = 0.65 * mix(0.5, coverNoise(q / float2(14.0, 9.0)), coarse)
+                    + 0.35 * mix(0.5, coverNoise(q / float2(4.0, 3.0) + 31.7 - clock * 0.4), fine);
+            // 0.43: the gust's value at the noise's mean, so the bands average out to nothing.
+            float gust = smoothstep(0.25, 0.8, g) - 0.43;
+            albedo *= 1.0 + 0.3 * saturate(speed / 7.5) * gust * coarse;
+        }
+    }
+    return albedo;
+}
+
+
 """
 
 /// Noise, patches and the far tint (the cover kernels share them).
@@ -42,28 +90,151 @@ float coverNoise(float2 q) {
 }
 
 // How much of a community's cover grows at p (0…1): patches a few metres to tens of
-// metres across, the patchier the community the more bare ground between.
-float coverPatch(float2 p, float patchiness) {
-    float n = 0.6 * coverNoise(p / 7.0 + 3.1) + 0.4 * coverNoise(p / 2.3 + 17.9);
+// metres across, the patchier the community the more bare ground between. Every community
+// shares the noise (coverPatchNoise); only its threshold differs.
+float coverPatchNoise(float2 p) {
+    return 0.6 * coverNoise(p / 7.0 + 3.1) + 0.4 * coverNoise(p / 2.3 + 17.9);
+}
+
+float coverPatchAt(float n, float patchiness) {
     return smoothstep(patchiness - 0.12, patchiness + 0.12, n);
 }
 
-// The ground texture's tint where cover thins out with distance: the cover's colour and
-// how much of the ground it hides, by the community weights (w0…w2, Look.communities
-// order) and the same patches the blades grow in.
-float4 coverFarTint(float2 p, float4 w0, float4 w1, float4 w2) {
+float coverPatch(float2 p, float patchiness) {
+    return coverPatchAt(coverPatchNoise(p), patchiness);
+}
+
+// A mown strip's blades (coverFragment) and the far layer's lawn.
+constant float3 kCoverLawnRoot = float3(0.035, 0.060, 0.020);
+constant float3 kCoverLawnTip = float3(0.080, 0.135, 0.040);
+// About one leaf in six dry (coverVertex's `dead`), mixed this far towards straw.
+constant float3 kCoverStraw = float3(0.30, 0.25, 0.13);
+// How dark the blades are in their own shade and shadows, as they're drawn (calibrated
+// against them where they're dense).
+constant float kCoverFarOcclusion = 0.75;
+constant float kCoverFarSunlit = 0.7;
+// Rank grass's blades per m² (coverGenerate's kCoverRankDensity).
+constant float kCoverFarRankDensity = 58.0;
+
+// tan θ of a view cosZenith from straight down; the line of sight through the grass is
+// taken to end at ~250 tangents (the ground is never quite flat that far).
+float coverFarTangent(float cosZenith) {
+    float c = max(cosZenith, 0.004);
+    return sqrt(max(1.0 - c * c, 0.0)) / c;
+}
+
+// The share of the ground grass hides (GroundCover.Far.coverage): τ from above, λ side-on.
+float coverFarCoverage(float tau, float lambda, float cosZenith) {
+    return 1.0 - exp(-(tau + lambda * coverFarTangent(cosZenith)));
+}
+
+// The ground cover past its blades, as the terrain shading draws it (GroundCover.Far):
+// the share of the ground it hides, the colour it shows there, its occlusion and the mean
+// height of its blades. Composed as coverGenerate grows them: a structure's lawn or rank
+// grass (lawnShare, upkeep), grasses only on its cut and fill slopes (left alone, as thick
+// as rank grass), nothing on paving (its weeds are the paving's own shading), the
+// communities elsewhere (weights w0…w2, Look.communities order), each thinned by slope
+// (tan), canopy shade, the swash and its patches. footprint: the pixel's size along the
+// view (m), cosZenith the view's angle from straight down.
+struct CoverLayer {
+    float3 albedo;
+    float cover;
+    float occlusion;
+    float height;
+    float sunlit;           // the share of the blades seen that the sun reaches
+    int species;            // the one seen most (its clumps)
+};
+
+CoverLayer coverFarLayer(float2 p, float4 w0, float4 w1, float4 w2, float lawnShare, float upkeep, int plants,
+                         float slopeTan, float shade, float aboveSea, float cosZenith, float footprint) {
+    CoverLayer o;
+    o.albedo = 0.0;
+    o.cover = 0.0;
+    o.occlusion = 1.0;
+    o.height = 0.0;
+    o.sunlit = 1.0;
+    o.species = 0;
+    if (plants == kPlantsNone) return o;
+    // Nothing grows on the beach face the waves run up (coverGenerate).
+    float swash = smoothstep(1.5, 2.5, aboveSea);
+    if (swash <= 0.0) return o;
+    float tangent = coverFarTangent(cosZenith);
+    float neglect = plants == kPlantsGrassOnly ? 1.0 - upkeep : 0.0;
+    // Patches show as patches only while a pixel is smaller than them and the grass in front
+    // doesn't hide the bare ground between (its shadow along the line of sight, ~0.6 m of
+    // blade × tan θ, longer than they are); otherwise each community's mean.
+    float patchDetail = (1.0 - smoothstep(0.7, 2.5, footprint)) * (1.0 - smoothstep(2.0, 8.0, 0.6 * tangent));
+    float noise = patchDetail > 0.0 ? coverPatchNoise(p) : 0.5;
+    float tau = 0.0, lambda = 0.0, seen = 0.0, best = 0.0;
+    float3 root = 0.0, tip = 0.0;
+    float height = 0.0, dead = 0.0;
+    float wild = 1.0 - lawnShare;
     float w[11] = { w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w, w2.x, w2.y, w2.z };
-    float3 colour = 0.0;
-    float amount = 0.0, total = 0.0;
     for (int i = 0; i < 11; i++) {
-        float4 c = kCoverCommunity[i];
-        float k = w[i] * c.w * coverPatch(p, c.z);
-        int s = int(c.x);
-        colour += k * mix(kCoverRoot[s], kCoverTip[s], 0.6);
-        amount += k;
-        total += w[i];
+        float wi = w[i] * wild;
+        if (wi < 1e-3) continue;
+        float4 cc = kCoverCommunity[i];
+        int s = int(cc.x);
+        float density = cc.y, patchiness = cc.z, patchMean = kCoverPatchMean[i];
+        float t = -log(1.0 - min(cc.w, 0.999));
+        if (plants == kPlantsGrassOnly) {
+            if (s >= 2) s = 1;
+            // Left alone, as thick as the strip's rank grass.
+            if (neglect > 0.0) {
+                float thick = max(density, kCoverFarRankDensity * neglect);
+                // Seen from above it hides more as it grows thicker, bunches still apart.
+                t *= thick / max(density, 1.0);
+                density = thick;
+                if (patchiness > 0.35) { patchiness = 0.35; patchMean = kCoverFarRank[0].z; }
+            }
+        }
+        float4 sb = kCoverShapeB[s];
+        float g = wi * (1.0 - smoothstep(0.7 * sb.x, sb.x, slopeTan)) * (1.0 - (1.0 - sb.w) * shade)
+                * mix(patchMean, coverPatchAt(noise, patchiness), patchDetail);
+        if (g <= 0.0) continue;
+        float l = density * kCoverFarPerBlade[s];
+        tau += g * t;
+        lambda += g * l;
+        // Each colour counts by how much of the view it fills.
+        float k = g * (t + l * tangent);
+        root += k * kCoverRoot[s];
+        tip += k * kCoverTip[s];
+        height += k * kCoverFarHeight[s];
+        dead += k * 0.1;
+        seen += k;
+        if (k > best) { best = k; o.species = s; }
     }
-    return amount > 1e-4 ? float4(colour / amount, amount / max(total, 1e-3)) : float4(0.0);
+    if (lawnShare > 0.0) {
+        // The strip: mown lawn by its upkeep, the rest rank grass: kawelu bunches among ʻakiʻaki.
+        float flat = 1.0 - smoothstep(0.7 * kCoverShapeB[0].x, kCoverShapeB[0].x, slopeTan);
+        for (int k = 0; k < 3; k++) {
+            float4 c = k == 0 ? kCoverFarLawn : kCoverFarRank[k - 1];
+            int s = k == 1 ? 1 : 0;
+            float share = k == 0 ? upkeep : (1.0 - upkeep) * (k == 1 ? kCoverFarRankBunchShare : 1.0 - kCoverFarRankBunchShare);
+            float g = lawnShare * share * (k == 1 ? 1.0 : flat) * c.z;
+            if (g <= 0.0) continue;
+            tau += g * c.y;
+            lambda += g * c.x;
+            float v = g * (c.y + c.x * tangent);
+            root += v * (k == 0 ? kCoverLawnRoot : kCoverRoot[s]);
+            tip += v * (k == 0 ? kCoverLawnTip : kCoverTip[s]);
+            height += v * kCoverFarHeight[s] * c.w;
+            dead += v * (k == 0 ? 0.025 : 0.1);
+            seen += v;
+            if (v > best) { best = v; o.species = s; }
+        }
+    }
+    if (seen <= 1e-5) return o;
+    o.cover = 1.0 - exp(-(tau + lambda * tangent) * swash);
+    // At a slant the eye meets the upper blades and their tips; from above, down to the roots.
+    float slant = 1.0 - saturate(cosZenith);
+    o.albedo = mix(root, tip, mix(0.45, 0.8, slant)) / seen;
+    o.albedo = mix(o.albedo, kCoverStraw, dead / seen);
+    o.height = height / seen;
+    // The blades' occlusion (coverFragment: 0.35 at the root to 1) over the part seen.
+    o.occlusion = kCoverFarOcclusion * mix(0.75, 0.93, slant);
+    o.sunlit = kCoverFarSunlit;
+    return o;
 }
 
 """
@@ -105,8 +276,6 @@ struct CoverParams {
 constant float kCoverLawnDensity = 52.0;
 // Blades per m² of rank grass on an abandoned strip.
 constant float kCoverRankDensity = 58.0;
-constant float3 kCoverLawnRoot = float3(0.035, 0.060, 0.020);
-constant float3 kCoverLawnTip = float3(0.080, 0.135, 0.040);
 
 // Plants the tree scatter puts near p (canopy trees and shrubs), as floraCandidate picks
 // them: their stems are kept clear. Only the cheap part of the pick (cell hash, community,
