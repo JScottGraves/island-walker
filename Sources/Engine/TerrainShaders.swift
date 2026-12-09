@@ -1697,38 +1697,6 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             albedo = mix(albedo, surfaceAlbedo, share);
             n = normalize(mix(n, meshNormal, share));
         }
-        // The canopy's own colour (the forest below) comes from the ground's far albedo, not
-        // from the grass over it.
-        canopyBase = albedo;
-        // The ground cover past its blades, out to the horizon (coverFarLayer): where the
-        // blades thin out (coverRange: their full-density distance, their end, 1 if drawn) the
-        // ground takes on what they hide of it, more the more slanting the view.
-        if (communities) {
-            float2 uv = in.world.xy / u.cloudLayer.w;
-            float handoff = smoothstep(0.7 * coverRange.x, coverRange.y, d);
-            if (coverRange.z <= 0.0) handoff = smoothstep(17.5, 50.0, d);
-            if (handoff > 0.0) {
-                float3 toEyeDir = (u.cameraPosition - in.world) / max(d, 1e-3);
-                float cosZenith = saturate(dot(nGeometric, toEyeDir));
-                float slopeTan = sqrt(max(1.0 - nGeometric.z * nGeometric.z, 0.0)) / max(nGeometric.z, 0.05);
-                float footprint = d * 1.1547 / u.frame.y / max(cosZenith, 0.1);
-                float shade = wooded ? canopyCover.sample(linear, uv).r : 0.0;
-                CoverLayer c = coverFarLayer(in.world.xy, groundWeights0.sample(linear, uv), groundWeights1.sample(linear, uv),
-                                             groundWeights2.sample(linear, uv), mown, built.structure >= 0 ? built.upkeep : 1.0,
-                                             built.plants, slopeTan, shade, h, cosZenith, footprint);
-                if (c.cover > 0.0) {
-                    float3 grass = coverFarDetail(c, in.world.xy, cosZenith, footprint, u.cloudWind, u.cloudLayer.z);
-                    coverShown = c.cover * handoff;
-                    coverAlbedo = grass * c.occlusion;
-                    coverSunlit = c.sunlit;
-                    albedo = mix(albedo, coverAlbedo, coverShown);
-                    // The soil's relief and its self-shadowing are under the grass.
-                    n = normalize(mix(n, nGeometric, coverShown));
-                    groundSun = mix(groundSun, 1.0, coverShown);
-                    groundLamp = mix(groundLamp, 1.0, coverShown);
-                }
-            }
-        }
         if (communities && d > 30.0 && wooded) {
             float2 uv = in.world.xy / u.cloudLayer.w;
             // The share of the far albedo that is plants: terrainAlbedo's soil and rock aren't.
@@ -1846,6 +1814,38 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                     average.sun *= mix(1.0, clumps.sun, k);
                     average.albedo *= mix(1.0, clumps.albedo.x / 1.2, k);
                     average.occlusion *= mix(1.0, clumps.occlusion, k);
+                }
+            }
+        }
+        // The canopy's own colour (below) comes from the ground's far albedo, not the grass's.
+        canopyBase = albedo;
+        // The ground cover past its blades, out to the horizon (coverFarLayer): where the
+        // blades thin out (coverRange: their full-density distance, their end, 1 if drawn) the
+        // ground takes on what they hide of it, more the more slanting the view.
+        // (Not where the far forest's canopy hides the ground altogether.)
+        if (communities && forest < 0.995) {
+            float2 uv = in.world.xy / u.cloudLayer.w;
+            float handoff = smoothstep(0.7 * coverRange.x, coverRange.y, d);
+            if (coverRange.z <= 0.0) handoff = smoothstep(17.5, 50.0, d);
+            if (handoff > 0.0) {
+                float3 toEyeDir = (u.cameraPosition - in.world) / max(d, 1e-3);
+                float cosZenith = saturate(dot(nGeometric, toEyeDir));
+                float slopeTan = sqrt(max(1.0 - nGeometric.z * nGeometric.z, 0.0)) / max(nGeometric.z, 0.05);
+                float footprint = d * 1.1547 / u.frame.y / max(cosZenith, 0.1);
+                float shade = wooded ? canopyCover.sample(linear, uv).r : 0.0;
+                CoverLayer c = coverFarLayer(in.world.xy, groundWeights0.sample(linear, uv), groundWeights1.sample(linear, uv),
+                                             groundWeights2.sample(linear, uv), mown, built.structure >= 0 ? built.upkeep : 1.0,
+                                             built.plants, slopeTan, shade, h, cosZenith, footprint);
+                if (c.cover > 0.0) {
+                    float3 grass = coverFarDetail(c, in.world.xy, cosZenith, footprint, u.cloudWind, u.cloudLayer.z);
+                    coverShown = c.cover * handoff;
+                    coverAlbedo = grass * c.occlusion;
+                    coverSunlit = c.sunlit;
+                    albedo = mix(albedo, coverAlbedo, coverShown);
+                    // The soil's relief and its self-shadowing are under the grass.
+                    n = normalize(mix(n, nGeometric, coverShown));
+                    groundSun = mix(groundSun, 1.0, coverShown);
+                    groundLamp = mix(groundLamp, 1.0, coverShown);
                 }
             }
         }

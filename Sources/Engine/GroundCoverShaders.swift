@@ -37,10 +37,11 @@ float3 coverFarDetail(CoverLayer c, float2 p, float cosZenith, float footprint, 
         // Each clump a soft tuft round its centre (the blades' clumps, coverGenerate), summed
         // over the neighbours: taller clumps lighter, the hollows between them darker.
         float2 q = p / spacing;
-        float2 q0 = floor(q);
+        // The four clumps nearest (their sites lie in the 2×2 cells round q's nearer corner).
+        float2 q0 = floor(q - 0.5);
         float weight = 0.0, tall = 0.0;
-        for (int j = -1; j <= 1; j++) {
-            for (int i = -1; i <= 1; i++) {
+        for (int j = 0; j <= 1; j++) {
+            for (int i = 0; i <= 1; i++) {
                 float2 k = q0 + float2(float(i), float(j));
                 float2 o = k + float2(coverHash(k * 1.7 + 0.3), coverHash(k * 2.3 + 5.1));
                 float2 e = q - o;
@@ -65,7 +66,7 @@ float3 coverFarDetail(CoverLayer c, float2 p, float cosZenith, float footprint, 
                     + 0.35 * mix(0.5, coverNoise(q / float2(4.0, 3.0) + 31.7 - clock * 0.4), fine);
             // 0.43: the gust's value at the noise's mean, so the bands average out to nothing.
             float gust = smoothstep(0.25, 0.8, g) - 0.43;
-            albedo *= 1.0 + 0.3 * saturate(speed / 7.5) * gust * coarse;
+            albedo *= 1.0 + 0.45 * saturate(speed / 7.5) * gust * coarse;
         }
     }
     return albedo;
@@ -176,7 +177,7 @@ CoverLayer coverFarLayer(float2 p, float4 w0, float4 w1, float4 w2, float lawnSh
         float4 cc = kCoverCommunity[i];
         int s = int(cc.x);
         float density = cc.y, patchiness = cc.z, patchMean = kCoverPatchMean[i];
-        float t = -log(1.0 - min(cc.w, 0.999));
+        float t = kCoverFarTau[i];
         if (plants == kPlantsGrassOnly) {
             if (s >= 2) s = 1;
             // Left alone, as thick as the strip's rank grass.

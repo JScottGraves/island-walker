@@ -229,6 +229,7 @@ public enum GroundCover {
         let perBlade = Species.allCases.map { f(Far.perBlade($0)) }
         let farHeight = shapes.map { f(0.5 * ($0.height.lowerBound + $0.height.upperBound)) }
         let patchMeans = communities.map { f(Far.patchMean($0.patchiness)) }
+        let taus = communities.map { f(-log(1 - min($0.cover, 0.999))) }
         // A strip's grass: λ per unit of density and height (bunch share already in), τ, patch mean, height factor.
         func strip(_ c: Community) -> String {
             "float4(\(f(c.density * Far.perBlade(c.species, heightFactor: c.height))), \(f(-log(1 - c.cover))), \(f(Far.patchMean(c.patchiness))), \(f(c.height)))"
@@ -245,6 +246,7 @@ public enum GroundCover {
         constant int kCoverGrid = \(tileGrid);
         constant float kCoverFarPerBlade[\(n)] = { \(perBlade.joined(separator: ", ")) };  // far layer: λ per blade/m² (GroundCover.Far)
         constant float kCoverFarHeight[\(n)] = { \(farHeight.joined(separator: ", ")) };   // mean blade height (m)
+        constant float kCoverFarTau[\(communities.count)] = { \(taus.joined(separator: ", ")) };   // -ln(1 - cover)
         constant float kCoverPatchMean[\(communities.count)] = { \(patchMeans.joined(separator: ", ")) };
         constant float4 kCoverFarLawn = \(strip(Far.lawn));   // λ, τ, patch mean, height factor
         constant float4 kCoverFarRank[2] = { \(strip(Far.rankBunches)), \(strip(Far.rankRuns)) };
