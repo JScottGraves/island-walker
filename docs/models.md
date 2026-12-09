@@ -126,10 +126,32 @@ the shack, the hangar and the floodlight).
 
 ## Articulated models: the robot macaque
 
-`models/robot_macaque.py` builds the walker's body (`Models/robot-macaque.glb`) as one glTF
+The walker's body (`Models/robot-macaque.glb`) is now Scott's Meshy-generated robot macaque
+body, cut into rigid parts by `models/robot_macaque_meshy.py`; the parts' names, joints and
+parenting are those of the first, hand-built robot (`models/robot_macaque.py`, below), so the
+gait and the clips are unchanged. The Meshy body (one 14k-triangle mesh, ~1,500 loose plates,
+stood upright and facing −Y) has each plate given whole to the part whose bone it's nearest,
+so the cuts fall in the gaps between plates (hands and feet are cut across at the knuckles);
+then each part is moved rigidly from its joint on the upright body to its joint in the
+walking stance: the torso turned level (the pelvis flexed forward about the hips), the limbs
+swung onto their bones and stretched a little along them, the head turned straight and hung
+forward of its joint. Gunmetal balls at the limb joints and a gunmetal neck column keep gaps
+from opening as the joints bend. Plates big enough and open to the sky (rays along their
+normals mostly escape the body) are yellow armour, the rest gunmetal; camera-lens eyes with
+their LEDs, the UNIT 04 stencils, a rump hazard band and a red label are added like the old
+robot's. About 18,600 triangles. Build and export it with:
+
+    blender -b --factory-startup --python models/robot_macaque_meshy.py -- MESHY.glb                    # models/robot-macaque.blend
+    blender -b --factory-startup --python models/robot_macaque_meshy.py -- MESHY.glb export Sources/IslandCore/Models/robot-macaque.glb
+
+The Meshy file itself isn't in the repository (Scott's copy: `~/JScottGraves/meshy/macaque-robot-body-lowpoly.glb`).
+Its normal map (halved to 1024²) is kept in the .blend for look renders only: the engine reads
+no textures and draws its own wear.
+
+`models/robot_macaque.py` built the first walker body as one glTF
 node per rigid part (pelvis, abdomen, chest, neck, head, battery, and per limb thigh/shank/
 foot/toes or upper arm/forearm/hand/fingers), each with its origin at its joint and parented
-down the chain. Export it with:
+down the chain. It can still be exported with:
 
     blender -b --factory-startup --python models/robot_macaque.py -- export Sources/IslandCore/Models/robot-macaque.glb
 

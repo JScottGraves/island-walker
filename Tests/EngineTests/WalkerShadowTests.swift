@@ -69,10 +69,19 @@ final class WalkerShadowTests: XCTestCase {
         // Lens glass only in the eyes: black stencils elsewhere are paint.
         let lens = mesh.filter { $0.position.w == 13 }
         XCTAssertGreaterThan(Double(lens.map { $0.position.y }.min() ?? 0), 0.6, "the lenses are in the eyes")
-        // The body is construction yellow: the paint most used is yellow.
-        let paint = mesh.filter { $0.position.w == 10 }.map { BuildingRenderer.unpackColour($0.normal.w) }
-        let yellow = paint.filter { $0.x > 0.7 && $0.y > 0.4 && $0.y < 0.8 && $0.z < 0.1 }
-        XCTAssertGreaterThan(Double(yellow.count) / Double(paint.count), 0.4)
+        // The body is construction yellow: over 40% of the painted area is yellow (yellow armour
+        // plates over a gunmetal frame of many small pieces).
+        var painted = 0.0, yellow = 0.0
+        for t in stride(from: 0, to: mesh.count - 2, by: 3) where mesh[t].position.w == 10 {
+            let a = SIMD3<Float>(mesh[t].position.x, mesh[t].position.y, mesh[t].position.z)
+            let b = SIMD3<Float>(mesh[t + 1].position.x, mesh[t + 1].position.y, mesh[t + 1].position.z)
+            let c = SIMD3<Float>(mesh[t + 2].position.x, mesh[t + 2].position.y, mesh[t + 2].position.z)
+            let area = Double(simd_length(simd_cross(b - a, c - a))) / 2
+            let colour = BuildingRenderer.unpackColour(mesh[t].normal.w)
+            painted += area
+            if colour.x > 0.7 && colour.y > 0.4 && colour.y < 0.8 && colour.z < 0.1 { yellow += area }
+        }
+        XCTAssertGreaterThan(yellow / painted, 0.4)
         let rest = WalkerBodyPose(position: SIMD3(3, 4, 5), heading: 0.3)
         var same = rest
         same.parts = Array(repeating: matrix_identity_double4x4, count: parts)

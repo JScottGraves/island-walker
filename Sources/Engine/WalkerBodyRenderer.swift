@@ -168,7 +168,7 @@ final class WalkerBodyRenderer {
 
     /// A box round the points along their principal axes, its edges rounded by half its
     /// thinnest half extent (a limb's box rounds towards its cylinder).
-    static func fit(_ points: [SIMD3<Double>], part: Int) -> Box? {
+    static func fit(_ points: [SIMD3<Double>], part: Int, trimmed: Double = 0.03) -> Box? {
         guard points.count >= 4 else { return nil }
         let mean = points.reduce(.zero, +) / Double(points.count)
         var cov = simd_double3x3()
@@ -177,11 +177,15 @@ final class WalkerBodyRenderer {
             cov = cov + simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
         }
         let axes = eigenvectors(cov)
-        var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
-        for p in points {
-            let q = axes.transpose * (p - mean)
-            lo = simd_min(lo, q)
-            hi = simd_max(hi, q)
+        // The extent along each axis without its outermost few points: a part's stray thin
+        // plates (the Meshy body's flared armour) would swell the box past the solid bulk.
+        let local = points.map { axes.transpose * ($0 - mean) }
+        let trim = Int(Double(local.count) * trimmed)
+        var lo = SIMD3<Double>(), hi = SIMD3<Double>()
+        for axis in 0..<3 {
+            let sorted = local.map { $0[axis] }.sorted()
+            lo[axis] = sorted[trim]
+            hi[axis] = sorted[sorted.count - 1 - trim]
         }
         let half = (hi - lo) / 2
         return Box(part: part, centre: mean + axes * ((hi + lo) / 2), axes: axes, half: half,
