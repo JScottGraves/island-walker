@@ -175,6 +175,10 @@ final class FloraRenderer {
     /// (TerrainShaders' FarStands): per community, the patch views' mean linear albedo and
     /// AO, and its crown cover and height.
     let farStands: [SIMD4<Float>]
+    /// The coarsest level's stand as the canopy shading past it sees it, per community and
+    /// baked view (patchViewStats): mean colour and the share of rays into the canopy layer
+    /// that meet leaves; mean world normal (its length the spread: 1 all alike) and AO.
+    let farViews: MTLBuffer
     let patchScatter: MTLComputePipelineState
     let patchArgumentsPipeline: MTLComputePipelineState
     let patchPrepassPipeline: MTLRenderPipelineState
@@ -367,6 +371,12 @@ final class FloraRenderer {
                                                       childCell: Float(FloraRenderer.patchCell) * pow(Float(FloraRenderer.patchMerge), Float(level - 1)),
                                                       cover: level == 1 ? cover : nil, size: FloraRenderer.patchSizes[level]))
         }
+        let coarsest = Float(FloraRenderer.patchCell) * pow(Float(FloraRenderer.patchMerge), Float(baked.count - 1))
+        let views = FloraRenderer.patchViewStats(albedo: baked[baked.count - 1].albedo, normal: baked[baked.count - 1].normal,
+                                                 extents: baked[baked.count - 1].extents, cell: coarsest)
+        guard let fv = device.makeBuffer(bytes: views, length: views.count * 16, options: .storageModeShared)
+        else { throw RendererError.setup("far views") }
+        farViews = fv
         let groups = Communities.table.count
         patchLevels = try baked.enumerated().map { level, bake in
             let capacity = FloraRenderer.patchCapacities[level]
@@ -694,6 +704,87 @@ final class FloraRenderer {
         cmd.waitUntilCompleted()
         finishMips(albedo: albedo, normal: normal, layers: lists.count * views)
         return (albedo, normal, extents)
+    }
+
+    /// Baked view `k`'s direction (towards its viewer) and image right and up, as
+    /// FloraShaders' floraImpostorDirection and floraImpostorBasis have them.
+    static func impostorView(_ k: Int) -> (d: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>) {
+        let g = Float(impostorGrid - 1)
+        let e = SIMD2(Float(k % impostorGrid), Float(k / impostorGrid)) / g * 2 - 1
+        let t = 0.5 * SIMD2(e.x + e.y, e.x - e.y)
+        let d = simd_normalize(SIMD3(t.x, t.y, Swift.max(1 - abs(t.x) - abs(t.y), 0)))
+        var r = SIMD3<Float>(-d.y, d.x, 0)
+        r = simd_length(r) > 1e-4 ? simd_normalize(r) : SIMD3(1, 0, 0)
+        return (d, r, simd_cross(d, r))
+    }
+
+    /// Per community and view (layout community × views + view, two entries each): what a
+    /// view's rays through a patch's canopy layer (its cell, `cell` m square, from the ground
+    /// to its height) meet. First its mean linear colour and the share of those rays that
+    /// hit leaves; then the leaves' mean world normal over flat ground (shorter the more
+    /// they vary) and mean AO.
+    static func patchViewStats(albedo: MTLTexture, normal: MTLTexture, extents: [SIMD4<Float>], cell: Float) -> [SIMD4<Float>] {
+        let n = albedo.width, views = impostorViews
+        let linear: [Float] = (0..<256).map {
+            let v = Float($0) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        var out: [SIMD4<Float>] = []
+        var a = [UInt8](repeating: 0, count: n * n * 4), b = a
+        for (g, e) in extents.enumerated() {
+            let radius = e.w, centre = patchCentre * Swift.max(e.z, 1), half = cell / 2, top = Swift.max(e.z, 1)
+            for v in 0..<views {
+                let layer = g * views + v
+                albedo.getBytes(&a, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                normal.getBytes(&b, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                let (d, r, up) = impostorView(v)
+                var colour = SIMD3<Float>(repeating: 0), world = SIMD3<Float>(repeating: 0)
+                var ao: Float = 0, weight: Float = 0, rays: Float = 0
+                for j in 0..<n {
+                    for i in 0..<n {
+                        let x = (Float(i) + 0.5) / Float(n) * 2 - 1, y = 1 - (Float(j) + 0.5) / Float(n) * 2
+                        let o = radius * (x * r + y * up) + SIMD3(0, 0, centre)
+                        // The ray o + s·d through the box [−half, half]² × [0, top]?
+                        var near = -Float.infinity, far = Float.infinity
+                        let lo = SIMD3(-half, -half, 0), hi = SIMD3(half, half, top)
+                        for c in 0..<3 {
+                            if abs(d[c]) < 1e-6 {
+                                if o[c] < lo[c] || o[c] > hi[c] { near = 1; far = 0 }
+                            } else {
+                                let t0 = (lo[c] - o[c]) / d[c], t1 = (hi[c] - o[c]) / d[c]
+                                near = Swift.max(near, Swift.min(t0, t1))
+                                far = Swift.min(far, Swift.max(t0, t1))
+                            }
+                        }
+                        guard near <= far else { continue }
+                        rays += 1
+                        let p = (j * n + i) * 4
+                        let w = Float(a[p + 3]) / 255
+                        guard w > 0 else { continue }
+                        let ox = Float(b[p]) / 255 * 2 - 1, oy = Float(b[p + 1]) / 255 * 2 - 1
+                        var m = SIMD3(ox, oy, 1 - abs(ox) - abs(oy))
+                        if m.z < 0 {
+                            m = SIMD3((1 - abs(oy)) * (ox >= 0 ? 1 : -1), (1 - abs(ox)) * (oy >= 0 ? 1 : -1), m.z)
+                        }
+                        m = simd_normalize(m)
+                        colour += w * SIMD3(linear[Int(a[p])], linear[Int(a[p + 1])], linear[Int(a[p + 2])])
+                        world += w * (m.x * r + m.y * up + m.z * d)
+                        ao += w * Float(b[p + 2]) / 255
+                        weight += w
+                    }
+                }
+                if weight > 0 {
+                    out.append(SIMD4(colour / weight, Swift.min(weight / Swift.max(rays, 1), 1)))
+                    out.append(SIMD4(world / weight, ao / weight))
+                } else {
+                    out.append(SIMD4(0, 0, 0, 0))
+                    out.append(SIMD4(0, 0, 1, 1))
+                }
+            }
+        }
+        return out
     }
 
     /// Per community (its run of `impostorViews` layers): the coverage-weighted mean linear

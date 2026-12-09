@@ -587,6 +587,13 @@ terrain far away. Built here in that order of value.
     the same distance, measured to the coarse cell's centre, at a point that varies from
     block to block (`floraPatchHandover`). The swap uses the usual time fade.
   - A coarse cell is skipped where any corner is sea or two corners are wall.
+  - Past the last level, the canopy shading treats the coarsest level as a voxel of canopy
+    (`patchViewStats`, TerrainShaders' farViews). Each of its views stores the mean colour
+    and AO of the leaves the rays through its cell meet, and their mean world normal; the
+    normal's length is the spread. Looked up by the direction to the eye, the sunlit and
+    shaded sides of the crowns show as they would. A spread of normals lights more evenly
+    than one. Against the patches it is 7–15% darker at every sun angle tried. Before
+    this step it was 0.97–1.25 depending on the sun.
   - Ridges many kilometres off now carry broken, crowned silhouettes.
   - Cost: about +0.6–0.85 ms at 2560×1440 in the forest lookouts. Most of it is the 48 m
     level's depth prepass.

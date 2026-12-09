@@ -1602,6 +1602,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                 texture2d<float> groundWeights2 [[texture(16)]],
                                 constant float4 &floraRange [[buffer(2)]],
                                 constant float4 *farStands [[buffer(5)]],
+                                constant float4 *farViews [[buffer(6)]],
                                 constant float4 &coverRange [[buffer(3)]],
                                 constant OceanParams &ocean [[buffer(7)]],
                                 constant ParallaxParams &parallax [[buffer(4)]],
@@ -1637,7 +1638,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float forest = 0.0, crownDetail = 0.0, clumpDetail = 0.0, matGreen = 0.0, wallMix = 0.0;
     // Past the stand patches: how much their stand-in shows, and their colour and AO there.
     float farShare = 0.0;
-    float4 farStand = float4(0.0);
+    float4 farStand = float4(0.0), farLeaves = float4(0.0);
     float3 wallAlbedo = 0.0;
     CanopyTexel crowns, clumps, average;
     if (h < 0.0) {
@@ -1774,12 +1775,30 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                     float4 g0 = groundWeights0.sample(linear, uv), g1 = groundWeights1.sample(linear, uv),
                            g2 = groundWeights2.sample(linear, uv);
                     float w[11] = { g0.x, g0.y, g0.z, g0.w, g1.x, g1.y, g1.z, g1.w, g2.x, g2.y, g2.z };
+                    // The coarsest level's stands as seen from here: its views either side
+                    // of the direction to the eye (FloraRenderer.patchViewStats).
+                    float3 e = max(toEyeDir, float3(-1.0, -1.0, 0.0));
+                    float3 a = e / max(abs(e.x) + abs(e.y) + e.z, 1e-6);
+                    float2 gv = (float2(a.x + a.y, a.x - a.y) * 0.5 + 0.5) * float(\(FloraRenderer.impostorGrid - 1));
+                    int2 c0 = clamp(int2(floor(gv)), int2(0), int2(\(FloraRenderer.impostorGrid - 2)));
+                    float2 fv = saturate(gv - float2(c0));
                     float total = 0.0;
                     for (int i = 0; i < 11; i++) {
                         float k = w[i] * farStands[11 + i].x;
-                        farStand += k * farStands[i];
+                        if (k < 1e-3) continue;
+                        float4 colour = 0.0, leaves = 0.0;
+                        for (int q = 0; q < 4; q++) {
+                            int2 c = c0 + int2(q & 1, q >> 1);
+                            float b = (q & 1 ? fv.x : 1.0 - fv.x) * (q & 2 ? fv.y : 1.0 - fv.y);
+                            int at = 2 * (i * \(FloraRenderer.impostorViews) + c.x + \(FloraRenderer.impostorGrid) * c.y);
+                            colour += b * farViews[at];
+                            leaves += b * farViews[at + 1];
+                        }
+                        farStand += k * colour;
+                        farLeaves += k * leaves;
                         total += k;
                     }
+                    if (total > 1e-4) farLeaves /= total;
                     if (total > 1e-4) farStand /= total;
                     else farShare = 0.0;
                 }
@@ -1926,11 +1945,20 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
         // (floraImpostorFragment). The pali mat keeps its own look.
         float far = farShare * (1.0 - wallMix);
         if (far > 0.0) {
+            // As a voxel of canopy: how the leaves the eye's rays meet face (their mean
+            // normal, tilted with the ground, shorter the more they vary). A spread of
+            // normals lights more evenly than one; their mean turns with the view, so the
+            // sunlit and shaded sides of the crowns show as they would.
             float3 stand = farStand.rgb * average.albedo;
-            float wrap = saturate((dot(average.normal, l) + 0.6) / 1.6);
+            float spread = length(farLeaves.xyz);
+            float3 leafNormal = normalize(farLeaves.xyz / max(spread, 1e-3) + average.normal - float3(0.0, 0.0, 1.0));
+            // Leaves facing every way over the sky's half: on average half as turned to the sun
+            // as the ground.
+            float diffuse = saturate((0.5 * dot(average.normal, l) + 0.6) / 1.6);
+            float wrap = mix(diffuse, saturate((dot(leafNormal, l) + 0.6) / 1.6), saturate(spread));
             float lit = sunVisibility * mix(1.0, average.sun, 0.5);
-            float ao = farStand.a * sqrt(average.occlusion);
-            float3 shaded = litSurface(u, stand, average.normal, wrap, lit, skyVisibility, ao, cloudSun);
+            float ao = farLeaves.w * sqrt(average.occlusion);
+            float3 shaded = litSurface(u, stand, leafNormal, wrap, lit, skyVisibility, ao, cloudSun);
             float back = saturate(dot(normalize(in.world - u.cameraPosition), l));
             shaded += stand * u.sunRadiance * (0.25 * lit * back * back * ao);
             canopy = mix(canopy, shaded, far);

@@ -326,6 +326,8 @@ public final class TerrainRenderer {
     let lampGlowDepthState: MTLDepthStencilState
     /// Bound in place of the lamp texture when there is none (the shaders don't read it then).
     let noLampTexture: MTLTexture
+    /// Bound for the far stands' views where there is no flora (never read then).
+    let noFarViews: MTLBuffer
     /// Seconds of wind so far: how far the trade wind has carried the cloud texture.
     public var clock: Double = 0
     /// Direction the trade wind blows towards (radians, x east, y north) and its speed.
@@ -525,6 +527,8 @@ public final class TerrainRenderer {
         none.usage = [.shaderRead]
         guard let noLamp = device.makeTexture(descriptor: none) else { throw RendererError.setup("lamp placeholder") }
         noLampTexture = noLamp
+        guard let nf = device.makeBuffer(length: 32, options: .storageModeShared) else { throw RendererError.setup("far views placeholder") }
+        noFarViews = nf
         flora = floraMaps != nil || floraSpecimens
             ? try FloraRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
                                 depthFormat: depthFormat, rayTraced: shadows == .rayTraced, treeShadows: treeShadows,
@@ -1590,6 +1594,8 @@ public final class TerrainRenderer {
         // The stand patches' colour, for the canopy shading past their range (FarStands).
         var farStands = flora?.farStands ?? [SIMD4<Float>](repeating: .zero, count: 2 * Communities.table.count)
         shade.setFragmentBytes(&farStands, length: farStands.count * 16, index: 5)
+        if let farViews = flora?.farViews { shade.setFragmentBuffer(farViews, offset: 0, index: 6) }
+        else { shade.setFragmentBuffer(noFarViews, offset: 0, index: 6) }
         var coverRange = groundCover?.terrainRange ?? .zero
         shade.setFragmentBytes(&coverRange, length: 16, index: 3)
         var parallaxParams = parallax

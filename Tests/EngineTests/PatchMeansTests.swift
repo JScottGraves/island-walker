@@ -105,3 +105,38 @@ final class PatchMergeTests: XCTestCase {
         }
     }
 }
+
+/// The coarsest level as the canopy shading past it sees it (FloraRenderer.patchViewStats):
+/// per view, the share of rays into the canopy layer that meet leaves, and the leaves' mean
+/// world normal.
+final class PatchViewStatsTests: XCTestCase {
+    func testLeavesFacingEachViewGiveThatViewsDirection() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let views = FloraRenderer.impostorViews, side = 16
+        let (albedo, normal) = try FloraRenderer.viewArrays(device: device, layers: views, label: "test", size: side)
+        // Opaque over the left half of every image, each texel's normal straight at the viewer, AO 0.6.
+        let a: [UInt8] = (0..<(side * side)).flatMap { p -> [UInt8] in p % side < side / 2 ? [188, 188, 188, 255] : [0, 0, 0, 0] }
+        let n: [UInt8] = (0..<(side * side)).flatMap { _ -> [UInt8] in [128, 128, 153, 255] }
+        for layer in 0..<views {
+            albedo.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, slice: layer, withBytes: a,
+                           bytesPerRow: side * 4, bytesPerImage: side * side * 4)
+            normal.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, slice: layer, withBytes: n,
+                           bytesPerRow: side * 4, bytesPerImage: side * side * 4)
+        }
+        // A 12 m cell, 10 m tall, in a sphere wide enough for every view's rays through it.
+        let stats = FloraRenderer.patchViewStats(albedo: albedo, normal: normal, extents: [SIMD4(8.5, 1, 10, 12)], cell: 12)
+        XCTAssertEqual(stats.count, 2 * views)
+        for v in 0..<views {
+            let d = FloraRenderer.impostorView(v).d
+            let colour = stats[2 * v], leaves = stats[2 * v + 1]
+            XCTAssertEqual(colour.x, 0.5029, accuracy: 0.002)
+            // About half the rays through the box meet leaves (the image's left half).
+            XCTAssertGreaterThan(colour.w, 0.3, "view \(v)")
+            XCTAssertLessThan(colour.w, 0.7, "view \(v)")
+            XCTAssertEqual(leaves.x, d.x, accuracy: 0.01)
+            XCTAssertEqual(leaves.y, d.y, accuracy: 0.01)
+            XCTAssertEqual(leaves.z, d.z, accuracy: 0.01)
+            XCTAssertEqual(leaves.w, 0.6, accuracy: 0.002)
+        }
+    }
+}
