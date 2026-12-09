@@ -70,11 +70,11 @@ final class WalkerShadowTests: XCTestCase {
         // Lens glass only in the eyes: black stencils elsewhere are paint.
         let lens = mesh.filter { $0.position.w == 13 }
         XCTAssertGreaterThan(Double(lens.map { $0.position.y }.min() ?? 0), 0.6, "the lenses are in the eyes")
-        // The body is construction yellow: the paint most used is yellow (the Meshy head is
-        // mostly dark frame, so a little under half).
+        // Construction yellow over a dark frame: the Meshy head and torso are about a third
+        // yellow by area, the old limbs mostly yellow.
         let paint = mesh.filter { $0.position.w == 10 }.map { BuildingRenderer.unpackColour($0.normal.w) }
         let yellow = paint.filter { $0.x > 0.7 && $0.y > 0.4 && $0.y < 0.8 && $0.z < 0.1 }
-        XCTAssertGreaterThan(Double(yellow.count) / Double(paint.count), 0.33)
+        XCTAssertGreaterThan(Double(yellow.count) / Double(paint.count), 0.28)
         let rest = WalkerBodyPose(position: SIMD3(3, 4, 5), heading: 0.3)
         var same = rest
         same.parts = Array(repeating: matrix_identity_double4x4, count: parts)
@@ -219,7 +219,7 @@ final class WalkerShadowTests: XCTestCase {
         for j in 0..<side {
             for i in 0..<side {
                 let x = Double(grid.x) + (Double(i) + 0.5) * cell, y = Double(grid.y) + (Double(j) + 0.5) * cell
-                guard abs(x) < 0.12, y > -0.3, y < 0.35 else { continue }
+                guard abs(x) < 0.08, y > -0.3, y < 0.35 else { continue }   // the waist is 17 cm wide
                 under += 1
                 if gpu[j * side + i] > 0.5 { lit += 1 }
             }

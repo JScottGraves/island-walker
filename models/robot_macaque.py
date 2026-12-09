@@ -62,6 +62,9 @@ GUNMETAL_DARK = (0.04, 0.042, 0.045)   # above the engine's lens-glass cut (0.03
 # The head: the Meshy-generated one (models/meshy-head.blend, flat colours from its texture),
 # or the procedural one below when False.
 MESHY_HEAD = True
+# The torso (pelvis, abdomen, chest): the Meshy-generated one (models/meshy-torso.blend), cut at
+# the old joints, or the procedural one when False.
+MESHY_TORSO = True
 
 # ---- Stance: joints (x right, y forward, z up), left side; the right mirrors x ----
 SHOULDER = Vector((0.20, 0.28, 0.94))
@@ -377,6 +380,9 @@ def slots():
 
 def torso():
     """Pelvis, abdomen (an exposed spine between armour) and the chest with its shoulder yoke."""
+    if MESHY_TORSO:
+        meshy_torso()
+        return
     pelvis_c = Vector((0, -0.27, 0.82))
     bm = bmesh.new()
     rounded_box(bm, (0.17, 0.12, 0.12), pelvis_c, bevel=0.05, mat=1)
@@ -692,26 +698,42 @@ def head():
     part("head", bm, slots(), C["head"], HEAD_JOINT, parent="neck")
 
 
+def meshy_part(blend, name, origin, parent=None):
+    """A part made in Meshy: mesh `meshy_<name>` from `blend` (models/), modelled about its
+    joint, its texture already split into the walker's flat materials (by name)."""
+    with bpy.data.libraries.load(os.path.join(HERE, blend)) as (src, dst):
+        dst.meshes = [f"meshy_{name}"]
+    me = dst.meshes[0]
+    keys = {"paint_yellow": "yellow", "paint_gunmetal": "frame", "paint_gunmetal_dark": "frame_dark",
+            "lamp_orange": "led_orange", "paint_lens": "lens"}
+    mats = [M[keys[m.name.split(".")[0]]] for m in me.materials]
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.translate(bm, verts=bm.verts, vec=origin)
+    bpy.data.meshes.remove(me)
+    group = "head" if name == "head" else "body"
+    return part(name, bm, mats, C[group], origin, parent=parent)
+
+
 def meshy_head():
     """The head generated in Meshy (a round-skulled robot macaque, 6,304 triangles), fitted in
     ~/JScottGraves/meshy/parts/walker-parts.blend: turned to face +Y, scaled to the old head's
     size, its origin at the head joint (the oval socket under the cranium sits on the neck).
     Its texture is split into flat colours per face: yellow armour, gunmetal and darker
     gunmetal frame, and in each eye a near-black lens in an orange ring lit like the LEDs."""
-    path = os.path.join(HERE, "meshy-head.blend")
-    with bpy.data.libraries.load(path) as (src, dst):
-        dst.meshes = ["meshy_head"]
-    me = dst.meshes[0]
-    keys = {"paint_yellow": "yellow", "paint_gunmetal": "frame", "paint_gunmetal_dark": "frame_dark",
-            "lamp_orange": "led_orange", "paint_lens": "lens"}
-    for i, m in enumerate(list(me.materials)):
-        me.materials[i] = M[keys[m.name.split(".")[0]]]
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    bmesh.ops.translate(bm, verts=bm.verts, vec=HEAD_JOINT)
-    mats = list(me.materials)
-    bpy.data.meshes.remove(me)
-    part("head", bm, mats, C["head"], HEAD_JOINT, parent="neck")
+    meshy_part("meshy-head.blend", "head", HEAD_JOINT, parent="neck")
+
+
+def meshy_torso():
+    """The torso generated in Meshy in one piece (a barrel chest with the neck and shoulder
+    sockets, a waist of armoured rings, a pelvis with the hip sockets; 9,070 triangles),
+    fitted in walker-parts.blend: turned to face +Y, scaled (0.98) so its shoulder and hip
+    sockets sit on the old shoulder and hip joints, pitched 10 degrees nose up to match, then
+    cut across the body's axis at gaps between its rings near the old waist and back joints
+    into pelvis, abdomen and chest, each about its old joint, so the gait is unchanged."""
+    meshy_part("meshy-torso.blend", "pelvis", Vector((0, -0.27, 0.82)))
+    meshy_part("meshy-torso.blend", "abdomen", Vector((0, -0.17, 0.86)), parent="pelvis")
+    meshy_part("meshy-torso.blend", "chest", Vector((0, 0.09, 0.90)), parent="abdomen")
 
 
 def hand(side, wrist, prefix):
@@ -884,7 +906,7 @@ def markings():
         bm.free()
         ob.data.set_sharp_from_angle(angle=math.radians(35))
 
-    for s in (1, -1):
+    for s in (1, -1) if not MESHY_TORSO else ():   # the procedural torso's own markings
         ob, p, n = surface("chest", (0.5 * s, 0.21, 0.885), (-s, 0, 0))
         add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.032))
         ob, p, n = surface("chest", (0.5 * s, 0.21, 0.835), (-s, 0, 0))
@@ -898,8 +920,9 @@ def markings():
             add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.011))
         ob, p, n = surface("head", S + Vector((-0.09, 0.5, -0.005)), (0, -1, 0))
         add(ob, lambda bm, o: stencil(bm, "MAC-100", p - o, (-1, 0, 0), n, 0.0065, mat=0))
-    ob, p, n = surface("pelvis", (0, -0.9, 0.84), (0, 1, 0))
-    add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
+    if not MESHY_TORSO:
+        ob, p, n = surface("pelvis", (0, -0.9, 0.84), (0, 1, 0))
+        add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
     ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))
     add(ob, lambda bm, o: label(bm, p - o, (0, 1, 0), n, 0.05, 0.022))
     ob, p, n = surface("r_upper_arm", (-0.6, 0.255, 0.80), (1, 0, 0))

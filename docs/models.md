@@ -146,7 +146,12 @@ The head is generated in Meshy rather than built in the script: `models/meshy-he
 it already fitted (facing +Y, scaled to the walker, its origin at the head joint) and split from
 its texture into flat colours per face (`paint_yellow`, `paint_gunmetal`, `paint_gunmetal_dark`,
 `paint_lens`, `lamp_orange`), since the engine reads no textures. `meshy_head()` loads it in place
-of the procedural head; set `MESHY_HEAD = False` for the old one.
+of the procedural head; set `MESHY_HEAD = False` for the old one. The torso is the same:
+`models/meshy-torso.blend` holds one Meshy torso fitted so its shoulder and hip sockets sit on
+the old joints, cut across the body at gaps between its rings into `meshy_pelvis`,
+`meshy_abdomen` and `meshy_chest`, each about its old joint (`MESHY_TORSO`). The shadow boxes
+leave out the outer 2% of each part's vertices along each axis, so a loose flange doesn't
+stretch a box past the part.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.

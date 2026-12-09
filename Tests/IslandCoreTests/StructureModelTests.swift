@@ -395,4 +395,21 @@ final class StructureModelTests: XCTestCase {
         XCTAssertTrue(orange.contains { $0.position.x < -0.03 })
         XCTAssertTrue(vertices.contains { $0.material == .paint && $0.colour.max() < 0.03 }, "lens")
     }
+
+    /// The torso is the Meshy-generated one, cut at the old joints into pelvis, abdomen and
+    /// chest: each its old pivot and parent, each in the Meshy flat colours (yellow plates and
+    /// the darker gunmetal frame that only the Meshy parts use).
+    func testRobotMacaqueMeshyTorso() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (name, pivot, parent) in [("pelvis", SIMD3<Float>(0, 0.27, 0.82), nil),
+                                      ("abdomen", SIMD3<Float>(0, 0.17, 0.86), "pelvis"),
+                                      ("chest", SIMD3<Float>(0, -0.09, 0.90), "abdomen")] as [(String, SIMD3<Float>, String?)] {
+            let part = try XCTUnwrap(model.parts.first { $0.name == name }, name)
+            XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-4, name)
+            XCTAssertEqual(part.parent, parent, name)
+            let vertices = model.mesh.vertices[part.vertices]
+            XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(name): dark frame")
+            XCTAssertTrue(vertices.contains { $0.material == .paint && $0.colour.x > 0.7 && $0.colour.z < 0.1 }, "\(name): yellow")
+        }
+    }
 }
