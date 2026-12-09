@@ -78,6 +78,14 @@ public struct Airstrip: StructureKind {
         public var chocksModel: String? = "chocks-towbar"
         public var chocksOut = 7.0
         public var chocksAlong = -4.5
+        /// A wheeled fire extinguisher cart (a Meshy model drawn from its own textures, with a
+        /// collider) parked by the floodlight pole: this far out in front of the pole (under
+        /// its lamps, towards the apron), this far to the side of its line, and turned this
+        /// many degrees off the pole's heading. On the apron's concrete, no pad. nil for none.
+        public var extinguisherCartModel: String? = "extinguisher-cart"
+        public var extinguisherCartOut = 2.6
+        public var extinguisherCartAside = 0.9
+        public var extinguisherCartTurn = 24.0
         public init() {}
     }
 
@@ -210,10 +218,27 @@ public struct Airstrip: StructureKind {
                           halfLength: p.apronLength / 2, halfWidth: p.apronDepth / 2, edges: nil)
         let shed = hangar(on: apron, runway: runway, side: pick.side, u: pick.u)
         let tank = fuelTank(on: apron, runway: runway, side: pick.side, u: pick.u)
-        return [taxiway, apron] + shed + tank
-            + floodlight(on: apron, runway: runway, side: pick.side, u: pick.u, hangar: shed.first, tank: tank.first)
+        let pole = floodlight(on: apron, runway: runway, side: pick.side, u: pick.u, hangar: shed.first, tank: tank.first)
+        return [taxiway, apron] + shed + tank + pole
             + pilotShack(on: apron, runway: runway, side: pick.side, u: pick.u)
             + chocks(on: apron, runway: runway, u: pick.u, hangar: shed.first)
+            + extinguisherCart(on: apron, runway: runway, u: pick.u, pole: pole.first)
+    }
+
+    /// The fire extinguisher cart (`Params.extinguisherCartModel`) parked by the floodlight
+    /// pole, in front of it under its lamps, so it shows at night. It stands level on the
+    /// apron's grade line, on the apron's own concrete: no zone of its own. None without the
+    /// pole, or if that spot is off the slab.
+    func extinguisherCart(on apron: Structure, runway: Structure, u apronU: Double, pole: Structure?) -> [Structure] {
+        let p = params
+        guard let name = p.extinguisherCartModel, let pole, let slab = apron.zones.first else { return [] }
+        let (x, y) = pole.world(u: p.extinguisherCartAside, v: p.extinguisherCartOut)
+        let a = apron.local(x: x, y: y)
+        guard abs(a.u) < slab.halfLength - 1.5, abs(a.v) < slab.halfWidth - 1.5 else { return [] }
+        let heading = (pole.heading + p.extinguisherCartTurn + 360).truncatingRemainder(dividingBy: 360)
+        return [Structure(id: "extinguisher-cart", kind: "extinguisher-cart", x: x, y: y, heading: heading,
+                          elevation: runway.gradeHeight(u: apronU + a.u), slope: 0, zones: [],
+                          properties: ["condition": apron.properties["condition"] ?? "abandoned", "model": name])]
     }
 
     /// The chocks and tow bar out in front of the hangar's door (`Params.chocksModel`), on

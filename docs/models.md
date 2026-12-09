@@ -7,6 +7,8 @@ the pilot shack beside the hangar (`models/pilot_shack.py`: a block hut with a r
 a caged incandescent safety light over its door) the second.
 The wheel chocks and tow bar (`models/chocks_towbar.py`) are the first loose props: left on the
 concrete in front of the hangar's door, flat on the floor, with no colliders.
+The wheeled fire extinguisher cart by the floodlight pole (`models/extinguisher_cart.py`) is
+the first prop generated in Meshy and baked down to a prop's budget (below).
 
 ```
 models/NAME.blend ──(models/export.py)──▶ Sources/IslandCore/Models/NAME.glb
@@ -52,7 +54,7 @@ structures.json: { kind, x, y, heading,         ▼
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
-| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004. |
+| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). |
 
 ## Textures
 
@@ -94,6 +96,58 @@ Sketchfab download or Blender's own glTF export of a textured mesh is meant to l
    whenever a material is textured (JPEG stays JPEG).
 4. Parts you add yourself (an eye's lamp glass, a cap over a hole) can keep engine materials
    beside the textured ones.
+
+### A Meshy prop baked down: the extinguisher cart
+
+Meshy's props come far too dense for the apron (the cart: 894k triangles, three 2048² maps,
+38 MB). `models/extinguisher_cart.py` makes the game model from Meshy's .glb, kept whole as
+`~/JScottGraves/meshy/extinguisher-cart-meshy.blend` (not in the repo):
+
+    blender -b --factory-startup --python models/extinguisher_cart.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/extinguisher-cart-meshy.blend
+    blender -b --factory-startup --python models/extinguisher_cart.py -- ~/JScottGraves/meshy/extinguisher-cart-meshy.blend
+
+The second line merges the seam-split vertices, turns the cart to face −Y, scales it to 1.35 m
+to the top of its handle with its origin on the floor at the footprint's centre, decimates a
+copy to 5,500 triangles, gives it new UVs (Smart UV Project), bakes Meshy's maps onto them from
+the full mesh at 1024² (base colour and metal-rough by an emission bake, the normal map as a
+tangent-space normal bake of the full mesh's shape and its own normal map; the whole script runs in about 10 s on the CPU),
+adds a `COL_cart` box, saves `models/extinguisher-cart.blend` and exports the .glb (0.95 MB,
+0.7 MB of it the three JPEGs in `models/textures/extcart-*.jpg`). Placed by
+`Airstrip.extinguisherCart`: 2.6 m out in front of the floodlight pole and 0.9 m to its side
+(2.75 m from it, under its lamps), turned 24° off the pole's heading, level on the apron's
+grade line with no zone of its own (`zones: []`, like the chocks). Views: `extinguisher-cart`
+(3 m in front of it, down at its label and hose, the pole behind) and `extinguisher-cart-wide`
+(16 m out on the apron, the cart at the pole's foot). Cost: none to measure. Medians of three
+runs at 2560×1440, with the cart and with its `model` property dropped from structures.json:
+`extinguisher-cart` 21.2 / 21.9 ms by day, 21.0 / 21.0 at night; `-wide` 16.6 / 18.0 and
+17.8 / 17.6; `floodlight` 14.6 / 14.6 and 16.1 / 15.9; `floodlight-apron` 22.1 / 21.9 and
+18.5 / 18.0 (the differences are within run-to-run noise, at most 0.5 ms).
+
+Notes for the next Meshy prop (friction worth fixing in the pipeline):
+
+- **The glTF import splits every UV seam.** Meshy's mesh comes in as 722 loose pieces with
+  115k open edges; decimated as it is, it tears open along the seams. Merging by distance
+  (1e-5) first makes it one closed mesh. Do it before anything else.
+- **Thin parts survive collapse decimation if the mesh is closed.** Once merged, the frame
+  tubes, handle and coiled hose held up at 5,500 triangles, in one pass or in steps (the
+  script steps 0.25, 0.25, 0.3, then to the target: no visible difference, kept as the safer).
+  Wheels go a little faceted; the baked normal map rounds them off in shading.
+- **Decimated UVs are useless.** Keeping Meshy's UVs on a mesh decimated 160× stretches
+  every seam, so the maps are baked onto new UVs. Smart UV Project leaves a band of tiny
+  islands along one edge of the atlas: harmless, but packing could be better (a proper
+  unwrap would want seams marked on the frame tubes).
+- **Bake through emission.** A diffuse colour bake turns metallic texels black; wiring each
+  map into an Emission shader on the high mesh and baking `EMIT` copies it exactly. The
+  metal-rough map is baked whole and its red channel set to 1 (unused).
+- **Scale.** Meshy has no units (the cart came 1.9 m tall) and its proportions are its own:
+  at 1.35 m overall its cylinder is about 0.25 m across and its wheels 0.29 m, smaller than a
+  real 150 lb unit's 0.3 m and 0.4 m. Fit the height that matters for the scene and accept
+  the rest, or ask Meshy again with the sizes in the prompt.
+- **Facing.** The import's front was −X (Blender's glTF import gives +Z up already): look at
+  it from the four sides before fitting.
+- **Live Blender.** The modelling ran in background Blender, not live through the MCP server,
+  because the open Blender held unsaved work (walker parts); a second Blender instance can't
+  take the MCP server's port.
 
 To try a model from elsewhere without placing it, point `ISLAND_SAMPLE_MODELS` at a folder of
 .glb files and run the tests: `ModelTexturesTests.testSampleModels` loads each and decodes
