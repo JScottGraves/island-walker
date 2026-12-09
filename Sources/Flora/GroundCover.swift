@@ -183,6 +183,154 @@ public enum GroundCover {
         }()
     }
 
+    /// The blades' stand-ins from where they thin out to a few hundred metres (docs/flora.md
+    /// §12): clusters, each a `size` m patch of tufts drawn as three crossed upright cards and
+    /// one lying flat, textured from an atlas baked at load from the blades themselves (one
+    /// patch per kind, grown as coverGenerate grows the blades). Generated per `tileSize` m
+    /// tile on a `tileGrid`² jittered grid, one cluster per cell at most.
+    public enum Clusters {
+        public enum Kind: Int, CaseIterable, Sendable {
+            case akiaki, kawelu, makaloa, uki
+            /// A structure's mown grass strip, and the same left alone (rank grass).
+            case lawn, rank
+
+            /// The species a kind's blades mostly are.
+            public var species: Species {
+                switch self {
+                case .akiaki, .lawn: return .akiaki
+                case .kawelu, .rank: return .kawelu
+                case .makaloa: return .makaloa
+                case .uki: return .uki
+                }
+            }
+        }
+
+        public static let size = 2.0
+        public static let tileSize = 32.0
+        public static let tileGrid = 16
+        public static var tileCandidates: Int { tileGrid * tileGrid }
+
+        /// One blade of a baked patch (metres, around the patch's centre on level ground).
+        public struct Blade: Sendable {
+            public var x, y: Double
+            public var height: Double
+            public var width: Double
+            public var bend: Double
+            /// The way its tip leans (radians from +x).
+            public var facing: Double
+            public var species: Species
+            public var mown: Bool
+            /// 0…1, for its tint and whether it's a dry leaf (coverVertex).
+            public var random: Double
+        }
+
+        /// The community each wild kind's patch is grown as.
+        static func community(_ kind: Kind) -> Community {
+            let channel: String
+            switch kind {
+            case .akiaki: channel = "biome-strand"
+            case .kawelu: channel = "biome-dry-forest"
+            case .makaloa: channel = "biome-marsh"
+            default: channel = "biome-mesic-forest"
+            }
+            return communities.first { $0.channel == channel }!
+        }
+
+        /// The patch's blades, as coverGenerate and coverCull would make them at full density:
+        /// one candidate per 1/8 m cell, kept by density; bunch species only near their clumps'
+        /// centres; clumps sharing a lean and a height.
+        public static func patch(_ kind: Kind) -> [Blade] {
+            var rng = SplitMix(seed: 0x9e37_79b9_7f4a_7c15 &* UInt64(kind.rawValue + 1))
+            func random() -> Double { rng.next() }
+            // Clump sites on each spacing's grid, from a hash of the cell (stable per kind).
+            func hash(_ i: Int, _ j: Int, _ salt: UInt64) -> Double {
+                var h = SplitMix(seed: UInt64(bitPattern: Int64(i &* 73_856_093 ^ j &* 19_349_663)) ^ salt &* 0x5851_f42d_4c95_7f2d)
+                return h.next()
+            }
+            let step = 1.0 / 8.0
+            let cells = Int((size / step).rounded())
+            var blades: [Blade] = []
+            for j in 0..<cells {
+                for i in 0..<cells {
+                    let x = (Double(i) + random()) * step - size / 2, y = (Double(j) + random()) * step - size / 2
+                    var species = kind.species
+                    var density = 0.0
+                    let mown = kind == .lawn
+                    let rank = kind == .rank
+                    if mown { density = Far.lawn.density }
+                    else if rank {
+                        density = Far.rankBunches.density
+                        species = random() < Far.rankBunchShare ? .kawelu : .akiaki
+                    } else { density = community(kind).density }
+                    let shape = species.shape
+                    // Clumps: the nearest of the spacing's jittered sites.
+                    let spacing = shape.clump
+                    let qx = x / spacing + 50, qy = y / spacing + 50
+                    var best = 1e9, centre = (0.0, 0.0), cell = (0, 0)
+                    for dj in -1...1 {
+                        for di in -1...1 {
+                            let ci = Int(qx.rounded(.down)) + di, cj = Int(qy.rounded(.down)) + dj
+                            let ox = Double(ci) + hash(ci, cj, 1), oy = Double(cj) + hash(ci, cj, 2)
+                            let d = ((qx - ox) * (qx - ox) + (qy - oy) * (qy - oy)).squareRoot()
+                            if d < best { best = d; centre = ((ox - 50) * spacing, (oy - 50) * spacing); cell = (ci, cj) }
+                        }
+                    }
+                    if shape.bunch > 0 {
+                        let r = shape.bunch * spacing * (0.7 + 0.6 * hash(cell.0, cell.1, 3))
+                        if best * spacing > r { continue }
+                    }
+                    if random() >= density * step * step { continue }
+                    let lean = hash(cell.0, cell.1, 4) * 2 * Double.pi
+                    let out = (x - centre.0, y - centre.1)
+                    var facing = (out.0 * out.0 + out.1 * out.1) > 1e-6 ? atan2(out.1, out.0) : lean
+                    // Halfway to the clump's lean, spread a little.
+                    facing = atan2(0.65 * sin(facing) + 0.35 * sin(lean), 0.65 * cos(facing) + 0.35 * cos(lean))
+                    facing += (random() - 0.5) * 1.6
+                    let clumpHeight = 0.75 + 0.5 * hash(cell.0, cell.1, 5)
+                    let centreFactor = shape.bunch > 0 ? 1 - 0.35 * min(max(best / shape.bunch, 0), 1) : 1
+                    let f: Double
+                    let bend: Double
+                    if mown {
+                        f = 0.55 + 0.2 * random()
+                        bend = shape.bend * (0.4 + 0.3 * random())
+                    } else {
+                        let rankHeight = rank ? 1.15 + 0.25 * random() : 1
+                        f = rankHeight * clumpHeight * centreFactor * (0.7 + 0.6 * random())
+                        bend = shape.bend * ((rank ? 1.1 : 0.7) + 0.6 * random())
+                    }
+                    let h = shape.height.lowerBound + (shape.height.upperBound - shape.height.lowerBound) * min(max(f - 0.5, 0), 1)
+                    blades.append(Blade(x: x, y: y, height: h * f, width: shape.width * (0.7 + 0.6 * random()),
+                                        bend: bend, facing: facing, species: species, mown: mown, random: random()))
+                }
+            }
+            return blades
+        }
+
+        /// The patch's blades within a third of its depth of its middle (each upright card's).
+        public static func slab(_ kind: Kind) -> [Blade] {
+            patch(kind).filter { abs($0.y) <= size / 6 }
+        }
+
+        /// The height an upright card stands to (m): its tallest blade's.
+        public static func cardHeight(_ kind: Kind) -> Double {
+            (patch(kind).map(\.height).max() ?? 0.3) * 1.02
+        }
+    }
+
+    /// A small deterministic generator (the clusters' baked patches).
+    struct SplitMix {
+        var state: UInt64
+        init(seed: UInt64) { state = seed }
+        mutating func next() -> Double {
+            state &+= 0x9e37_79b9_7f4a_7c15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xbf58_476d_1ce4_e5b9
+            z = (z ^ (z >> 27)) &* 0x94d0_49bb_1331_11eb
+            z ^= z >> 31
+            return Double(z >> 11) / Double(1 << 53)
+        }
+    }
+
     /// Tiles the cover is generated in (metres), and candidates per tile on a jittered grid
     /// (`tileGrid`² of them): one blade at most per candidate.
     public static let tileSize = 8.0
@@ -197,11 +345,16 @@ public enum GroundCover {
         public var enabled = true
         public var range: Float = 50
         public var density: Float = 1
+        /// Blade clusters past the blades (`--cover-clusters off`), out to `clusterRange` m (`--cover-far M`).
+        public var clusters = true
+        public var clusterRange: Float = 300
 
-        public init(enabled: Bool = true, range: Float = 50, density: Float = 1) {
+        public init(enabled: Bool = true, range: Float = 50, density: Float = 1, clusters: Bool = true, clusterRange: Float = 300) {
             self.enabled = enabled
             self.range = range
             self.density = density
+            self.clusters = clusters
+            self.clusterRange = clusterRange
         }
 
         public init(arguments: [String]) {
@@ -212,6 +365,8 @@ public enum GroundCover {
             enabled = value("--cover") != "off"
             range = value("--cover-range").flatMap(Float.init) ?? 50
             density = value("--cover-density").flatMap(Float.init) ?? 1
+            clusters = value("--cover-clusters") != "off"
+            clusterRange = value("--cover-far").flatMap(Float.init) ?? 300
         }
     }
 
