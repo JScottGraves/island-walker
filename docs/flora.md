@@ -595,8 +595,10 @@ terrain far away. Built here in that order of value.
     than one. Against the patches it is 7–15% darker at every sun angle tried. Before
     this step it was 0.97–1.25 depending on the sun.
   - Ridges many kilometres off now carry broken, crowned silhouettes.
-  - Cost: about +0.6–0.85 ms at 2560×1440 in the forest lookouts. Most of it is the 48 m
-    level's depth prepass.
+  - Cost: every patch cell, on every level, is first tested against the view as a column
+    from the sea to the highest ground, before any lookup. With that, the medians of three
+    runs at 2560×1440 against main are +0.07 ms on average over 62 views × times. Oʻahu's
+    forest lookouts are +0.05 to +0.3 ms, and seed 42's structure views −0.4 to +0.4 ms.
 - **After Scott's first look** (red cliffs showing, canopy too low in contrast):
   - On pali the mat now covers nearly all soil streaks and most of the far albedo's rock.
     It stays near-continuous, and covers the ground wherever plants grow at all, since
