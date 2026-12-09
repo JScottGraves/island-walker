@@ -95,6 +95,18 @@ float floraGround(constant TerrainParams &t, constant DetailParams &d, texture2d
     return h;
 }
 
+// Whether the ground at xy takes a plant: above the sea and no steeper than `steepest` (tan).
+// Read on the smooth surface under the fine detail (baseSurface), the same wherever the
+// camera is. The drawn level's triangles changed with the plant's distance (finer close up,
+// coarser and morphing further out), and plants on ground near their steepest slope came
+// and went as the walker moved: whole trees popping in close by, mostly on the pali.
+// TerrainRenderer.trunks makes the same test on the CPU (TerrainHeights.baseSurface).
+bool floraGroundTakes(constant TerrainParams &t, const device int *pages, texture2d_array<ushort, access::read> tiles,
+                      float2 xy, float seaLevel, float steepest) {
+    BaseSurface b = baseSurface(t, pages, tiles, xy);
+    return b.height >= seaLevel + 0.5 && length(b.gradient) <= steepest;
+}
+
 // Picks index i with probability weights[i] / sum, for a uniform r in [0, 1).
 int floraPickCommunity(float4 w0, float4 w1, float4 w2, float r) {
     float w[11] = { w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w, w2.x, w2.y, w2.z };
@@ -178,14 +190,14 @@ bool floraCandidate(constant Uniforms &u, constant FloraParams &f, constant Terr
     if (!floraPick(f, biome0, biome1, biome2, structures, canopy, xy, h, plant, height)) return false;
     float4 info = f.plant[plant];
 
+    if (!floraGroundTakes(t, pages, tiles, xy, f.lods.z, info.w)) return false;
     float2 gradient;
-    // On the terrain level drawn at this distance: the CDLOD rings go by 3D distance from
-    // the camera to the ground, so the height above it counts (a coarse level's height
+    // Standing on the terrain level drawn at this distance: the CDLOD rings go by 3D distance
+    // from the camera to the ground, so the height above it counts (a coarse level's height
     // stands in for the ground's). Using the camera's height above the sea instead put
     // trees on far rings' surfaces when the camera stood high, sunk or floating.
     float roughGround = levelHeight(t, pages, tiles, min(2, t.levels - 1), xy);
     float ground = floraGround(t, d, detail, pages, tiles, xy, length(float3(rel, u.cameraPosition.z - roughGround)), gradient);
-    if (ground < f.lods.z + 0.5 || length(gradient) > info.w) return false;
 
     inst.position = packed_float3(xy.x, xy.y, ground);
     inst.scale = height / info.z;
@@ -1373,7 +1385,7 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     float2 gradient;
     float ground = floraGround(t, d, detail, pages, tiles, xy, length(rel), gradient);
     // Walls steeper than 40° are the canopy shading's: a card there stands off the slope.
-    if (ground < f.lods.z + 0.5 || length(gradient) > 0.84) return;
+    if (!floraGroundTakes(t, pages, tiles, xy, f.lods.z, 0.84)) return;
 
     FloraInstance inst;
     float scale = 0.85 + 0.3 * floraRandom(h, 4);

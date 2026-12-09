@@ -82,7 +82,10 @@ photos. Keep the table in one place (`Flora.Communities`) so it is easy to chang
      ecotone noise.
   2. Accept it with probability density × cell area. Then pick a species from that
      community's shares, and a variant by hash.
-  3. Reject on steep slope (no canopy trees above ~40°, shrubs to ~55°) and below sea level.
+  3. Reject on steep slope (no canopy trees above ~40°, shrubs to ~55°) and below sea level,
+     both read on the smooth Catmull-Rom surface through the 10 m data (`floraGroundTakes`),
+     never on the level drawn at the tree's distance: that changed as the walker moved, and
+     trees near their steepest slope popped in and out close by.
   4. Set scale from the species' height range × the site factor: wetter (higher MAI) and
      more sheltered (lower exposure) gives taller trees. Add a random yaw and a slight lean.
   5. Take ground height from the same surface the terrain draws (`surfaceHeight`, with

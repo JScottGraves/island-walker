@@ -340,8 +340,11 @@ kernel void coverCull(constant Uniforms &u [[buffer(0)]],
         if (dot(cp.frustum[i].xyz, centre) + cp.frustum[i].w < -radius - 2.0) return;
     }
     float2 gradient;
+    // Standing on the ground drawn here, tilted with it. The slope a blade may grow on is the
+    // generation's say (coverGenerate, on the 10 m data): testing it again here on the drawn
+    // level's slope, which changes with the camera's distance, made tufts on steep ground
+    // come and go as the walker moved.
     float ground = floraGround(t, d, detail, pages, tiles, s.a.xy, length(float3(rel, u.cameraPosition.z - rough)), gradient);
-    if (length(gradient) > 1.43) return;
     float3 root = float3(s.a.xy, ground);
     if (floraOccluded(hzbInfo, hzb, root + float3(0.0, 0.0, 0.5 * height), radius)) return;
     float dist = distance(root, u.cameraPosition);

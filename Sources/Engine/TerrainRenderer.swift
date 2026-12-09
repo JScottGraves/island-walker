@@ -754,11 +754,10 @@ public final class TerrainRenderer {
     /// The tree trunks within `radius` of (x, y), standing where the trees are drawn.
     public func trunks(x: Double, y: Double, radius: Double) -> [TreeTrunks.Trunk] {
         treeTrunks?.trunks(x: x, y: y, radius: radius) { px, py in
-            // The slope over the finest drawn spacing, as the scatter reads it near the camera.
-            let e = 0.3
-            let gx = (self.groundHeight(x: px + e, y: py) - self.groundHeight(x: px - e, y: py)) / (2 * e)
-            let gy = (self.groundHeight(x: px, y: py + e) - self.groundHeight(x: px, y: py - e)) / (2 * e)
-            return (self.groundHeight(x: px, y: py), (gx * gx + gy * gy).squareRoot())
+            // The surface the scatter tests the ground on (floraGroundTakes), the same however
+            // far the camera is.
+            let base = self.heights.baseSurface(x: px, y: py)
+            return (base.height, simd_length(base.gradient))
         } ?? []
     }
 
