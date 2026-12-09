@@ -146,6 +146,30 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(floor.gradeHeight ?? -999, runway.gradeHeight(u: along), accuracy: 1e-6)
     }
 
+    /// The hangar names its model (Params.hangarModel) and carries the model's shape (eaves,
+    /// rise, door) for the shelter under its roof and the views; without one it's the
+    /// procedural hangar with its own.
+    func testHangarNamesItsModel() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let shed = try XCTUnwrap(structures.first { $0.kind == "hangar" })
+        XCTAssertEqual(shed.properties["model"], "hangar")
+        let hangar = try XCTUnwrap(Hangar(shed))
+        XCTAssertEqual(hangar.eaves, Hangar.modelShape.eaves, accuracy: 0.05)
+        XCTAssertEqual(hangar.rise, Hangar.modelShape.rise, accuracy: 0.05)
+        XCTAssertEqual(hangar.doorWidth, Hangar.modelShape.doorWidth, accuracy: 0.05)
+        XCTAssertEqual(hangar.doorHeight, Hangar.modelShape.doorHeight, accuracy: 0.05)
+
+        p.hangarModel = nil
+        let (plain, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let old = try XCTUnwrap(plain.first { $0.kind == "hangar" })
+        XCTAssertNil(old.properties["model"])
+        XCTAssertEqual(Hangar(old)?.eaves, 4.8)
+        XCTAssertEqual(Hangar(old)?.doorWidth, 25.6)
+    }
+
     /// The avgas tank (a Blender model) beside the hangar at the back of the apron: on the
     /// apron, clear of the hangar, its dispenser towards the runway, on the grade line.
     func testFuelTankBesideTheHangar() throws {

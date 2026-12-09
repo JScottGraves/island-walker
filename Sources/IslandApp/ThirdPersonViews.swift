@@ -221,6 +221,12 @@ enum ThirdPerson {
                     for w in scene.walls {
                         clear = Swift.min(clear, simd_distance(w.closest(SIMD2(p.x, p.y)), SIMD2(p.x, p.y)) - w.halfThickness)
                     }
+                    // A hangar from a model is walled by its colliders (box footprints).
+                    for b in scene.boxes {
+                        let d = SIMD2(p.x, p.y) - b.centre
+                        let q = SIMD2(abs(d.x * b.axis.x + d.y * b.axis.y), abs(d.y * b.axis.x - d.x * b.axis.y)) - b.half
+                        clear = Swift.min(clear, simd_length(simd_max(q, .zero)) + Swift.min(Swift.max(q.x, q.y), 0))
+                    }
                 }
                 if clear > (best?.clear ?? -1) { best = (u, clear) }
             }

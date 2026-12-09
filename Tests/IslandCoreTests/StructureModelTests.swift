@@ -80,6 +80,19 @@ final class StructureModelTests: XCTestCase {
         XCTAssertGreaterThan(simd_dot(simd_cross(b - a, c - a), SIMD3(0, 0, 1)), 0)
     }
 
+    /// A material whose name ends in `_untraced` is drawn but left out of the rays' triangles
+    /// (the hangar's inside skin: the outside already stops the light); others are traced.
+    func testUntracedMaterials() throws {
+        let inside = try StructureModel(glb: glb(material: "concrete_untraced", colour: [1, 1, 1, 1],
+                                                 translation: [0, 0, 0], collider: [10, 0, 0]))
+        XCTAssertEqual(inside.mesh.triangleCount, 1)
+        XCTAssertTrue(inside.mesh.vertices.allSatisfy { !$0.traced })
+        XCTAssertEqual(inside.mesh.vertices.first?.material, .concrete)
+        let outside = try StructureModel(glb: glb(material: "concrete.untraced_not", colour: [1, 1, 1, 1],
+                                                  translation: [0, 0, 0], collider: [10, 0, 0]))
+        XCTAssertTrue(outside.mesh.vertices.allSatisfy(\.traced))
+    }
+
     func testCollidersAreWallsNotTriangles() throws {
         let model = try StructureModel(glb: glb(material: "concrete", colour: [1, 1, 1, 1], translation: [0, 0, 0],
                                                 collider: [10, 0, -4]))
