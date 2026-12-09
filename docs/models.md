@@ -56,7 +56,7 @@ structures.json: { kind, x, y, heading,         ▼
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
-| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 44,500 (24k decimated outside, doubled by its inside, long edges split). |
+| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split). |
 
 ## Textures
 
@@ -188,9 +188,13 @@ built in code was 4.8 and 10.8 (fitting that ridge would have squashed it by a q
   normal bake (it's baked against the low mesh's own normals). The roof stays smooth.
 - **Inside.** A Solidify inwards (0.25 m; a vertex group thins the roof to 7.5 cm): the inside
   faces carry the outside's UVs and maps (the block walls' whitewash, the roof's rust, the
-  sheeting and the leaves seen from behind), the cut edges are `block` round the door and the
-  footing and `steel` round the roof's openings. Even offset threw spikes kilometres out at
-  sliver corners: it's off.
+  sheeting and the leaves seen from behind) in their own material, `meshy_hangar_untraced`;
+  the cut edges round the door and along the footing are `block`. Even offset threw spikes
+  kilometres out at sliver corners: it's off.
+- **Untraced.** A material whose name ends in `_untraced` is drawn but its triangles are left
+  out of the ones the sun and lamp rays are traced against (`BuildingMesh.Vertex.traced`,
+  `BuildingRenderer.Mesh.tracedIndices`): the outside already stops the light, and tracing the
+  inside skin too was most of what the floodlight's rays cost inside at night.
 - **Long edges.** Collapse decimation leaves slivers running the length of a wall or round the
   arch. Their bounding boxes span the building, so every ray traced inside it tested hundreds:
   `split_long()` splits every edge over 2.5 m (24k → 44.5k triangles), which took the sun's
@@ -207,14 +211,19 @@ drawn. `Hangar.model(s)` turns the model half round when the door faces −v (th
 is +v). BuildingRenderer draws it and traces it like any model; the walker's walls are its
 collider boxes (`tp-hangar-door` looks for the gap between them).
 
-The .glb is 7.1 MB: 3.6 MB of JPEG (three 2048² maps, `models/textures/hangar-*.jpg`), the
-rest 44.5k triangles. Cost, medians of three runs at 2560×1440, the code's hangar / Meshy's (the
-same bundle with the hangar's properties put back): `hangar` 14.7 / 15.1 ms by day, 16.7 / 17.6
-at night; `hangar-inside` 14.5 / 20.0 and 18.8 / **26.0** (the one view over 25 ms: the
-floodlight's light comes in through the door and the open roof, 14 ms of lamp rays against 7);
-`floodlight-apron` 16.2 / 17.4 and 17.4 / 19.1; `airstrip` 13.4 / 13.5 and 13.5 / 13.5;
-`tp-hangar-door` 17.4 / 22.6 and 18.8 / 21.0 (now stood in the door's real gap, looking down
-the whole hall).
+The .glb is 6.8 MB: 3.6 MB of JPEG (three 2048² maps, `models/textures/hangar-*.jpg`), the
+rest 45k triangles. Cost, medians of three runs at 2560×1440, the code's hangar / Meshy's (the
+same bundle with the hangar's properties put back): `hangar` 14.5 / 15.0 ms by day, 16.0 / 16.9
+at night; `hangar-inside` 14.1 / 17.7 and 18.7 / 22.0 (26.0 before the inside skin was left
+untraced: the floodlight's light comes in through the door and the open roof);
+`floodlight-apron` 16.2 / 17.2 and 17.7 / 18.6; `airstrip` 13.4 / 13.4 and 13.3 / 13.4;
+`tp-hangar-door` 17.5 / 19.7 and 18.5 / 19.8 (now stood in the door's real gap, looking down
+the whole hall). Every view is under 25 ms.
+
+Up close the baked maps look soft: 2048² spread over a 28 × 36 m building (some 2,500 m² of
+outside, sharing one unwrap with its inside) leaves a few centimetres a texel at best. For the next
+big building, upscale the bake (an AI upscaler, or a higher-resolution texture from Meshy) or
+lay tiling detail maps (block, corrugated sheet, rust) over the baked colour.
 
 To try a model from elsewhere without placing it, point `ISLAND_SAMPLE_MODELS` at a folder of
 .glb files and run the tests: `ModelTexturesTests.testSampleModels` loads each and decodes

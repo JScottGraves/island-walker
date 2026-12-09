@@ -30,6 +30,9 @@ final class BuildingRenderer {
         var indices: [UInt32]
         var textures: ModelTextures.Library
         var maskedFrom: Int
+        /// The triangles the rays are traced against: all but untraced materials' (an inside
+        /// skin the outside already shades).
+        var tracedIndices: [UInt32]
     }
 
     let vertices: MTLBuffer
@@ -49,10 +52,12 @@ final class BuildingRenderer {
     let accelOrigin: SIMD3<Float>
     /// The triangles' positions relative to accelOrigin, packed (the acceleration structure's).
     private let accelVertices: MTLBuffer?
+    /// The traced triangles' indices (Mesh.tracedIndices).
+    private let accelIndices: MTLBuffer?
 
     /// World-space triangles of every building among `structures`, or nil when there are none.
     static func mesh(_ structures: [Structure]) -> Mesh? {
-        var vertices: [Vertex] = [], indices: [UInt32] = [], masked: [UInt32] = []
+        var vertices: [Vertex] = [], indices: [UInt32] = [], masked: [UInt32] = [], traced: [UInt32] = []
         var library = ModelTextures.Library()
         // Each model's sets join the library once, however many structures stand from it.
         var setBase: [String: Int] = [:]
@@ -100,10 +105,11 @@ final class BuildingRenderer {
                 let v = m.vertices[Int(m.indices[t])]
                 let cut = v.textureSet >= 0 && v.textureSet < cutoffs.count && cutoffs[v.textureSet] != nil
                 if cut { masked += tri } else { indices += tri }
+                if v.traced { traced += tri }
             }
         }
         return vertices.isEmpty ? nil : Mesh(vertices: vertices, indices: indices + masked, textures: library,
-                                             maskedFrom: indices.count)
+                                             maskedFrom: indices.count, tracedIndices: traced)
     }
 
     /// A paint colour as one float, 8 bits a channel (whole numbers below 2²⁴ are exact).
@@ -167,10 +173,16 @@ final class BuildingRenderer {
                 throw RendererError.setup("building ray vertices")
             }
             accelVertices = lb
+            guard let tb = device.makeBuffer(bytes: mesh.tracedIndices, length: Swift.max(mesh.tracedIndices.count, 3) * 4,
+                                             options: .storageModeShared) else {
+                throw RendererError.setup("building ray indices")
+            }
+            accelIndices = tb
             accel = try TerrainRenderer.buildAccelerationStructure(device: device, queue: queue, vertices: lb, stride: 12,
-                                                                   indices: ib, triangles: mesh.indices.count / 3)
+                                                                   indices: tb, triangles: mesh.tracedIndices.count / 3)
         } else {
             accelVertices = nil
+            accelIndices = nil
             accel = nil
         }
     }

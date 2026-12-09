@@ -166,6 +166,16 @@ final class BuildingTests: XCTestCase {
         }
     }
 
+    /// Its inside skin is drawn but untraced: about half its triangles, all facing in.
+    func testModelInsideIsUntraced() throws {
+        let model = try XCTUnwrap(try Hangar.model(modelled(door: 1)))
+        let untraced = stride(from: 0, to: model.mesh.indices.count, by: 3)
+            .filter { !model.mesh.vertices[Int(model.mesh.indices[$0])].traced }.count
+        let share = Double(untraced) / Double(model.mesh.triangleCount)
+        XCTAssertGreaterThan(share, 0.35)
+        XCTAssertLessThan(share, 0.6)
+    }
+
     /// Turned half round, the textured walls keep their texture coordinates and their
     /// outward normals turn with them.
     func testModelTurnedHalfRound() throws {

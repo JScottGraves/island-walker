@@ -13,6 +13,8 @@ import simd
 ///    textures (or is named pbr_...) is `textured`: drawn from its own glTF PBR maps and
 ///    factors (`textureSets`, `images`), like a Meshy export or any other glTF model.
 ///  * Nodes named COL_... are colliders: never drawn, their footprint fends the walker off.
+///  * A material named ..._untraced is drawn but its triangles aren't traced against (sun and
+///    lamp shadows): an inside skin the outside already shades.
 ///  * The engine materials' patterns (block courses, rust streaks) are laid in metres by box
 ///    projection, per triangle, so they need no UVs; textured ones use the model's own.
 ///  * Spot lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights.
@@ -152,6 +154,14 @@ public struct StructureModel: Sendable {
         case "lamp": return .lamp
         default: return nil
         }
+    }
+
+    /// Whether a material's triangles go into the rays' triangles: not when its name ends in
+    /// `_untraced` (before Blender's `.001` numbering).
+    public static func traced(named name: String) -> Bool {
+        var n = name.lowercased()
+        if let dot = n.lastIndex(of: "."), n[n.index(after: dot)...].allSatisfy(\.isNumber) { n = String(n[..<dot]) }
+        return !n.hasSuffix("_untraced")
     }
 
     static func firstWord(_ name: String) -> String? {
@@ -452,6 +462,7 @@ public struct StructureModel: Sendable {
                 let mat = prim.material.flatMap { doc.materials?[safe: $0] }
                 let textureSet = prim.material.flatMap { setOf[$0] } ?? -1
                 let material: BuildingMaterial = textureSet >= 0 ? .textured : Self.material(named: mat?.name ?? "")
+                let traced = Self.traced(named: mat?.name ?? "")
                 // Texture coordinates through the base colour's transform; those of a set the
                 // primitive lacks are zero.
                 let source = prim.material.flatMap { uvSource[$0] } ?? (0, matrix_identity_float3x3)
@@ -478,7 +489,8 @@ public struct StructureModel: Sendable {
                         mesh.vertices.append(.init(position: SIMD3<Float>(p[k]), normal: SIMD3<Float>(simd_normalize(n)),
                                                    uv: SIMD2<Float>(Self.project(p[k], faceNormal)),
                                                    material: material, colour: colour,
-                                                   texcoord: texcoords?[i] ?? .zero, textureSet: textureSet))
+                                                   texcoord: texcoords?[i] ?? .zero, textureSet: textureSet,
+                                                   traced: traced))
                     }
                     mesh.indices += [first, first + 1, first + 2]
                 }

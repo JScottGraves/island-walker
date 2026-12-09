@@ -119,6 +119,20 @@ final class ModelTexturesTests: XCTestCase {
         XCTAssertTrue(mesh.vertices.allSatisfy { $0.surface.z == -1 })
     }
 
+    /// The rays' triangles leave out untraced ones (the Meshy hangar's inside skin) and keep
+    /// everything else, the procedural hangar whole.
+    func testTracedIndicesLeaveOutUntracedTriangles() throws {
+        let hangar = Structure(id: "hangar-1", kind: "hangar", x: 0, y: 0, heading: 0, elevation: 0, slope: 0, zones: [],
+                               properties: ["model": "hangar"])
+        let mesh = try XCTUnwrap(BuildingRenderer.mesh([hangar]))
+        XCTAssertGreaterThan(mesh.tracedIndices.count, mesh.indices.count / 3)
+        XCTAssertLessThan(mesh.tracedIndices.count, mesh.indices.count * 2 / 3)
+        XCTAssertEqual(mesh.tracedIndices.count % 3, 0)
+        let plain = Structure(id: "hangar-1", kind: "hangar", x: 0, y: 0, heading: 0, elevation: 0, slope: 0, zones: [])
+        let whole = try XCTUnwrap(BuildingRenderer.mesh([plain]))
+        XCTAssertEqual(whole.tracedIndices, whole.indices)
+    }
+
     /// Models from elsewhere (a Meshy export, Blender's own glTF export of a textured mesh):
     /// set ISLAND_SAMPLE_MODELS to a folder of .glb files to load each and decode its maps.
     func testSampleModels() throws {

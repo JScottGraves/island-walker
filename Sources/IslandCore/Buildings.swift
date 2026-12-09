@@ -53,6 +53,9 @@ public struct BuildingMesh: Sendable {
         /// down) and its texture set (StructureModel.textureSets); −1 for every other material.
         public var texcoord: SIMD2<Float> = .zero
         public var textureSet: Int = -1
+        /// False for a model's `_untraced` materials: drawn, but left out of the triangles the
+        /// sun and lamp rays are traced against (an inside skin the outside already shades).
+        public var traced = true
     }
     public var vertices: [Vertex] = []
     public var indices: [UInt32] = []

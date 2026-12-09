@@ -22,7 +22,8 @@ building is a closed shell with nothing inside. Import it once with `source(GLB,
   4. `interior()`: the shell given a thickness (WALL) inwards: the inside of the walls and the
      underside of the roof are the outside's faces offset in, facing in, with the same UVs and
      maps; the cut edges (the door's jambs and head, the footing's bottom) are closed with
-     `block` (the engine's concrete block); `split_long()` then splits the long slivers.
+     `block` (the engine's concrete block), the inside skin `meshy_hangar_untraced` (drawn, not
+     traced against); `split_long()` then splits the long slivers.
   5. `colliders()`: COL_ boxes for the side walls, the back wall and the two stubs either
      side of the door, each its own thin box (the walker can't cross a box's xy extent), in
      `colliders`.
@@ -321,10 +322,16 @@ def material(paths):
 
 def interior(ob, eaves):
     """Thickens the shell inwards by WALL (the roof by ROOF of that): the inside faces carry
-    the outside's UVs and material; the rim is `block` round the door and the footing and
-    `steel` round the roof's openings."""
+    the outside's UVs and maps, in `meshy_hangar_untraced` (drawn, but not traced against:
+    the outside already stops the sun and the lamps, and leaving the inside out of the rays'
+    triangles took about 3 ms off the lamps' rays inside at night); the rim, round the door
+    and along the footing, is `block` (the roof's openings have no open edges: Meshy framed
+    them shut)."""
     rim = bpy.data.materials.get("block_rim") or bpy.data.materials.new("block_rim")
     ob.data.materials.append(rim)
+    inside = ob.data.materials[0].copy()
+    inside.name = "meshy_hangar_untraced"
+    ob.data.materials.append(inside)
     group = ob.vertex_groups.new(name="thickness")
     for v in ob.data.vertices:
         group.add([v.index], ROOF if v.co.z > eaves + 0.3 else 1.0, "REPLACE")
@@ -338,15 +345,11 @@ def interior(ob, eaves):
     mod.use_quality_normals = True
     mod.use_rim = True
     mod.use_rim_only = False
+    mod.material_offset = 2
     mod.material_offset_rim = 1
     with bpy.context.temp_override(object=ob, active_object=ob):
         bpy.ops.object.modifier_apply(modifier=mod.name)
     ob.vertex_groups.remove(ob.vertex_groups["thickness"])
-    steel = bpy.data.materials.get("steel_rim") or bpy.data.materials.new("steel_rim")
-    ob.data.materials.append(steel)
-    for p in ob.data.polygons:
-        if p.material_index == 1 and p.center.z > eaves + 0.3:
-            p.material_index = 2
     co = np.empty(len(ob.data.vertices) * 3, np.float32)
     ob.data.vertices.foreach_get("co", co)
     co = co.reshape(-1, 3)
