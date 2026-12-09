@@ -751,7 +751,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
 // each frame by matrices to camera-relative space: this frame's, and last frame's to last
 // frame's camera, for its own motion vectors (it moves with the camera, so the camera's
 // motion alone would smear it). Shaded as a building (kWalker), its shadows traced
-// analytically (walkerSun).
+// against its own triangles (walkerVisibility, WalkerShadowCaster).
 constant int kWalkerParts = 24;
 struct WalkerDraw {
     float4x4 now[kWalkerParts];     // each part, modelled → camera-relative, this frame

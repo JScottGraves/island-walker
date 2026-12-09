@@ -2234,77 +2234,55 @@ float sharedBuildingSun(texture2d<uint, access::read> surface, depth2d<float, ac
     return first;
 }
 
-// ---- The walker's body in the sun and the lamps (WalkerBodyRenderer) ----
-// A box round each of its parts, posed this frame, traced analytically: cheaper than any ray
-// into an acceleration structure; a sphere
-// round them all skips nearly every pixel and one round each box leaves out those the ray
-// passes clear of.
-constant int kWalkerBoxes = 20;
-struct WalkerShadow {
-    float4 centre[kWalkerBoxes];   // box centre (world xyz), the rounding of its edges (w, m)
-    float4 axisX[kWalkerBoxes];    // unit axes (xyz) and half extents (w)
-    float4 axisY[kWalkerBoxes];
-    float4 axisZ[kWalkerBoxes];
-    float4 bounds;                 // a sphere round them all: centre (xyz), radius (w; 0 without a body)
-    float4 count;                  // how many boxes (x)
+// ---- The walker's body in the sun and the lamps (WalkerShadowCaster) ----
+// Its own triangles: one acceleration structure per rigid part, built once, placed this frame
+// by an instance acceleration structure round them (relative to `origin`, where floats keep
+// their millimetres). A sphere round the posed parts skips nearly every pixel, and clips the
+// ray of those it doesn't to the few metres inside it.
+struct WalkerRays {
+    float4 origin;   // the world point the instances stand relative to (xyz)
+    float4 bounds;   // a sphere round the posed parts, relative to origin: centre (xyz), radius (w; 0 without a body)
 };
 
-// Distance from p to box k, its edges rounded.
-float walkerBoxDistance(constant WalkerShadow &w, int k, float3 p) {
-    float3 rel = p - w.centre[k].xyz;
-    float3 half3 = float3(w.axisX[k].w, w.axisY[k].w, w.axisZ[k].w);
-    float3 local = abs(float3(dot(rel, w.axisX[k].xyz), dot(rel, w.axisY[k].xyz), dot(rel, w.axisZ[k].xyz)));
-    float r = w.centre[k].w;
-    float3 q = local - (half3 - r);
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+// 0 where the body stands between p and a light along d (within tmax), else 1. p is offset off
+// its surface by the caller (on the body itself too: its parts shade one another, and the
+// ground right under it stays in its shadow).
+float walkerVisibility(instance_acceleration_structure body, constant WalkerRays &w, float3 p, float3 d, float tmax) {
+    float r = w.bounds.w;
+    if (r <= 0.0) return 1.0;
+    float3 o = p - w.origin.xyz;
+    float3 c = w.bounds.xyz - o;
+    float along = dot(c, d);
+    float3 miss = c - d * along;
+    float m2 = dot(miss, miss);
+    if (m2 >= r * r) return 1.0;
+    float half_chord = sqrt(r * r - m2);
+    float t0 = max(along - half_chord, 0.0), t1 = min(along + half_chord, tmax);
+    if (t0 >= t1) return 1.0;
+    intersector<instancing> isect;
+    isect.accept_any_intersection(true);
+    isect.assume_geometry_type(geometry_type::triangle);
+    isect.force_opacity(forced_opacity::opaque);
+    ray rr(o, d, t0, t1);
+    return isect.intersect(rr, body).type == intersection_type::none ? 1.0 : 0.0;
 }
 
-// 0 where the body stands between p and a light along d (within tmax), else 1: the boxes the
-// ray passes near, each tested once, so the shadow has the body's shape.
-// A box p lies on (a point of the body itself, facing out of it along n) is left out for p:
-// its facing shades it, but the other parts still shadow it, and the ground right under the
-// body, a few centimetres below it but facing into it, stays in its shadow.
-float walkerVisibility(constant WalkerShadow &w, float3 p, float3 n, float3 d, float tmax) {
-    if (w.bounds.w <= 0.0) return 1.0;
-    float3 c = w.bounds.xyz - p;
-    float along = dot(c, d);
-    float3 miss = c - d * clamp(along, 0.0, tmax);
-    if (dot(miss, miss) > w.bounds.w * w.bounds.w) return 1.0;
-    uint use = 0u;
-    int count = min(int(w.count.x), kWalkerBoxes);
-    for (int k = 0; k < count; k++) {
-        float3 ck = w.centre[k].xyz - p;
-        float rk = length(float3(w.axisX[k].w, w.axisY[k].w, w.axisZ[k].w));
-        float ak = dot(ck, d);
-        float3 mk = ck - d * clamp(ak, 0.0, tmax);
-        if (dot(mk, mk) > rk * rk) continue;
-        if (walkerBoxDistance(w, k, p) < 0.015) {
-            const float e = 0.005;
-            float3 grad = float3(walkerBoxDistance(w, k, p + float3(e, 0, 0)) - walkerBoxDistance(w, k, p - float3(e, 0, 0)),
-                                 walkerBoxDistance(w, k, p + float3(0, e, 0)) - walkerBoxDistance(w, k, p - float3(0, e, 0)),
-                                 walkerBoxDistance(w, k, p + float3(0, 0, e)) - walkerBoxDistance(w, k, p - float3(0, 0, e)));
-            if (dot(n, grad) >= 0.3 * length(grad)) continue;
-        }
-        use |= 1u << uint(k);
-    }
-    if (use == 0u) return 1.0;
-    // A slab test against each box left, its corners trimmed by its rounding (the boxes
-    // only stand in for the parts, and a march through their distance cost ten times more).
-    for (int k = 0; k < count; k++) {
-        if ((use & (1u << uint(k))) == 0u) continue;
-        float3 rel = p - w.centre[k].xyz;
-        float3 ax = w.axisX[k].xyz, ay = w.axisY[k].xyz, az = w.axisZ[k].xyz;
-        float3 o = float3(dot(rel, ax), dot(rel, ay), dot(rel, az));
-        float3 dir = float3(dot(d, ax), dot(d, ay), dot(d, az));
-        float3 half3 = float3(w.axisX[k].w, w.axisY[k].w, w.axisZ[k].w) - 0.3 * w.centre[k].w;
-        float3 inv = 1.0 / select(dir, float3(1e-8), abs(dir) < 1e-8);
-        float3 t0 = (-half3 - o) * inv, t1 = (half3 - o) * inv;
-        float3 lo = min(t0, t1), hi = max(t0, t1);
-        float enter = max(max(lo.x, lo.y), max(lo.z, 0.0));
-        float exit = min(min(hi.x, hi.y), min(hi.z, tmax));
-        if (enter < exit) return 0.0;
-    }
-    return 1.0;
+// This frame's instances for the walker's instance acceleration structure, copied from the
+// bytes the CPU set into the buffer the build reads (in the frame's own order on the GPU: a
+// snapshot encodes many frames before any runs). MTLAccelerationStructureInstanceDescriptor.
+struct WalkerInstance {
+    packed_float3 transform[4];   // columns: body part's modelled frame → relative to WalkerRays.origin
+    uint options;
+    uint mask;
+    uint intersectionFunctionTableOffset;
+    uint accelerationStructureIndex;
+};
+
+kernel void walkerInstances(constant WalkerInstance *in [[buffer(0)]],
+                            device WalkerInstance *out [[buffer(1)]],
+                            constant uint &count [[buffer(2)]],
+                            uint i [[thread_position_in_grid]]) {
+    if (i < count) out[i] = in[i];
 }
 
 // Two passes over the prepass surface. Pass 0 traces the terrain at one pixel per 2×2
@@ -2329,7 +2307,8 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
                       primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
                       const device uchar *structures [[buffer(20), function_constant(kBuildingShadows)]],
                       constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
-                      constant WalkerShadow &walker [[buffer(7)]],
+                      constant WalkerRays &walker [[buffer(7)]],
+                      instance_acceleration_structure walkerBody [[buffer(8)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint2 g = pass == 0u ? gid * 2u : gid;
     uint2 size = uint2(out.get_width(), out.get_height());
@@ -2413,7 +2392,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
     }
     // The walker's body, per pixel (with the trees' share: the buildings' is shared over blocks).
-    if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walker, s.p + s.n * 0.02, s.n, l, 300.0);
+    if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walkerBody, walker, s.p + s.n * 0.02, l, 300.0);
     out.write(float4(visibility, leaves, 0.0, built), g);
 }
 
