@@ -587,6 +587,14 @@ terrain far away. Built here in that order of value.
     the same distance, measured to the coarse cell's centre, at a point that varies from
     block to block (`floraPatchHandover`). The swap uses the usual time fade.
   - A coarse cell is skipped where any corner is sea or two corners are wall.
+  - A card's stand is baked on level ground, so a 48 m or 192 m card on a crest or a slope
+    showed its stand as a flat shelf: rows of them along skylines, terraces down slopes.
+    Each card now leans with the ground plane through its four corner samples (a shear
+    across the screen, `lean`, in `floraPatchVertex`). Where the plane can't fit the
+    ground, the card is left to the canopy shading: ground more than a quarter of the
+    trees' height off the plane (crests, hollows), or a slope toward or away from the eye
+    (a camera-facing card can't follow that). The 12 m cards lean with the local
+    gradient. Cells are jittered by ±40% (children ±45%) so cards don't line up in rows.
   - Past the last level, the canopy shading treats the coarsest level as a voxel of canopy
     (`patchViewStats`, TerrainShaders' farViews). Each of its views stores the mean colour
     and AO of the leaves the rays through its cell meet, and their mean world normal; the

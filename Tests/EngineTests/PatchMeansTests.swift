@@ -79,10 +79,10 @@ final class PatchMergeTests: XCTestCase {
         let merged = try FloraRenderer.bakeMerged(device: device, library: library, children: (albedo, normal, [child]),
                                                   childCell: cell, cover: nil, size: size)
         let e = merged.extents[0]
-        // Children 1.5 cells out each way (±15% jitter), plus their own half-width.
+        // Children 1.5 cells out each way (±45% jitter, so cards never line up in rows), plus their own half-width.
         let diagonal = Float(2).squareRoot() * cell
         XCTAssertGreaterThan(e.x, 0.8 * 1.5 * diagonal)
-        XCTAssertLessThan(e.x, 1.65 * diagonal + 1.2)
+        XCTAssertLessThan(e.x, 1.95 * diagonal + 1.2)
         XCTAssertEqual(e.z, 2.3, accuracy: 0.31)
         // Straight down (the middle view): 16 separate cards of ±radius × scale.
         let top = (FloraRenderer.impostorGrid / 2) * (FloraRenderer.impostorGrid + 1)

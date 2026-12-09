@@ -1328,7 +1328,8 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     float size = pp.range.w;
     uint seed = uint(f.counts.w);
     uint h = floraHash(cell, 7u + 16u * uint(tier), seed);
-    float2 xy = (float2(cell) + 0.5 + 0.3 * (float2(floraRandom(h, 0), floraRandom(h, 1)) - 0.5)) * size;
+    // Well off the grid's centres, so neighbouring cards (one stand each) never line up in rows.
+    float2 xy = (float2(cell) + 0.5 + 0.8 * (float2(floraRandom(h, 0), floraRandom(h, 1)) - 0.5)) * size;
     float2 rel = xy - u.cameraPosition.xy;
     float nearest = pp.range.x, farthest = pp.range.y;
     // Where this level hands over: past the last, to the canopy shading, cell by cell
@@ -1380,7 +1381,7 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     inst.scale = scale;
     float yaw = floraRandom(h, 5) * 6.2831853;
     inst.rotation = float2(cos(yaw), sin(yaw));
-    inst.lean = 0.0;
+    inst.lean = gradient;  // the card follows the slope across it (floraPatchVertex)
     inst.tint = 0.9 + 0.2 * floraRandom(h, 6);
     inst.phase = 0.0;
     inst.height = e.z * scale;
@@ -1391,17 +1392,31 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     }
     if (floraOccluded(hzbInfo, hzb, centre + u.cameraPosition, radius)) return;
     // Seen, a coarser card spans more ground: none where any of it is sea, nor where much
-    // of it is wall (the pali keep their mat).
+    // of it is wall (the pali keep their mat). It follows a plane through the ground across
+    // it, tilting along the screen (floraPatchVertex); what it cannot follow it is not drawn
+    // over, leaving it to the canopy shading: a crest or a hollow (ground off that plane by
+    // more than a quarter of its trees' height), or a slope toward or away from the eye. On
+    // those one card's level stand read as a shelf on the skyline, and a slope as terraces.
     if (tier > 0) {
         int steep = 0;
+        float z[4];
         for (int k = 0; k < 4; k++) {
             float2 o = 0.35 * size * float2(k & 1 ? 1.0 : -1.0, k & 2 ? 1.0 : -1.0);
             float2 g;
-            float z = floraGround(t, d, detail, pages, tiles, xy + o, length(rel + o), g);
-            if (z < f.lods.z + 0.5) return;
+            z[k] = floraGround(t, d, detail, pages, tiles, xy + o, length(rel + o), g);
+            if (z[k] < f.lods.z + 0.5) return;
             steep += length(g) > 0.84 ? 1 : 0;
         }
         if (steep >= 2) return;
+        float span = 0.7 * size;
+        float2 tilt = float2(z[1] + z[3] - z[0] - z[2], z[2] + z[3] - z[0] - z[1]) / (2.0 * span);
+        float mean = 0.25 * (z[0] + z[1] + z[2] + z[3]);
+        float twist = 0.25 * abs(z[0] + z[3] - z[1] - z[2]);
+        float allowed = 0.25 * inst.height;
+        float facing = abs(dot(tilt, normalize(rel))) * 0.5 * size;
+        if (facing > allowed || abs(ground - mean) > allowed || twist > allowed) return;
+        inst.lean = tilt;
+        inst.position = packed_float3(xy.x, xy.y, min(ground, mean));
     }
 
     // In range or not, faded in time as the trees' LODs are (state 0 drawn, 3 not).
@@ -1469,8 +1484,16 @@ vertex FloraImpostorOut floraPatchVertex(uint vid [[vertex_id]], uint iid [[inst
     int community = int(iid / capacity);
     float4 e = patches[community].extent;
     float3 centre = float3(inst.position) + float3(0.0, 0.0, \(FloraRenderer.patchCentre) * max(e.z, 1.0) * inst.scale);
-    return floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale,
-                               float2(e.x, 0.5 * (1.0 + \(FloraRenderer.patchFoot)) * max(e.z, 1.0)) * inst.scale, inst, community);
+    FloraImpostorOut o = floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale,
+                                             float2(e.x, 0.5 * (1.0 + \(FloraRenderer.patchFoot)) * max(e.z, 1.0)) * inst.scale,
+                                             inst, community);
+    // A coarser card follows the ground's tilt across it (floraPatches): each column of its
+    // trees stands where the ground beneath it does.
+    if (any(inst.lean != 0.0)) {
+        o.world.z += dot(inst.lean, o.world.xy - float2(inst.position.xy));
+        o.position = u.viewProjection * float4(o.world - u.cameraPosition, 1.0);
+    }
+    return o;
 }
 
 """

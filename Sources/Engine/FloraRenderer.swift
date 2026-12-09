@@ -656,8 +656,8 @@ final class FloraRenderer {
             for j in 0..<m {
                 for i in 0..<m {
                     let keep = random() < 1.3 * (cover?[k] ?? 1)
-                    let x = (Float(i) - Float(m - 1) / 2 + 0.3 * (random() - 0.5)) * childCell
-                    let y = (Float(j) - Float(m - 1) / 2 + 0.3 * (random() - 0.5)) * childCell
+                    let x = (Float(i) - Float(m - 1) / 2 + 0.9 * (random() - 0.5)) * childCell
+                    let y = (Float(j) - Float(m - 1) / 2 + 0.9 * (random() - 0.5)) * childCell
                     let scale = 0.85 + 0.3 * random(), turn = Float(Int(random() * 4) % 4), tint = 0.9 + 0.2 * random()
                     guard keep, e.z > 0 else { continue }
                     list.append(PatchChild(place: SIMD4(x, y, scale, turn),
