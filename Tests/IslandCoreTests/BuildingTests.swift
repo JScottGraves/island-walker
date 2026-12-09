@@ -104,4 +104,79 @@ final class BuildingTests: XCTestCase {
         XCTAssertNil(Hangar(Structure(id: "apron-1", kind: "apron", x: 0, y: 0, heading: 0, elevation: 0, slope: 0, zones: [])))
         XCTAssertEqual(Hangar(s)?.mesh().vertices, Hangar(s)?.mesh().vertices)
     }
+
+    // ---- The hangar from a model (Models/hangar.glb, models/hangar.py) ----
+
+    func modelled(door: Double) -> Structure {
+        Structure(id: "hangar-1", kind: "hangar", x: 100, y: 200, heading: 30, elevation: 12, slope: 0, zones: [],
+                  properties: ["span": "28.0", "depth": "36.0", "door": String(format: "%.0f", door), "model": "hangar"])
+    }
+
+    /// A hangar structure naming a model is drawn from it; one naming none has no model.
+    func testModelOnlyWhenNamed() throws {
+        XCTAssertNotNil(try Hangar.model(modelled(door: -1)))
+        let plain = Structure(id: "hangar-1", kind: "hangar", x: 0, y: 0, heading: 0, elevation: 0, slope: 0, zones: [])
+        XCTAssertNil(try Hangar.model(plain))
+    }
+
+    /// The model stands on the hangar's footprint (28 × 36 m), its footing a little below the
+    /// floor, and its shape is the one Airstrip writes into the structure (Hangar.modelShape).
+    func testModelFitsTheFootprint() throws {
+        let model = try XCTUnwrap(try Hangar.model(modelled(door: -1)))
+        let ps = model.mesh.vertices.map(\.position)
+        XCTAssertLessThanOrEqual(ps.map { abs($0.x) }.max()!, 14.05)
+        XCTAssertLessThanOrEqual(ps.map { abs($0.y) }.max()!, 18.05)
+        XCTAssertGreaterThan(ps.map { abs($0.x) }.max()!, 13.5)
+        XCTAssertGreaterThan(ps.map { abs($0.y) }.max()!, 17.5)
+        let bottom = ps.map(\.z).min()!, top = ps.map(\.z).max()!
+        XCTAssertLessThan(bottom, -0.3)
+        XCTAssertGreaterThan(bottom, -0.6)
+        let shape = Hangar.modelShape
+        XCTAssertEqual(Double(top), shape.eaves + shape.rise, accuracy: 0.2)
+        XCTAssertLessThan(model.mesh.triangleCount, 60_000)
+    }
+
+    /// Its door (the model's front, +v) is turned to the hangar's door side; walls fend the
+    /// walker off all round but the door, which is as wide as `modelShape` says.
+    func testModelDoorFacesTheDoorSideAndIsOpen() throws {
+        for door in [-1.0, 1.0] {
+            let model = try XCTUnwrap(try Hangar.model(modelled(door: door)))
+            let boxes = model.boxes
+            XCTAssertEqual(boxes.count, 5)
+            func blocked(_ u: Double, _ v: Double) -> Bool {
+                boxes.contains { u > $0.lo.x - 0.2 && u < $0.hi.x + 0.2 && v > $0.lo.y - 0.2 && v < $0.hi.y + 0.2 }
+            }
+            // Both side walls, the back wall, and either side of the door.
+            XCTAssertTrue(blocked(13.8, 0))
+            XCTAssertTrue(blocked(-13.8, 4))
+            XCTAssertTrue(blocked(2, -door * 17.8))
+            XCTAssertTrue(blocked(-11, door * 17.6))
+            XCTAssertTrue(blocked(11, door * 17.6))
+            // The door and the floor inside are free.
+            XCTAssertFalse(blocked(0, door * 17.6))
+            XCTAssertFalse(blocked(-5, door * 17.6))
+            XCTAssertFalse(blocked(0, 0))
+            // The door's width between the stubs.
+            let stubs = boxes.filter { door * ($0.lo.y + $0.hi.y) / 2 > 15 && $0.hi.x - $0.lo.x < 20 }
+            XCTAssertEqual(stubs.count, 2)
+            let gap = stubs.map(\.lo.x).max()! - stubs.map(\.hi.x).min()!
+            XCTAssertEqual(gap, Hangar.modelShape.doorWidth, accuracy: 0.1)
+            // Walls as tall as the eaves.
+            XCTAssertTrue(boxes.allSatisfy { $0.top > Hangar.modelShape.eaves - 0.1 })
+        }
+    }
+
+    /// Turned half round, the textured walls keep their texture coordinates and their
+    /// outward normals turn with them.
+    func testModelTurnedHalfRound() throws {
+        let a = try XCTUnwrap(try Hangar.model(modelled(door: 1)))
+        let b = try XCTUnwrap(try Hangar.model(modelled(door: -1)))
+        XCTAssertEqual(a.mesh.vertices.count, b.mesh.vertices.count)
+        for k in stride(from: 0, to: a.mesh.vertices.count, by: 997) {
+            let p = a.mesh.vertices[k], q = b.mesh.vertices[k]
+            XCTAssertEqual(q.position, SIMD3(-p.position.x, -p.position.y, p.position.z))
+            XCTAssertEqual(q.normal, SIMD3(-p.normal.x, -p.normal.y, p.normal.z))
+            XCTAssertEqual(q.texcoord, p.texcoord)
+        }
+    }
 }

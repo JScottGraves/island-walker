@@ -60,11 +60,13 @@ final class BuildingRenderer {
             let m: BuildingMesh
             var setOffset = 0
             var cutoffs: [Float?] = []
-            if let hangar = Hangar(s) {
+            if let hangar = Hangar(s), s.properties["model"] == nil {
                 m = hangar.mesh()
             } else {
                 do {
-                    guard let model = try StructureModel(s), let name = s.properties["model"] else { continue }
+                    // A hangar from a model is turned so its door faces the hangar's door side.
+                    guard let model = try Hangar.model(s) ?? StructureModel(s), let name = s.properties["model"]
+                    else { continue }
                     m = model.mesh
                     if !model.textureSets.isEmpty {
                         if let base = setBase[name] { setOffset = base } else {

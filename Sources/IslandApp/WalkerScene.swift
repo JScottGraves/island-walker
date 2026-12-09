@@ -23,13 +23,13 @@ final class WalkerScene {
         self.renderer = renderer
         var walls: [WallSegment] = [], boxes: [ColliderBox] = []
         for s in structures {
-            if let hangar = Hangar(s) {
+            if let hangar = Hangar(s), s.properties["model"] == nil {
                 let top = s.elevation + hangar.eaves + hangar.rise
                 for w in hangar.walls() {
                     let a = s.world(u: w.a.x, v: w.a.y), b = s.world(u: w.b.x, v: w.b.y)
                     walls.append(WallSegment(a: SIMD2(a.x, a.y), b: SIMD2(b.x, b.y), halfThickness: w.halfThickness, top: top))
                 }
-            } else if let model = try? StructureModel(s) {
+            } else if let model = (try? Hangar.model(s)) ?? (try? StructureModel(s)) {
                 let axis = SIMD2(s.axis.x, s.axis.y)
                 for c in model.boxes {
                     let mid = (c.lo + c.hi) / 2

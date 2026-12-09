@@ -8,7 +8,9 @@ a caged incandescent safety light over its door) the second.
 The wheel chocks and tow bar (`models/chocks_towbar.py`) are the first loose props: left on the
 concrete in front of the hangar's door, flat on the floor, with no colliders.
 The wheeled fire extinguisher cart by the floodlight pole (`models/extinguisher_cart.py`) is
-the first prop generated in Meshy and baked down to a prop's budget (below).
+the first prop generated in Meshy and baked down to a prop's budget (below). The hangar itself
+(`models/hangar.py`) is the first building from Meshy: it replaces the hangar built in code,
+which stays as the fallback.
 
 ```
 models/NAME.blend ──(models/export.py)──▶ Sources/IslandCore/Models/NAME.glb
@@ -54,7 +56,7 @@ structures.json: { kind, x, y, heading,         ▼
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
-| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). |
+| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 44,500 (24k decimated outside, doubled by its inside, long edges split). |
 
 ## Textures
 
@@ -148,6 +150,71 @@ Notes for the next Meshy prop (friction worth fixing in the pipeline):
 - **Live Blender.** The modelling ran in background Blender, not live through the MCP server,
   because the open Blender held unsaved work (walker parts); a second Blender instance can't
   take the MCP server's port.
+
+### A Meshy building: the hangar
+
+The airfield's hangar is Meshy's too (`models/hangar.py`, Meshy's .glb kept whole as
+`~/JScottGraves/meshy/hangar-meshy.blend`): whitewashed, rust-streaked block walls with
+pilasters, a rusty corrugated barrel roof on a frame with whole panels of sheets gone (real
+openings: sun and floodlight come in through them), a gable clad in iron sheeting over a wide
+door with a rusty sliding leaf pushed aside at each end. 3.96M triangles, three 2048² maps,
+128 MB as downloaded.
+
+    blender -b --factory-startup --python models/hangar.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/hangar-meshy.blend
+    blender -b --factory-startup --python models/hangar.py -- ~/JScottGraves/meshy/hangar-meshy.blend
+
+The second line (about a minute on the CPU) merges the seam-split vertices, fits the box to the
+hangar's 28 × 36 m footprint (Meshy's own box is 1.458 × 1.903 × 0.759: span to depth 0.766
+against the footprint's 0.778, so the plan scales by 19.2 and 18.9) and its height by 0.85 of
+that (`SQUASH`, the most a building takes before its block courses look squashed): Meshy's
+walls stand tall, so the hangar is 7.34 m to the eaves and 12.3 m to the ridge, where the one
+built in code was 4.8 and 10.8 (fitting that ridge would have squashed it by a quarter). Then:
+
+- **Door.** Meshy closed the opening with a flat panel painted as the block wall behind it.
+  The front wall's faces are bisected along the painted opening (`DOOR_HALF`, `DOOR_TOP`, read
+  off an orthographic front view) and the panel taken out, with the kerb Meshy ran across it:
+  14.13 × 6.21 m between the two leaves (the code's door was 25.6 × 5, its leaves inside the
+  opening). Taking out the leaves too would give the full width.
+- **Floor and footing.** The import's floor faces up into the shell: everything below 0.35 m
+  inside the walls goes (the floor and a kerb round its edge), the open bottom edge is brought
+  down to the floor and carried 0.5 m below it. The floor is the hangar's concrete zone.
+- **UVs.** Smart UV Project broke the decimated corrugations into thousands of slivers (the
+  walls got a tenth of the atlas). `unwrap()` projects instead, in metres: the roof unrolled
+  round its arch as one sheet, everything else onto the plane its normal is nearest (walls,
+  gables, pilasters, the cornice), then packs the islands. Classify the roof by place, not by
+  normal: the corrugations tilt its normals far along the depth.
+- **Shading.** The walls are flat shaded: the decimated walls' big triangles meet slivers at
+  shallow creases, and smooth normals shaded whole triangles light or dark. Set it before the
+  normal bake (it's baked against the low mesh's own normals). The roof stays smooth.
+- **Inside.** A Solidify inwards (0.25 m; a vertex group thins the roof to 7.5 cm): the inside
+  faces carry the outside's UVs and maps (the block walls' whitewash, the roof's rust, the
+  sheeting and the leaves seen from behind), the cut edges are `block` round the door and the
+  footing and `steel` round the roof's openings. Even offset threw spikes kilometres out at
+  sliver corners: it's off.
+- **Long edges.** Collapse decimation leaves slivers running the length of a wall or round the
+  arch. Their bounding boxes span the building, so every ray traced inside it tested hundreds:
+  `split_long()` splits every edge over 2.5 m (24k → 44.5k triangles), which took the sun's
+  rays inside from 12 ms to 9 ms. Splitting to 1.2 m (123k) bought little more: the rest is
+  sunlight and lamplight really reaching more of the floor through the open roof and the door.
+- **Colliders.** `COL_wall_left/right/back` and `COL_door_left/right`, each its own 0.7 m box
+  from the footing to the eaves: the walker walks in between the door boxes.
+
+In the engine the structure keeps its kind, `hangar`, and its properties, now with
+`model: hangar` (`Airstrip.Params.hangarModel`; nil builds the old one) and the model's shape
+(`Hangar.modelShape`: eaves 7.34, rise 5.03, door 14.13 × 6.21), so the shelter under the
+roof, the shack, tank, floodlight and chocks placed round it, and the views all fit what's
+drawn. `Hangar.model(s)` turns the model half round when the door faces −v (the model's front
+is +v). BuildingRenderer draws it and traces it like any model; the walker's walls are its
+collider boxes (`tp-hangar-door` looks for the gap between them).
+
+The .glb is 7.1 MB: 3.6 MB of JPEG (three 2048² maps, `models/textures/hangar-*.jpg`), the
+rest 44.5k triangles. Cost, medians of three runs at 2560×1440, the code's hangar / Meshy's (the
+same bundle with the hangar's properties put back): `hangar` 14.7 / 15.1 ms by day, 16.7 / 17.6
+at night; `hangar-inside` 14.5 / 20.0 and 18.8 / **26.0** (the one view over 25 ms: the
+floodlight's light comes in through the door and the open roof, 14 ms of lamp rays against 7);
+`floodlight-apron` 16.2 / 17.4 and 17.4 / 19.1; `airstrip` 13.4 / 13.5 and 13.5 / 13.5;
+`tp-hangar-door` 17.4 / 22.6 and 18.8 / 21.0 (now stood in the door's real gap, looking down
+the whole hall).
 
 To try a model from elsewhere without placing it, point `ISLAND_SAMPLE_MODELS` at a folder of
 .glb files and run the tests: `ModelTexturesTests.testSampleModels` loads each and decodes

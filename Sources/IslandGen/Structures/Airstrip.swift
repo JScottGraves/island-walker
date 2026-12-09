@@ -49,6 +49,10 @@ public struct Airstrip: StructureKind {
         public var hangarDepth = 36.0
         public var hangarSetback = 8.0
         public var hangarEndMargin = 18.0
+        /// The hangar's model (Models/NAME.glb: Meshy's block hangar, models/hangar.py), drawn
+        /// in place of the one built in code; its shape is Hangar.modelShape. nil for the
+        /// procedural hangar (Hangar.mesh()).
+        public var hangarModel: String? = "hangar"
         /// The fuel farm (a Blender model, Models/NAME.glb): in the apron's corner beside the
         /// hangar, between it and the apron's end, this far from its wall, the back of its dike
         /// in line with the hangar's back wall and its dispenser facing the runway. nil for none.
@@ -372,6 +376,12 @@ public struct Airstrip: StructureKind {
         let (x, y) = apron.world(u: along, v: across)
         // The door faces the runway: towards −v on a +v apron.
         let door = -side
+        var shape = (eaves: 4.8, rise: 6.0, doorWidth: p.hangarSpan - 2.4, doorHeight: 5.0)
+        var model: [String: String] = [:]
+        if let name = p.hangarModel {
+            shape = Hangar.modelShape
+            model["model"] = name
+        }
         return [Structure(id: "hangar", kind: "hangar", x: x, y: y, heading: runway.heading,
                           elevation: runway.gradeHeight(u: u), slope: runway.slope,
                           zones: [StructureZone(name: "hangar floor", halfLength: p.hangarSpan / 2,
@@ -383,12 +393,12 @@ public struct Airstrip: StructureKind {
                             "upkeep": "0.8",
                             "span": String(format: "%.1f", p.hangarSpan),
                             "depth": String(format: "%.1f", p.hangarDepth),
-                            "eaves": "4.8",
-                            "rise": "6.0",
+                            "eaves": String(format: "%.2f", shape.eaves),
+                            "rise": String(format: "%.2f", shape.rise),
                             "door": String(format: "%.0f", door),
-                            "doorWidth": String(format: "%.1f", p.hangarSpan - 2.4),
-                            "doorHeight": "5.0",
-                          ])]
+                            "doorWidth": String(format: "%.2f", shape.doorWidth),
+                            "doorHeight": String(format: "%.2f", shape.doorHeight),
+                          ].merging(model) { a, _ in a })]
     }
 
     /// The best site under `rules`, or nil when none passes them.
