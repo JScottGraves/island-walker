@@ -4,24 +4,42 @@ import simd
 import IslandCore
 
 /// The structures that stand up off the ground (IslandCore Buildings: the airfield's hangar,
-/// and every structure that names a model made in Blender, StructureModel), built once at load into one world-space mesh. Drawn after the terrain in the
+/// and every structure that names a model made in Blender, StructureModel), built once at load into one world-space mesh,
+/// textured models' maps in ModelTextures. Drawn after the terrain in the
 /// depth prepass (writing the surface the sun rays trace from) and shaded with equal depth
 /// like the trees; with ray tracing, `sunShadow` also traces each pixel near them against
 /// their own acceleration structure, so they shade the ground, each other and themselves
 /// (the sun through the door and the gaps in the roof).
 final class BuildingRenderer {
     /// One vertex as BuildingVertex in MSL: world position and material, normal and packed
-    /// paint colour, pattern coordinates and height above the floor. Positions first, for the acceleration structure.
+    /// paint colour, pattern coordinates and height above the floor, and for textured models
+    /// their texture coordinates and texture set (−1 for the rest). Positions first, for the
+    /// acceleration structure.
     struct Vertex {
         var position: SIMD4<Float>
         var normal: SIMD4<Float>
         var pattern: SIMD4<Float>
+        var surface = SIMD4<Float>(0, 0, -1, 0)
+    }
+
+    /// The world-space mesh of every building, with the textured models' maps; triangles of
+    /// MASK materials (cut out by their alpha) last, from `maskedFrom` (an index into
+    /// `indices`).
+    struct Mesh {
+        var vertices: [Vertex]
+        var indices: [UInt32]
+        var textures: ModelTextures.Library
+        var maskedFrom: Int
     }
 
     let vertices: MTLBuffer
     let indices: MTLBuffer
     let indexCount: Int
+    /// Indices from here on are MASK materials' triangles, drawn in the prepass with a cut out.
+    let maskedFrom: Int
+    let textures: ModelTextures
     let prepassPipeline: MTLRenderPipelineState
+    let maskedPrepassPipeline: MTLRenderPipelineState?
     let shadePipeline: MTLRenderPipelineState
     let shadeDepthState: MTLDepthStencilState
     /// Their triangles for the sun rays (nil without ray tracing), relative to `accelOrigin`
@@ -33,16 +51,28 @@ final class BuildingRenderer {
     private let accelVertices: MTLBuffer?
 
     /// World-space triangles of every building among `structures`, or nil when there are none.
-    static func mesh(_ structures: [Structure]) -> (vertices: [Vertex], indices: [UInt32])? {
-        var vertices: [Vertex] = [], indices: [UInt32] = []
+    static func mesh(_ structures: [Structure]) -> Mesh? {
+        var vertices: [Vertex] = [], indices: [UInt32] = [], masked: [UInt32] = []
+        var library = ModelTextures.Library()
+        // Each model's sets join the library once, however many structures stand from it.
+        var setBase: [String: Int] = [:]
         for s in structures {
             let m: BuildingMesh
+            var setOffset = 0
+            var cutoffs: [Float?] = []
             if let hangar = Hangar(s) {
                 m = hangar.mesh()
             } else {
                 do {
-                    guard let model = try StructureModel(s) else { continue }
+                    guard let model = try StructureModel(s), let name = s.properties["model"] else { continue }
                     m = model.mesh
+                    if !model.textureSets.isEmpty {
+                        if let base = setBase[name] { setOffset = base } else {
+                            setOffset = library.add(model)
+                            setBase[name] = setOffset
+                        }
+                    }
+                    cutoffs = model.textureSets.map(\.alphaCutoff)
                 } catch {
                     print("structure \(s.id): can't load its model: \(error)")
                     continue
@@ -56,14 +86,22 @@ final class BuildingRenderer {
                 // +u along the axis, +v to its right: (ay, −ax).
                 let nx = Double(v.normal.x) * axis.x + Double(v.normal.y) * axis.y
                 let ny = Double(v.normal.x) * axis.y - Double(v.normal.y) * axis.x
+                let set = v.textureSet >= 0 ? Float(v.textureSet + setOffset) : -1
                 vertices.append(Vertex(position: SIMD4(Float(p.x), Float(p.y), Float(s.elevation) + v.position.z,
                                                        Float(v.material.rawValue)),
                                        normal: SIMD4(Float(nx), Float(ny), v.normal.z, packColour(v.colour)),
-                                       pattern: SIMD4(v.uv.x, v.uv.y, v.position.z, 0)))
+                                       pattern: SIMD4(v.uv.x, v.uv.y, v.position.z, 0),
+                                       surface: SIMD4(v.texcoord.x, v.texcoord.y, set, 0)))
             }
-            indices += m.indices.map { $0 + base }
+            for t in stride(from: 0, to: m.indices.count - 2, by: 3) {
+                let tri = m.indices[t..<(t + 3)].map { $0 + base }
+                let v = m.vertices[Int(m.indices[t])]
+                let cut = v.textureSet >= 0 && v.textureSet < cutoffs.count && cutoffs[v.textureSet] != nil
+                if cut { masked += tri } else { indices += tri }
+            }
         }
-        return vertices.isEmpty ? nil : (vertices, indices)
+        return vertices.isEmpty ? nil : Mesh(vertices: vertices, indices: indices + masked, textures: library,
+                                             maskedFrom: indices.count)
     }
 
     /// A paint colour as one float, 8 bits a channel (whole numbers below 2²⁴ are exact).
@@ -88,6 +126,8 @@ final class BuildingRenderer {
         vertices = vb
         indices = ib
         indexCount = mesh.indices.count
+        maskedFrom = mesh.maskedFrom
+        textures = try ModelTextures(device: device, queue: queue, library: mesh.textures)
 
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name: "buildingVertex")
@@ -100,6 +140,12 @@ final class BuildingRenderer {
             desc.colorAttachments[0].pixelFormat = .invalid
         }
         prepassPipeline = try device.makeRenderPipelineState(descriptor: desc)
+        if mesh.maskedFrom < mesh.indices.count {
+            desc.fragmentFunction = library.makeFunction(name: rayTraced ? "buildingSurfaceMasked" : "buildingMasked")
+            maskedPrepassPipeline = try device.makeRenderPipelineState(descriptor: desc)
+        } else {
+            maskedPrepassPipeline = nil
+        }
         desc.fragmentFunction = try library.makeFunction(name: "buildingFragment", constantValues: constants)
         desc.colorAttachments[0].pixelFormat = colorFormat
         shadePipeline = try device.makeRenderPipelineState(descriptor: desc)
@@ -136,16 +182,23 @@ final class BuildingRenderer {
         return SIMD3(Float(s.x.rounded()), Float(s.y.rounded()), Float(s.elevation.rounded()))
     }
 
-    private func draw(_ enc: MTLRenderCommandEncoder) {
+    private func draw(_ enc: MTLRenderCommandEncoder, _ range: Range<Int>) {
+        guard !range.isEmpty else { return }
         enc.setVertexBuffer(vertices, offset: 0, index: 2)
-        enc.drawIndexedPrimitives(type: .triangle, indexCount: indexCount, indexType: .uint32, indexBuffer: indices,
-                                  indexBufferOffset: 0)
+        enc.drawIndexedPrimitives(type: .triangle, indexCount: range.count, indexType: .uint32, indexBuffer: indices,
+                                  indexBufferOffset: range.lowerBound * 4)
     }
 
-    /// In the depth prepass, after the terrain (same depth state and uniforms).
+    /// In the depth prepass, after the terrain (same depth state and uniforms): MASK
+    /// materials' triangles after the rest, cut out by their alpha.
     func drawPrepass(_ enc: MTLRenderCommandEncoder) {
         enc.setRenderPipelineState(prepassPipeline)
-        draw(enc)
+        draw(enc, 0..<maskedFrom)
+        if let maskedPrepassPipeline {
+            enc.setRenderPipelineState(maskedPrepassPipeline)
+            textures.bindForMask(enc)
+            draw(enc, maskedFrom..<indexCount)
+        }
     }
 
     /// In the shading pass, after the terrain, whose fragment textures (sky view, clouds,
@@ -156,7 +209,8 @@ final class BuildingRenderer {
         enc.setDepthStencilState(shadeDepthState)
         enc.setFragmentTexture(skyVisibility, index: 8)
         enc.setFragmentTexture(horizons, index: 9)
-        draw(enc)
+        textures.bind(enc)
+        draw(enc, 0..<indexCount)
     }
 }
 #endif

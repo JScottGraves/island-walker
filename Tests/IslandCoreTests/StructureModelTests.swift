@@ -398,7 +398,7 @@ final class StructureModelTests: XCTestCase {
     }
 
     /// The arms are one Meshy arm cut at the elbow, wrist and knuckles, each piece laid on its
-    /// old bone, and mirrored for the right: old pivots and parents, Meshy colours.
+    /// old bone, and mirrored for the right: old pivots and parents, Meshy's textures.
     func testRobotMacaqueMeshyArms() throws {
         let model = try StructureModel.named("robot-macaque")
         for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
@@ -411,7 +411,7 @@ final class StructureModelTests: XCTestCase {
                 XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
                 XCTAssertEqual(part.parent, parent, part.name)
                 let vertices = model.mesh.vertices[part.vertices]
-                XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(part.name): dark frame")
+                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" || name == "fingers" ? "arm" : "leg")", part.name)
                 // Nothing below the ground in the rest pose.
                 XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
             }
@@ -431,7 +431,7 @@ final class StructureModelTests: XCTestCase {
     }
 
     /// The legs are one Meshy hind leg cut at the knee, ankle and toes, each piece on its old
-    /// bone, and mirrored: old pivots and parents, Meshy colours, the sole flat on the ground
+    /// bone, and mirrored: old pivots and parents, Meshy's textures, the sole flat on the ground
     /// (its underside facing down) and the big toe on the inner side.
     /// The chest's neck socket is capped: no hollow ring shows behind the head.
     func testRobotMacaqueMeshyNeckCapped() throws {
@@ -454,7 +454,7 @@ final class StructureModelTests: XCTestCase {
                 XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
                 XCTAssertEqual(part.parent, parent, part.name)
                 let vertices = model.mesh.vertices[part.vertices]
-                XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(part.name): dark frame")
+                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" || name == "fingers" ? "arm" : "leg")", part.name)
                 XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
             }
             let foot = try XCTUnwrap(model.parts.first { $0.name == side + "foot" })
@@ -476,8 +476,7 @@ final class StructureModelTests: XCTestCase {
     }
 
     /// The torso is the Meshy-generated one, cut at the old joints into pelvis, abdomen and
-    /// chest: each its old pivot and parent, each in the Meshy flat colours (yellow plates and
-    /// the darker gunmetal frame that only the Meshy parts use).
+    /// chest: each its old pivot and parent, each drawn from Meshy's own textures.
     func testRobotMacaqueMeshyTorso() throws {
         let model = try StructureModel.named("robot-macaque")
         for (name, pivot, parent) in [("pelvis", SIMD3<Float>(0, 0.27, 0.82), nil),
@@ -487,8 +486,26 @@ final class StructureModelTests: XCTestCase {
             XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-4, name)
             XCTAssertEqual(part.parent, parent, name)
             let vertices = model.mesh.vertices[part.vertices]
-            XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(name): dark frame")
-            XCTAssertTrue(vertices.contains { $0.material == .paint && $0.colour.x > 0.7 && $0.colour.z < 0.1 }, "\(name): yellow")
+            XCTAssertTexturedBy(model, vertices, "meshy_torso", name)
         }
     }
+}
+
+/// A part drawn from its Meshy group's textures (models/meshy_textures.py): nearly all of its
+/// vertices textured by the set named `set`, which reads base colour, normal and metal-rough maps.
+func XCTAssertTexturedBy(_ model: StructureModel, _ vertices: ArraySlice<BuildingMesh.Vertex>, _ set: String,
+                         _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+    let textured = vertices.filter { $0.material == .textured }
+    XCTAssertGreaterThan(Double(textured.count) / Double(max(vertices.count, 1)), 0.9, "\(name): textured", file: file, line: line)
+    let sets = Set(textured.map(\.textureSet))
+    XCTAssertEqual(sets.map { model.textureSets[$0].name }, [set], name, file: file, line: line)
+    if let k = sets.first {
+        let s = model.textureSets[k]
+        XCTAssertNotNil(s.baseColor, name, file: file, line: line)
+        XCTAssertNotNil(s.normal, name, file: file, line: line)
+        XCTAssertNotNil(s.metallicRoughness, name, file: file, line: line)
+    }
+    // Texture coordinates inside Meshy's atlas.
+    XCTAssertTrue(textured.allSatisfy { $0.texcoord.x >= -0.01 && $0.texcoord.x <= 1.01 && $0.texcoord.y >= -0.01 && $0.texcoord.y <= 1.01 },
+                  name, file: file, line: line)
 }

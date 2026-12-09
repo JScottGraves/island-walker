@@ -51,9 +51,9 @@ final class WalkerShadowTests: XCTestCase {
         XCTAssertGreaterThan(mesh.count, 18_000 * 3)
         XCTAssertTrue(mesh.allSatisfy { Int($0.pattern.w) >= 0 && Int($0.pattern.w) < parts })
         let materials = Set(mesh.map { Int($0.position.w) })
-        // Painted (yellow, gunmetal, black stencils, red labels), stainless, rusted steel frame,
-        // rubber, the eyes' indicator LEDs and their lenses.
-        XCTAssertEqual(materials, [10, 11, 4, 7, 12, 13])
+        // Meshy's textures (14) on the Meshy parts; painted (gunmetal round the eyes, the neck
+        // cap), stainless, rusted steel frame, rubber, the eyes' indicator LEDs and their lenses.
+        XCTAssertEqual(materials, [14, 10, 11, 4, 7, 12, 13])
         // Standing on its feet, facing +y: toes at the ground, the head forward and highest
         // (the Meshy head's round crown).
         let z = mesh.map { $0.position.z }
@@ -70,11 +70,13 @@ final class WalkerShadowTests: XCTestCase {
         // Lens glass only in the eyes: black stencils elsewhere are paint.
         let lens = mesh.filter { $0.position.w == 13 }
         XCTAssertGreaterThan(Double(lens.map { $0.position.y }.min() ?? 0), 0.6, "the lenses are in the eyes")
-        // Construction yellow over a dark frame: the Meshy parts are about a third yellow by
-        // area (their frames gunmetal), the old legs mostly yellow.
-        let paint = mesh.filter { $0.position.w == 10 }.map { BuildingRenderer.unpackColour($0.normal.w) }
-        let yellow = paint.filter { $0.x > 0.7 && $0.y > 0.4 && $0.y < 0.8 && $0.z < 0.1 }
-        XCTAssertGreaterThan(Double(yellow.count) / Double(paint.count), 0.22)
+        // Nearly all of it drawn from Meshy's textures: head, torso, arm and leg, the mirrored
+        // limbs sharing theirs; every textured vertex names a set.
+        let textured = mesh.filter { $0.position.w == 14 }
+        XCTAssertGreaterThan(Double(textured.count) / Double(mesh.count), 0.9)
+        XCTAssertTrue(textured.allSatisfy { $0.surface.z >= 0 && Int($0.surface.z) < WalkerBodyRenderer.model.textures.sets.count })
+        XCTAssertEqual(Set(WalkerBodyRenderer.model.textures.sets.map(\.name)), ["meshy_head", "meshy_torso", "meshy_arm", "meshy_leg"])
+        XCTAssertTrue(mesh.filter { $0.position.w != 14 }.allSatisfy { $0.surface.z == -1 })
         let rest = WalkerBodyPose(position: SIMD3(3, 4, 5), heading: 0.3)
         var same = rest
         same.parts = Array(repeating: matrix_identity_double4x4, count: parts)

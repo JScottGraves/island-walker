@@ -8,6 +8,7 @@ struct BuildingVertex {
     float4 position;    // world xyz (m), material code
     float4 normal;      // world normal, packed paint colour (8 bits a channel)
     float4 pattern;     // the material's pattern coordinates (m), height above the floor (m)
+    float4 surface;     // textured: glTF texture coordinates, texture set (−1: none); spare
 };
 
 struct BuildingOut {
@@ -19,11 +20,13 @@ struct BuildingOut {
     float3 tint [[flat]];   // paint colour
     int material [[flat]];
     int walker [[flat]];    // 1 on the walker's body (WalkerBodyRenderer)
+    float2 uv0;             // textured: the maps' texture coordinates
+    int textureSet [[flat]];
 };
 
 constant int kBlock = 0, kRoofIron = 1, kCladding = 2, kCastConcrete = 3, kSteel = 4, kPaint = 5, kGalvanised = 6,
              kRubber = 7, kSolar = 8, kLamp = 9, kWalker = 10, kStainless = 11, kWalkerLight = 12,
-             kWalkerLens = 13;
+             kWalkerLens = 13, kTextured = 14;
 
 vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
                                   constant Uniforms &u [[buffer(1)]],
@@ -38,6 +41,8 @@ vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
     o.pattern = v.pattern.xyz;
     o.material = int(v.position.w);
     o.walker = 0;
+    o.uv0 = v.surface.xy;
+    o.textureSet = int(v.surface.z);
     uint c = uint(v.normal.w);
     o.tint = float3(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u)) * (1.0 / 255.0);
     return o;
@@ -54,13 +59,162 @@ float3 buildingFacingNormal(BuildingOut in) {
 // The rays leave along the triangle's own normal, not the smoothed one: on a round pipe or
 // tank shell the smoothed normal leans over the next facet, which then shadows the pixel in
 // stripes. Turned towards the eye like the shading normal.
-fragment uint4 buildingSurface(BuildingOut in [[stage_in]]) {
+uint4 buildingSurfaceTexel(BuildingOut in) {
     float3 n = cross(dfdx(in.relative), dfdy(in.relative));
     n = dot(n, n) > 1e-20 ? normalize(n) : buildingFacingNormal(in);
     if (dot(n, -in.relative) < 0.0) n = -n;
     float3 p = in.world;
     return uint4(as_type<uint>(p.x), as_type<uint>(p.y), as_type<uint>(p.z),
                  pack_float_to_snorm2x16(octEncode(n)) & ~(kTreeSurface | kImpostorSurface));
+}
+
+fragment uint4 buildingSurface(BuildingOut in [[stage_in]]) { return buildingSurfaceTexel(in); }
+
+// ---- Textured models (ModelTextures): glTF metallic-roughness materials ----
+struct TextureSetGPU {
+    float4 baseColorFactor;
+    float4 emissive;        // rgb: factor × strength; w: the normal map's scale
+    float4 params;          // metallic, roughness, occlusion strength, alpha cutoff (−1: opaque)
+    int4 layers;            // base colour, normal, metal-rough, occlusion (−1: none)
+    int4 layers2;           // emissive
+};
+
+// An emissive map's white, in the renderer's radiance: as bright as the walker's LEDs.
+constant float kTexturedEmission = 4.0;
+
+constexpr sampler kModelMapSampler(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
+
+// MASK materials, cut out where their alpha is under the cutoff: in the depth prepass, so the
+// shading pass's equal depth test leaves the holes to what's behind.
+bool texturedCutOut(BuildingOut in, texture2d_array<float> baseColor, const device TextureSetGPU *sets) {
+    gradient2d g(dfdx(in.uv0), dfdy(in.uv0));
+    if (in.material != kTextured || in.textureSet < 0) return false;
+    TextureSetGPU s = sets[in.textureSet];
+    if (s.params.w < 0.0) return false;
+    float a = s.baseColorFactor.a;
+    if (s.layers.x >= 0) a *= baseColor.sample(kModelMapSampler, in.uv0, uint(s.layers.x), g).a;
+    return a < s.params.w;
+}
+
+fragment uint4 buildingSurfaceMasked(BuildingOut in [[stage_in]],
+                                     texture2d_array<float> baseColor [[texture(24)]],
+                                     const device TextureSetGPU *sets [[buffer(16)]]) {
+    uint4 texel = buildingSurfaceTexel(in);
+    if (texturedCutOut(in, baseColor, sets)) discard_fragment();
+    return texel;
+}
+
+fragment void buildingMasked(BuildingOut in [[stage_in]],
+                             texture2d_array<float> baseColor [[texture(24)]],
+                             const device TextureSetGPU *sets [[buffer(16)]]) {
+    if (texturedCutOut(in, baseColor, sets)) discard_fragment();
+}
+
+// A textured surface at a pixel: base colour, shading normal (tangent-space map on a frame
+// from the screen derivatives of the position and texture coordinates), metal, roughness,
+// occlusion and emission.
+struct TexturedSurface {
+    float3 base;
+    float3 normal;
+    float metallic;
+    float roughness;
+    float occlusion;
+    float3 emissive;
+};
+
+// The derivatives come from the caller, taken where every pixel of the quad runs (the maps are
+// sampled with them: this runs only on textured pixels).
+TexturedSurface texturedSurface(BuildingOut in, float3 n, float3 dp1, float3 dp2, float2 duv1, float2 duv2,
+                                const device TextureSetGPU *sets,
+                                texture2d_array<float> baseColor, texture2d_array<float> normalMap,
+                                texture2d_array<float> metalRough, texture2d_array<float> occlusionMap,
+                                texture2d_array<float> emissiveMap) {
+    TextureSetGPU s = sets[max(in.textureSet, 0)];
+    float2 uv = in.uv0;
+    gradient2d g(duv1, duv2);
+    TexturedSurface t;
+    float4 base = s.baseColorFactor;
+    if (s.layers.x >= 0) base *= baseColor.sample(kModelMapSampler, uv, uint(s.layers.x), g);
+    t.base = saturate(base.rgb);
+    t.normal = n;
+    if (s.layers.y >= 0) {
+        // The frame: T and B along the gradients of u and v on the surface (camera-relative
+        // positions keep their precision), signed so a mirrored or back-facing triangle
+        // turns them with it.
+        float3 perp2 = cross(dp2, n), perp1 = cross(n, dp1);
+        float3 T = perp2 * duv1.x + perp1 * duv2.x;
+        float3 B = perp2 * duv1.y + perp1 * duv2.y;
+        float d = dot(n, cross(dp1, dp2));
+        float len2 = max(dot(T, T), dot(B, B));
+        if (len2 > 1e-30) {
+            float scale = (d < 0.0 ? -1.0 : 1.0) * rsqrt(len2);
+            T *= scale;
+            B *= scale;
+            float3 m = normalMap.sample(kModelMapSampler, uv, uint(s.layers.y), g).xyz * 2.0 - 1.0;
+            m.xy *= s.emissive.w;
+            // glTF's maps are +Y up the image, and v runs down it.
+            float3 mapped = T * m.x - B * m.y + n * max(m.z, 1e-3);
+            if (dot(mapped, mapped) > 1e-12) t.normal = normalize(mapped);
+        }
+    }
+    t.metallic = s.params.x;
+    t.roughness = s.params.y;
+    if (s.layers.z >= 0) {
+        float4 mr = metalRough.sample(kModelMapSampler, uv, uint(s.layers.z), g);
+        t.roughness *= mr.g;
+        t.metallic *= mr.b;
+    }
+    t.metallic = saturate(t.metallic);
+    t.roughness = clamp(t.roughness, 0.045, 1.0);
+    t.occlusion = 1.0;
+    if (s.layers.w >= 0) {
+        float ao = occlusionMap.sample(kModelMapSampler, uv, uint(s.layers.w), g).r;
+        t.occlusion = 1.0 + s.params.z * (ao - 1.0);
+    }
+    t.emissive = s.emissive.rgb;
+    if (s.layers2.x >= 0) t.emissive *= emissiveMap.sample(kModelMapSampler, uv, uint(s.layers2.x), g).rgb;
+    return t;
+}
+
+// The split-sum's environment term, fitted (Karis, mobile): scale and bias on F0.
+float2 texturedEnvBRDF(float roughness, float nv) {
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    return float2(-1.04, 1.04) * a004 + r.zw;
+}
+
+// Glossy reflection on a textured surface: the sun through GGX (Smith visibility, Schlick
+// Fresnel), scaled like the diffuse (sunRadiance is irradiance over π), and the sky along the
+// reflected ray, blurred towards its irradiance as the surface roughens, through the
+// environment term and what of the sky the surface sees.
+float3 texturedSpecular(constant Uniforms &u, texture2d<float> skyView, TexturedSurface t, float3 v, float3 l,
+                        float sunVisibility, float skySeen) {
+    float3 n = t.normal;
+    float3 f0 = mix(float3(0.04), t.base, t.metallic);
+    float nv = max(dot(n, v), 1e-3);
+    float3 color = float3(0.0);
+    float nl = dot(n, l);
+    if (nl > 0.0 && sunVisibility > 0.0) {
+        float3 h = normalize(l + v);
+        float nh = saturate(dot(n, h)), vh = saturate(dot(v, h));
+        float a = t.roughness * t.roughness, a2 = a * a;
+        float dd = nh * nh * (a2 - 1.0) + 1.0;
+        float D = a2 / (M_PI_F * dd * dd);
+        float k = a * 0.5;
+        float V = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+        float3 F = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+        color += u.sunRadiance * (M_PI_F * D * V * nl * sunVisibility) * F;
+    }
+    float3 r = reflect(-v, n);
+    float blur = saturate(t.roughness * t.roughness * 1.5);
+    float3 sky = mix(skyAbove(skyView, r), skyIrradiance(u, r), blur);
+    float2 env = texturedEnvBRDF(t.roughness, nv);
+    // Rays going under the horizon see the ground, not the sky: let the horizon cut them.
+    float above = smoothstep(-0.15, 0.1, r.z);
+    color += sky * (f0 * env.x + env.y) * (skySeen * mix(0.35, 1.0, above));
+    return color;
 }
 
 float buildingHash(float2 c) {
@@ -425,7 +579,13 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
                                  texture2d_array<float, access::read> horizons [[texture(9)]],
                                  constant ParallaxParams &relief [[buffer(4)]],
                                  const device uchar *structures [[buffer(20)]],
-                                 texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
+                                 texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                 texture2d_array<float> modelBase [[texture(24)]],
+                                 texture2d_array<float> modelNormal [[texture(25)]],
+                                 texture2d_array<float> modelMetalRough [[texture(26)]],
+                                 texture2d_array<float> modelOcclusion [[texture(27)]],
+                                 texture2d_array<float> modelEmissive [[texture(28)]],
+                                 const device TextureSetGPU *textureSets [[buffer(16)]]) {
     float3 n = buildingFacingNormal(in);
     // The pattern's axes on the surface, from the screen derivatives (camera-relative, so
     // they keep their precision far from the origin).
@@ -494,6 +654,17 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     }
     BuildingLook look = buildingLook(in.material, pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2,
                                      in.tint);
+    // Textured models: their own maps. The diffuse is the base colour less the metal's.
+    bool textured = in.material == kTextured;
+    float2 duvTex1 = dfdx(in.uv0), duvTex2 = dfdy(in.uv0);
+    TexturedSurface tex = { float3(0.0), n, 0.0, 1.0, 1.0, float3(0.0) };
+    if (textured) {
+        tex = texturedSurface(in, n, dp1, dp2, duvTex1, duvTex2, textureSets, modelBase, modelNormal, modelMetalRough, modelOcclusion,
+                              modelEmissive);
+        look.albedo = tex.base * (1.0 - tex.metallic);
+        look.normal = tex.normal;
+        look.shine = 0.0;
+    }
     float3 nm = look.normal;
     // The block face's grains shade its pores from a low sun, and the sky reaches less of them.
     if (look.faceWeight > 0.0 && relief.depthScale > 0.0) {
@@ -537,6 +708,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     float occlusion = buildingShelter(structures, in.world + n * 0.2);
     occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
     occlusion *= cavity;
+    if (textured) occlusion *= tex.occlusion;
     // The walker's body darkens the floors and walls beside it (not itself).
     if (in.walker == 0) occlusion *= walkerSkyOcclusion(u, in.world, n);
     float3 color = litSurface(u, look.albedo, nm, nDotL, sunVisibility, sky, occlusion, cloudSun);
@@ -559,6 +731,11 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     if (in.material == kWalkerLight) {
         float3 v = normalize(-in.relative);
         color += in.tint * (0.4 + 0.6 * saturate(dot(n, v)));
+    }
+    if (textured) {
+        float3 v = normalize(-in.relative);
+        color += texturedSpecular(u, skyView, tex, v, l, sunVisibility, sky * occlusion);
+        color += tex.emissive * kTexturedEmission;
     }
     if (look.shine > 0.0) {
         float3 v = normalize(-in.relative);
@@ -624,6 +801,8 @@ vertex BuildingOut walkerShadeVertex(uint vid [[vertex_id]],
     o.normal = (w.now[k] * float4(v.normal.xyz, 0.0)).xyz;
     o.pattern = v.pattern.xyz;
     o.material = int(v.position.w);
+    o.uv0 = v.surface.xy;
+    o.textureSet = int(v.surface.z);
     uint c = uint(v.normal.w);
     o.tint = float3(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u)) * (1.0 / 255.0);
     // The LEDs in their own colour at their radiance (WalkerBodyRenderer.ledRadiance).

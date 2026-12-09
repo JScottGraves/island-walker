@@ -8,11 +8,13 @@ import simd
 /// shades it and traces sun rays against it like any other building:
 ///  * glTF's frame (x, y up, z) is Blender's (x, z, −y), and Blender's +X runs along the
 ///    structure's axis, its −Y (the model's front) towards +v: u = x, v = z, up = y.
-///  * Each material's name says what the surface is (`material(named:)`); paint takes the
-///    material's base colour.
+///  * Each material's name says what the surface is (`material(named:textured:)`); paint
+///    takes the material's base colour. A material that names no engine material but has
+///    textures (or is named pbr_...) is `textured`: drawn from its own glTF PBR maps and
+///    factors (`textureSets`, `images`), like a Meshy export or any other glTF model.
 ///  * Nodes named COL_... are colliders: never drawn, their footprint fends the walker off.
-///  * The patterns (block courses, rust streaks) are laid in metres by box projection, per
-///    triangle, so models need no UVs.
+///  * The engine materials' patterns (block courses, rust streaks) are laid in metres by box
+///    projection, per triangle, so they need no UVs; textured ones use the model's own.
 ///  * Spot lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights.
 ///  * Nodes named SUN_... (and everything under them) turn about their own origin, so their
 ///    front faces the equator whichever way the structure is turned: solar panels.
@@ -42,6 +44,52 @@ public struct StructureModel: Sendable {
     /// part of an articulated model turns about, like the walker's limbs) and the node it hangs
     /// from, by name.
     public var parts: [Part] = []
+    /// The images the model's textures use, as encoded in it (PNG, JPEG…): the engine decodes
+    /// them (ModelTextures).
+    public var images: [ModelImage] = []
+    /// The `textured` materials' maps and factors; a vertex's `textureSet` indexes them.
+    public var textureSets: [TextureSet] = []
+
+    /// An image a texture reads: its encoded bytes and their MIME type (nil when the model
+    /// doesn't say and the bytes don't tell).
+    public struct ModelImage: Sendable, Equatable {
+        public var data: Data
+        public var mimeType: String?
+        public init(data: Data, mimeType: String?) {
+            self.data = data
+            self.mimeType = mimeType
+        }
+    }
+
+    /// A glTF metallic-roughness material: its factors and the images its maps come from
+    /// (indices into `images`; nil without that map). Maps are read at the vertex's
+    /// `texcoord` (the base colour's texture coordinates and transform stand for all of them).
+    public struct TextureSet: Sendable, Equatable {
+        public var name: String
+        public var baseColorFactor = SIMD4<Float>(1, 1, 1, 1)
+        public var baseColor: Int?
+        public var metallicFactor: Float = 1
+        public var roughnessFactor: Float = 1
+        /// Roughness in green, metalness in blue (glTF's packing).
+        public var metallicRoughness: Int?
+        /// Tangent space, +Y up (OpenGL's convention, glTF's).
+        public var normal: Int?
+        public var normalScale: Float = 1
+        /// Red.
+        public var occlusion: Int?
+        public var occlusionStrength: Float = 1
+        public var emissive: Int?
+        /// The emissive factor times KHR_materials_emissive_strength.
+        public var emissiveFactor = SIMD3<Float>(0, 0, 0)
+        /// MASK's cutoff (alpha below it isn't drawn); nil when opaque. BLEND is drawn opaque.
+        public var alphaCutoff: Float?
+        public var doubleSided = false
+
+        public init(name: String) { self.name = name }
+
+        /// Every image a map of this set reads.
+        public var maps: [Int] { [baseColor, metallicRoughness, normal, occlusion, emissive].compactMap { $0 } }
+    }
 
     /// A drawn node: `vertices` index `mesh.vertices` (one per triangle corner, so they are
     /// its triangles too), `pivot` is its origin in the structure's frame.
@@ -80,17 +128,34 @@ public struct StructureModel: Sendable {
     /// The engine material a Blender material's name stands for: its first word (before an
     /// underscore or a dot), or paint when it names none.
     public static func material(named name: String) -> BuildingMaterial {
-        let word = name.lowercased().split(whereSeparator: { $0 == "_" || $0 == "." || $0 == " " }).first.map(String.init)
-        switch word {
+        engineMaterial(named: name) ?? .paint
+    }
+
+    /// What a material is drawn as: the engine material its name starts with, as always;
+    /// without one, `textured` when it has textures or is named pbr_..., else paint in its
+    /// base colour (as before textures were read).
+    public static func material(named name: String, textured: Bool) -> BuildingMaterial {
+        if let engine = engineMaterial(named: name) { return engine }
+        return textured || firstWord(name) == "pbr" ? .textured : .paint
+    }
+
+    /// The engine material a name's first word stands for, or nil when it isn't one.
+    public static func engineMaterial(named name: String) -> BuildingMaterial? {
+        switch firstWord(name) {
         case "concrete": return .concrete
         case "block": return .block
         case "steel": return .steel
         case "galvanised", "galvanized": return .galvanised
         case "rubber": return .rubber
+        case "paint": return .paint
         case "solar": return .solar
         case "lamp": return .lamp
-        default: return .paint
+        default: return nil
         }
+    }
+
+    static func firstWord(_ name: String) -> String? {
+        name.lowercased().split(whereSeparator: { $0 == "_" || $0 == "." || $0 == " " }).first.map(String.init)
     }
 
     // ---- Loading by name, once each ----
@@ -102,7 +167,19 @@ public struct StructureModel: Sendable {
         try cache.model(name) {
             guard let url = Bundle.module.url(forResource: name, withExtension: "glb", subdirectory: "Models")
                 ?? Bundle.module.url(forResource: name, withExtension: "glb") else { throw LoadError.missing(name) }
-            return try StructureModel(glb: Data(contentsOf: url))
+            return try StructureModel(contentsOf: url)
+        }
+    }
+
+    /// A model file: a .glb, or a .gltf with its buffers and images beside it (or in data:
+    /// URIs). Images named by relative URIs are read from the file's folder.
+    public init(contentsOf url: URL) throws {
+        let data = try Data(contentsOf: url)
+        let folder = url.deletingLastPathComponent()
+        if url.pathExtension.lowercased() == "gltf" {
+            try self.init(json: data, bin: nil, folder: folder)
+        } else {
+            try self.init(glb: data, folder: folder)
         }
     }
 
@@ -164,21 +241,119 @@ public struct StructureModel: Sendable {
 
     // ---- Reading a .glb ----
 
-    public init(glb data: Data) throws {
+    /// A .glb's bytes; `folder`, where images and buffers named by relative URIs are.
+    public init(glb data: Data, folder: URL? = nil) throws {
         let (json, bin) = try Self.chunks(data)
+        try self.init(json: json, bin: bin, folder: folder)
+    }
+
+    /// glTF JSON; `bin` the .glb's binary chunk (buffer 0 when it has no URI).
+    init(json: Data, bin: Data?, folder: URL?) throws {
         let doc: GLTF
         do { doc = try JSONDecoder().decode(GLTF.self, from: json) } catch { throw LoadError.malformed("\(error)") }
         mesh = BuildingMesh()
         boxes = []
 
+        let buffers: [Data] = try (doc.buffers ?? []).enumerated().map { k, b in
+            if let uri = b.uri { return try Self.resolve(uri, folder: folder).data }
+            guard k == 0, let bin else { throw LoadError.malformed("buffer \(k) has no data") }
+            return bin
+        }
+        /// A buffer view's bytes (re-based to start at 0).
+        func viewBytes(_ index: Int) throws -> Data {
+            guard let view = doc.bufferViews?[safe: index], let buffer = buffers[safe: view.buffer] else {
+                throw LoadError.malformed("buffer view \(index)")
+            }
+            let start = view.byteOffset ?? 0
+            guard start >= 0, view.byteLength >= 0, start + view.byteLength <= buffer.count else {
+                throw LoadError.malformed("buffer view \(index) out of range")
+            }
+            return buffer.subdata(in: (buffer.startIndex + start)..<(buffer.startIndex + start + view.byteLength))
+        }
         func accessor(_ index: Int) throws -> (GLTF.Accessor, Data, Int) {
             guard let acc = doc.accessors?[safe: index], let viewIndex = acc.bufferView,
-                  let view = doc.bufferViews?[safe: viewIndex], view.buffer == 0 else {
+                  let view = doc.bufferViews?[safe: viewIndex], let buffer = buffers[safe: view.buffer] else {
                 throw LoadError.malformed("accessor \(index)")
             }
             let start = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0)
-            guard start >= 0, start <= bin.count else { throw LoadError.malformed("accessor \(index) out of range") }
-            return (acc, bin, start + bin.startIndex)
+            guard start >= 0, start <= buffer.count else { throw LoadError.malformed("accessor \(index) out of range") }
+            return (acc, buffer, start + buffer.startIndex)
+        }
+        func vec2s(_ index: Int) throws -> [SIMD2<Float>] {
+            let (acc, bytes, start) = try accessor(index)
+            guard acc.type == "VEC2" else { throw LoadError.malformed("accessor \(index) isn't VEC2") }
+            let size: Int
+            switch acc.componentType {
+            case 5126: size = 4
+            case 5123: size = 2
+            case 5121: size = 1
+            default: throw LoadError.malformed("texture coordinates of type \(acc.componentType)")
+            }
+            let stride = doc.bufferViews?[acc.bufferView!].byteStride ?? 2 * size
+            guard acc.count == 0 || start - bytes.startIndex + stride * (acc.count - 1) + 2 * size <= bytes.count else {
+                throw LoadError.malformed("accessor \(index) out of range")
+            }
+            return (0..<acc.count).map { k in
+                let o = start + k * stride
+                switch size {
+                case 4: return SIMD2(bytes.float(at: o), bytes.float(at: o + 4))
+                case 2: return SIMD2(Float(bytes.uint16(at: o)), Float(bytes.uint16(at: o + 2))) / 65535
+                default: return SIMD2(Float(bytes[o]), Float(bytes[o + 1])) / 255
+                }
+            }
+        }
+
+        // Images and texture sets. Each texture names an image (a buffer view or a URI).
+        for (k, image) in (doc.images ?? []).enumerated() {
+            if let view = image.bufferView {
+                let data = try viewBytes(view)
+                images.append(ModelImage(data: data, mimeType: image.mimeType ?? Self.sniff(data)))
+            } else if let uri = image.uri {
+                let (data, mime) = try Self.resolve(uri, folder: folder)
+                images.append(ModelImage(data: data, mimeType: image.mimeType ?? mime ?? Self.sniff(data)))
+            } else {
+                throw LoadError.malformed("image \(k) has no data")
+            }
+        }
+        func imageOf(_ info: GLTF.TextureInfo?) -> Int? {
+            guard let info, let texture = doc.textures?[safe: info.index] else { return nil }
+            let source = texture.source ?? texture.extensions?.imageSource
+            return source.flatMap { images.indices.contains($0) ? $0 : nil }
+        }
+        // glTF material → texture set (nil for engine and paint materials), and the base
+        // colour's texture coordinate set and transform, which every map is read through.
+        var setOf: [Int: Int] = [:]
+        var uvSource: [Int: (set: Int, transform: simd_float3x3)] = [:]
+        let gltfMaterials = doc.materials ?? []
+        for (k, m) in gltfMaterials.enumerated() {
+            let pbr = m.pbrMetallicRoughness
+            let infos = [pbr?.baseColorTexture, pbr?.metallicRoughnessTexture, m.normalTexture?.info,
+                         m.occlusionTexture?.info, m.emissiveTexture]
+            let textured = infos.contains { imageOf($0) != nil }
+            guard Self.material(named: m.name ?? "", textured: textured) == .textured else { continue }
+            var set = TextureSet(name: m.name ?? "material \(k)")
+            if let f = pbr?.baseColorFactor, f.count == 4 {
+                set.baseColorFactor = SIMD4(Float(f[0]), Float(f[1]), Float(f[2]), Float(f[3]))
+            }
+            set.baseColor = imageOf(pbr?.baseColorTexture)
+            set.metallicFactor = Float(pbr?.metallicFactor ?? 1)
+            set.roughnessFactor = Float(pbr?.roughnessFactor ?? 1)
+            set.metallicRoughness = imageOf(pbr?.metallicRoughnessTexture)
+            set.normal = imageOf(m.normalTexture?.info)
+            set.normalScale = Float(m.normalTexture?.scale ?? 1)
+            set.occlusion = imageOf(m.occlusionTexture?.info)
+            set.occlusionStrength = Float(m.occlusionTexture?.strength ?? 1)
+            set.emissive = imageOf(m.emissiveTexture)
+            if let e = m.emissiveFactor, e.count == 3 {
+                let strength = Float(m.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1)
+                set.emissiveFactor = SIMD3(Float(e[0]), Float(e[1]), Float(e[2])) * strength
+            }
+            if m.alphaMode == "MASK" { set.alphaCutoff = Float(m.alphaCutoff ?? 0.5) }
+            set.doubleSided = m.doubleSided ?? false
+            let lead = infos.first { imageOf($0) != nil } ?? nil
+            uvSource[k] = (lead?.texCoordSet ?? 0, lead?.uvTransform ?? matrix_identity_float3x3)
+            setOf[k] = textureSets.count
+            textureSets.append(set)
         }
         func vec3s(_ index: Int) throws -> [SIMD3<Float>] {
             let (acc, bytes, start) = try accessor(index)
@@ -275,7 +450,18 @@ public struct StructureModel: Sendable {
                 }
                 let indices = try indexList(prim.indices, vertexCount: positions.count)
                 let mat = prim.material.flatMap { doc.materials?[safe: $0] }
-                let material = Self.material(named: mat?.name ?? "")
+                let textureSet = prim.material.flatMap { setOf[$0] } ?? -1
+                let material: BuildingMaterial = textureSet >= 0 ? .textured : Self.material(named: mat?.name ?? "")
+                // Texture coordinates through the base colour's transform; those of a set the
+                // primitive lacks are zero.
+                let source = prim.material.flatMap { uvSource[$0] } ?? (0, matrix_identity_float3x3)
+                let texcoords: [SIMD2<Float>]? = try prim.attributes["TEXCOORD_\(source.set)"]
+                    .map { try vec2s($0) }
+                    .map { uvs in uvs.map { uv in
+                        let t = source.transform * SIMD3(uv, 1)
+                        return SIMD2(t.x, t.y)
+                    } }
+                if let texcoords, texcoords.count < positions.count { throw LoadError.malformed("too few texture coordinates") }
                 let base = mat?.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1]
                 let colour = SIMD3(Float(base[safe: 0] ?? 1), Float(base[safe: 1] ?? 1), Float(base[safe: 2] ?? 1))
                 for t in stride(from: 0, to: indices.count - 2, by: 3) {
@@ -291,7 +477,8 @@ public struct StructureModel: Sendable {
                         let n = normals?[i] ?? faceNormal
                         mesh.vertices.append(.init(position: SIMD3<Float>(p[k]), normal: SIMD3<Float>(simd_normalize(n)),
                                                    uv: SIMD2<Float>(Self.project(p[k], faceNormal)),
-                                                   material: material, colour: colour))
+                                                   material: material, colour: colour,
+                                                   texcoord: texcoords?[i] ?? .zero, textureSet: textureSet))
                     }
                     mesh.indices += [first, first + 1, first + 2]
                 }
@@ -308,6 +495,40 @@ public struct StructureModel: Sendable {
                 }
             }
         }
+    }
+
+    /// A URI's bytes and MIME type: a data: URI's own, or a file's relative to `folder`.
+    static func resolve(_ uri: String, folder: URL?) throws -> (data: Data, mimeType: String?) {
+        if uri.hasPrefix("data:") {
+            guard let comma = uri.firstIndex(of: ",") else { throw LoadError.malformed("data URI") }
+            let header = uri[uri.index(uri.startIndex, offsetBy: 5)..<comma]
+            let body = String(uri[uri.index(after: comma)...])
+            let mime = header.split(separator: ";").first.map(String.init).flatMap { $0.isEmpty ? nil : $0 }
+            let data = header.hasSuffix(";base64") ? Data(base64Encoded: body) : body.removingPercentEncoding.map { Data($0.utf8) }
+            guard let data else { throw LoadError.malformed("data URI") }
+            return (data, mime)
+        }
+        guard let folder else { throw LoadError.malformed("\(uri): no folder to find it in") }
+        let path = uri.removingPercentEncoding ?? uri
+        let url = folder.appendingPathComponent(path)
+        guard let data = try? Data(contentsOf: url) else { throw LoadError.malformed("can't read \(path)") }
+        let mime: String?
+        switch url.pathExtension.lowercased() {
+        case "png": mime = "image/png"
+        case "jpg", "jpeg": mime = "image/jpeg"
+        case "webp": mime = "image/webp"
+        case "ktx2": mime = "image/ktx2"
+        default: mime = nil
+        }
+        return (data, mime)
+    }
+
+    /// An image's MIME type from its first bytes (PNG and JPEG).
+    static func sniff(_ data: Data) -> String? {
+        let b = [UInt8](data.prefix(4))
+        if b.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if b.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        return nil
     }
 
     /// glTF (x, y up, z) → structure (u, v, up).
@@ -393,10 +614,81 @@ struct GLTF: Decodable {
         var material: Int?
         var mode: Int?
     }
+    struct TextureInfo: Decodable {
+        struct Transform: Decodable {
+            var offset: [Double]?
+            var rotation: Double?
+            var scale: [Double]?
+            var texCoord: Int?
+        }
+        struct Extensions: Decodable { var KHR_texture_transform: Transform? }
+        var index: Int
+        var texCoord: Int?
+        var extensions: Extensions?
+
+        var texCoordSet: Int { extensions?.KHR_texture_transform?.texCoord ?? texCoord ?? 0 }
+        /// KHR_texture_transform as a matrix on (u, v, 1): translation · rotation · scale.
+        var uvTransform: simd_float3x3 {
+            guard let t = extensions?.KHR_texture_transform else { return matrix_identity_float3x3 }
+            let o = t.offset ?? [0, 0], s = t.scale ?? [1, 1], r = t.rotation ?? 0
+            let c = Float(cos(r)), sn = Float(sin(r))
+            let sx = Float(s[safe: 0] ?? 1), sy = Float(s[safe: 1] ?? 1)
+            // Columns: u' = c·sx·u + s·sy·v + ox, v' = −s·sx·u + c·sy·v + oy.
+            return simd_float3x3(SIMD3(c * sx, -sn * sx, 0), SIMD3(sn * sy, c * sy, 0),
+                                 SIMD3(Float(o[safe: 0] ?? 0), Float(o[safe: 1] ?? 0), 1))
+        }
+    }
+    /// normalTexture and occlusionTexture: a texture with its scale or strength.
+    struct ScaledTexture: Decodable {
+        var index: Int
+        var texCoord: Int?
+        var scale: Double?
+        var strength: Double?
+        var extensions: TextureInfo.Extensions?
+        var info: TextureInfo { TextureInfo(index: index, texCoord: texCoord, extensions: extensions) }
+    }
     struct Material: Decodable {
-        struct PBR: Decodable { var baseColorFactor: [Double]? }
+        struct PBR: Decodable {
+            var baseColorFactor: [Double]?
+            var baseColorTexture: TextureInfo?
+            var metallicFactor: Double?
+            var roughnessFactor: Double?
+            var metallicRoughnessTexture: TextureInfo?
+        }
+        struct EmissiveStrength: Decodable { var emissiveStrength: Double? }
+        struct Extensions: Decodable { var KHR_materials_emissive_strength: EmissiveStrength? }
         var name: String?
         var pbrMetallicRoughness: PBR?
+        var normalTexture: ScaledTexture?
+        var occlusionTexture: ScaledTexture?
+        var emissiveTexture: TextureInfo?
+        var emissiveFactor: [Double]?
+        var alphaMode: String?
+        var alphaCutoff: Double?
+        var doubleSided: Bool?
+        var extensions: Extensions?
+    }
+    struct Image: Decodable {
+        var uri: String?
+        var mimeType: String?
+        var bufferView: Int?
+    }
+    struct Texture: Decodable {
+        struct Source: Decodable { var source: Int? }
+        /// Images in other formats (KHR_texture_basisu, EXT_texture_webp…), when the plain
+        /// source is missing.
+        struct Extensions: Decodable {
+            var KHR_texture_basisu: Source?
+            var EXT_texture_webp: Source?
+            var imageSource: Int? { EXT_texture_webp?.source ?? KHR_texture_basisu?.source }
+        }
+        var source: Int?
+        var sampler: Int?
+        var extensions: Extensions?
+    }
+    struct Buffer: Decodable {
+        var uri: String?
+        var byteLength: Int
     }
     struct Accessor: Decodable {
         var bufferView: Int?
@@ -419,6 +711,9 @@ struct GLTF: Decodable {
     var materials: [Material]?
     var accessors: [Accessor]?
     var bufferViews: [BufferView]?
+    var buffers: [Buffer]?
+    var images: [Image]?
+    var textures: [Texture]?
 }
 
 /// Models read once each, shared between threads.

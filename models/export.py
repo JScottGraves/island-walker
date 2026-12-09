@@ -8,6 +8,10 @@ Conventions (docs/models.md):
   * Each material's name starts with an engine material: concrete, block, steel (rusted),
     galvanised, rubber or paint. Paint takes its colour from the Principled BSDF's Base
     Color, so paint_white, paint_blue ... are all paint in different colours.
+  * Or the material is textured: image textures on its Principled BSDF (base colour,
+    normal map, roughness and metallic, emission), or a name starting pbr_ (factors only).
+    The engine draws these from the maps (glTF PBR), so texture coordinates and the images
+    are exported with the model.
   * Mesh objects named COL_... are colliders: the walker can't enter their footprint (a box
     round their xy extent). They are exported but never drawn.
   * Everything below z = 0 is footing, hidden under a floor on a slight grade.
@@ -30,6 +34,21 @@ def engine_material(name):
     return base if base in ENGINE_MATERIALS else None
 
 
+def textured(material):
+    """A material the engine draws from its own glTF maps: one with image textures, or
+    named pbr_..."""
+    if material.name.lower().startswith("pbr"):
+        return True
+    tree = material.node_tree if material.use_nodes else None
+    return bool(tree) and any(n.type == "TEX_IMAGE" and n.image for n in tree.nodes)
+
+
+def any_textured():
+    return any(slot.material and textured(slot.material) and engine_material(slot.material.name) is None
+               for obj in bpy.context.scene.objects if obj.type == "MESH" and not obj.hide_render
+               for slot in obj.material_slots)
+
+
 def check():
     """Problems that would make the engine draw the model wrong, as text (empty when none)."""
     problems = []
@@ -41,9 +60,11 @@ def check():
         if not obj.data.materials:
             problems.append(f"{obj.name}: no material")
         for slot in obj.material_slots:
-            if slot.material is None or engine_material(slot.material.name) is None:
+            if slot.material is None or (engine_material(slot.material.name) is None
+                                         and not textured(slot.material)):
                 problems.append(f"{obj.name}: material {slot.material.name if slot.material else None!r} "
-                                f"doesn't start with one of {', '.join(ENGINE_MATERIALS)}")
+                                f"doesn't start with one of {', '.join(ENGINE_MATERIALS)} "
+                                f"and has no image textures")
     return problems
 
 
@@ -56,7 +77,9 @@ def export(path):
         export_format="GLB",
         export_apply=True,          # modifiers baked in
         export_yup=True,            # glTF's frame; the engine turns it back
-        export_texcoords=False,     # the engine lays its patterns in metres itself
+        # The engine lays its own materials' patterns in metres; textured ones need their UVs.
+        export_texcoords=any_textured(),
+        export_image_format="AUTO",  # JPEG stays JPEG, the rest PNG
         export_normals=True,
         export_materials="EXPORT",
         export_cameras=False,

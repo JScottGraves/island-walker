@@ -493,7 +493,7 @@ public final class TerrainRenderer {
         buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
                                          colorFormat: shadeFormat, depthFormat: depthFormat,
                                          rayTraced: shadows == .rayTraced, structures: structures)
-        walkerBody = try WalkerBodyRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
+        walkerBody = try WalkerBodyRenderer(device: device, queue: queue, library: library, constants: constants, colorFormat: shadeFormat,
                                             depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
         floodlights = Floodlights(structures: structures)
         if !floodlights.lamps.isEmpty {

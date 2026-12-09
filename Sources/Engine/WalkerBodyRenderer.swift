@@ -50,7 +50,8 @@ public struct WalkerBodyPose: Sendable, Equatable {
 
 /// The walker's body: the robot macaque modelled in Blender (models/robot_macaque.py,
 /// Models/robot-macaque.glb), one rigid mesh per part, each moved by its own matrix every
-/// frame (one draw; each vertex names its part). Shaded like the buildings: its yellow and
+/// frame (one draw; each vertex names its part). Shaded like the buildings: the Meshy parts
+/// from Meshy's own textures (kTextured, ModelTextures), the rest in its yellow and
 /// gunmetal paint (black stencils, red labels) worn through to stainless steel (kWalker), its
 /// stainless rams, rusted frame, rubber, its eyes' lenses and the tiny red and blue LEDs
 /// round them, always lit. In the depth prepass
@@ -116,6 +117,8 @@ final class WalkerBodyRenderer {
         var names: [String] = []
         var boxes: [Box] = []
         var trunk: [Int] = []   // pelvis, abdomen, chest: the sky's occluders
+        /// The textured parts' maps (Meshy's textures, baked onto the parts).
+        var textures = ModelTextures.Library()
     }
 
     static let model: Model = (try? load()) ?? Model()
@@ -123,7 +126,7 @@ final class WalkerBodyRenderer {
 
     /// Engine material codes of the walker's own surfaces (BuildingShaders).
     enum Code {
-        static let paint: Float = 10, stainless: Float = 11, light: Float = 12, lens: Float = 13
+        static let paint: Float = 10, stainless: Float = 11, light: Float = 12, lens: Float = 13, textured: Float = 14
     }
 
     /// The robot macaque's mesh in the body frame (x right, y forward, z up, feet's centre on
@@ -134,6 +137,7 @@ final class WalkerBodyRenderer {
         let source = try StructureModel.named("robot-macaque")
         var out = Model()
         out.names = source.parts.map(\.name)
+        _ = out.textures.add(source)
         var partOf = [Int](repeating: 0, count: source.mesh.vertices.count)
         for (k, p) in source.parts.enumerated() { for i in p.vertices { partOf[i] = k } }
         var points = [[SIMD3<Double>]](repeating: [], count: source.parts.count)
@@ -149,13 +153,15 @@ final class WalkerBodyRenderer {
             case .steel: code = 4
             case .rubber: code = 7
             case .lamp: code = Code.light
+            case .textured: code = Code.textured
             default: code = v.colour.max() < 0.03 ? Code.lens : Code.paint
             }
             let a = abs(n)
             let uv = a.x > a.y && a.x > a.z ? SIMD2(p.y, p.z) : a.y > a.z ? SIMD2(p.x, p.z) : SIMD2(p.x, p.y)
             out.vertices.append(BuildingRenderer.Vertex(position: SIMD4(p, code),
                                                         normal: SIMD4(n, BuildingRenderer.packColour(v.colour)),
-                                                        pattern: SIMD4(uv.x, uv.y, p.z, Float(k))))
+                                                        pattern: SIMD4(uv.x, uv.y, p.z, Float(k)),
+                                                        surface: SIMD4(v.texcoord.x, v.texcoord.y, Float(v.textureSet), 0)))
         }
         // Boxes round the parts (fingers and toes are too small to matter).
         for (k, name) in out.names.enumerated() where !name.hasSuffix("fingers") && !name.hasSuffix("toes") {
@@ -295,9 +301,10 @@ final class WalkerBodyRenderer {
     let fadePrepass: MTLRenderPipelineState
     let shadePipeline: MTLRenderPipelineState
     let shadeDepthState: MTLDepthStencilState
+    let textures: ModelTextures
     var matrices = Matrices()
 
-    init(device: MTLDevice, library: MTLLibrary, constants: MTLFunctionConstantValues, colorFormat: MTLPixelFormat,
+    init(device: MTLDevice, queue: MTLCommandQueue, library: MTLLibrary, constants: MTLFunctionConstantValues, colorFormat: MTLPixelFormat,
          depthFormat: MTLPixelFormat, rayTraced: Bool, motion: Bool) throws {
         let mesh = Self.mesh()
         guard !mesh.isEmpty else { throw RendererError.setup("walker model (Models/robot-macaque.glb)") }
@@ -306,6 +313,7 @@ final class WalkerBodyRenderer {
         vb.label = "walker body"
         vertices = vb
         vertexCount = mesh.count
+        textures = try ModelTextures(device: device, queue: queue, library: Self.model.textures)
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name: "walkerPrepassVertex")
         desc.depthAttachmentPixelFormat = depthFormat
@@ -352,6 +360,7 @@ final class WalkerBodyRenderer {
         enc.setDepthStencilState(shadeDepthState)
         enc.setFragmentTexture(skyVisibility, index: 8)
         enc.setFragmentTexture(horizons, index: 9)
+        textures.bind(enc)
         enc.setVertexBuffer(vertices, offset: 0, index: 2)
         bytes.withUnsafeBytes { enc.setVertexBytes($0.baseAddress!, length: $0.count, index: 15) }
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount)

@@ -46,20 +46,66 @@ structures.json: { kind, x, y, heading,         ▼
 |---|---|
 | Units and axes | Metres, +Z up. +X runs along the structure's axis (its `heading`); the model's front looks towards −Y (Blender's front view), which is the structure's +v. |
 | Origin | On the floor at the structure's centre. The model stands at the structure's `elevation`, level (no slope): carry walls and plinths a little below z = 0 as footings, so they meet a floor on a slight grade. |
-| Materials | The first word of a material's name (before `_` or `.`) is the engine material: `concrete`, `block` (400 × 200 mm concrete block in running bond, whitewashed and weathered; close up its joints are recessed, with parallax, and its faces coarse-textured), `steel` (rusted sections), `galvanised` (pipes, vents), `rubber`, `paint`, `solar` (a solar panel's cells: dark blue under glass, a silver grid, dust), `lamp` (a lamp's glass: glows when the lamps are on). Any other name is paint. Paint takes the Principled BSDF's Base Color, so `paint_white`, `paint_blue`… are all the engine's weathered paint in their own colours. Nothing else from Blender's materials is used: the engine draws the surface (rust, chalking, grime) itself. |
-| UVs, textures | Not needed: patterns are laid in metres by box projection per triangle. |
+| Materials | The first word of a material's name (before `_` or `.`) is the engine material: `concrete`, `block` (400 × 200 mm concrete block in running bond, whitewashed and weathered; close up its joints are recessed, with parallax, and its faces coarse-textured), `steel` (rusted sections), `galvanised` (pipes, vents), `rubber`, `paint`, `solar` (a solar panel's cells: dark blue under glass, a silver grid, dust), `lamp` (a lamp's glass: glows when the lamps are on). Paint takes the Principled BSDF's Base Color, so `paint_white`, `paint_blue`… are all the engine's weathered paint in their own colours. For these nothing else from Blender's materials is used: the engine draws the surface (rust, chalking, grime) itself. A material whose name starts with none of these words is **textured** when it has image textures (or is named `pbr_…`): drawn from its own glTF PBR maps (below). Otherwise it is paint in its base colour. |
+| UVs, textures | The engine materials need none: their patterns are laid in metres by box projection per triangle. Textured materials use the model's UVs and images (see Textures). |
 | Normals | Exported as Blender has them: shade smooth, with sharp edges by angle, for round things. |
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
 | Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004. |
 
+## Textures
+
+Any glTF model can be drawn with its own look: a material that names no engine material and
+has textures is drawn from its glTF metallic-roughness maps, the way a Meshy export, a
+Sketchfab download or Blender's own glTF export of a textured mesh is meant to look.
+
+- **Read** (`StructureModel`): images embedded in the .glb (buffer views), in `data:` URIs, or
+  in files beside a .glb or .gltf; the base colour (and factor), normal map (and scale),
+  metal-rough map (roughness in green, metalness in blue) with their factors, occlusion (red,
+  and strength), emissive map and factor (times `KHR_materials_emissive_strength`), MASK's
+  alpha cutoff and `doubleSided`. `TEXCOORD_n` as float or normalized 8/16-bit, the set and
+  `KHR_texture_transform` of the base colour (or the first map) standing for all the maps:
+  the transform is applied to the UVs as they are read.
+- **Drawn** (`ModelTextures`, `BuildingShaders` `kTextured`): every map of a kind goes in one
+  texture array (base colour and emissive sRGB, the rest as data), resampled to the largest of
+  its images up to 2048², with mips, trilinear and anisotropic, repeating. The normal map is
+  read on a frame from the screen derivatives of the position and UVs (a model's `TANGENT`s
+  aren't needed). The diffuse (base colour less metal) is lit like everything else (sun, sky,
+  bounce, traced shadows, lamps at night), the sun's glint is GGX with Schlick Fresnel, and
+  the sky is reflected along the reflected ray, blurred towards its irradiance as the surface
+  roughens; occlusion darkens the sky light; emission is added (1 = as bright as the walker's
+  LEDs). MASK materials are cut out in the depth prepass (their shadows stay solid).
+- **Not read**: BLEND (drawn opaque), samplers' wrap and filter modes (always repeat and
+  trilinear), per-map texture coordinate sets and transforms that differ from the base
+  colour's, KTX2/Basis images, the other KHR_materials extensions, skins and animation.
+- **Cost**: the maps are sampled only on textured pixels. Memory: about 5.6 MB a 1024² layer
+  with mips.
+
+### Bringing in a Meshy model
+
+1. Download it from Meshy as .glb (or open their .blend) and fit it in Blender as any model
+   (metres, +Z up, origin, colliders). Keep Meshy's material: its name (`Material`,
+   `Material_0`…) names no engine material and it has image textures, so it stays textured.
+   Name it `meshy_…` or anything else that isn't an engine word.
+2. Make its textures small enough: 1024² JPEG is plenty for a prop (`models/meshy_textures.py`
+   does it for the walker: base colour, normal, and roughness + metallic packed into one map).
+3. Export with `models/export.py` as usual: it exports texture coordinates and the images
+   whenever a material is textured (JPEG stays JPEG).
+4. Parts you add yourself (an eye's lamp glass, a cap over a hole) can keep engine materials
+   beside the textured ones.
+
+To try a model from elsewhere without placing it, point `ISLAND_SAMPLE_MODELS` at a folder of
+.glb files and run the tests: `ModelTexturesTests.testSampleModels` loads each and decodes
+its maps.
+
 ## In the engine
 
 - `StructureModel` (IslandCore) reads the .glb (one JSON and one binary chunk; node
-  transforms; float positions and normals; 8, 16 or 32-bit indices) into a `BuildingMesh`
-  in the structure's frame (u = glTF x, v = glTF z, up = glTF y), one vertex per triangle
-  corner, with its engine material and paint colour. Models are read once and cached.
+  transforms; float positions and normals; 8, 16 or 32-bit indices; texture coordinates and
+  images for textured materials) into a `BuildingMesh` in the structure's frame (u = glTF x,
+  v = glTF z, up = glTF y), one vertex per triangle corner, with its engine material and
+  paint colour, or its texture set and UVs. Models are read once and cached.
 - `BuildingRenderer.mesh` turns every structure that names a model into world space with
   the hangar, so it's drawn in the depth prepass and shaded with equal depth, and its
   triangles go into the buildings' acceleration structure: it casts and receives
@@ -143,9 +189,9 @@ brushed stainless, lamp → the eyes' tiny indicator LEDs in their own colour (`
 `lamp_blue`, and the Meshy head's orange lens rings, `lamp_orange`), always lit.
 
 The head is generated in Meshy rather than built in the script: `models/meshy-head.blend` holds
-it already fitted (facing +Y, scaled to the walker, its origin at the head joint) and split from
-its texture into flat colours per face (`paint_yellow`, `paint_gunmetal`, `paint_gunmetal_dark`,
-`paint_lens`, `lamp_orange`), since the engine reads no textures. `meshy_head()` loads it in place
+it already fitted (facing +Y, scaled to the walker, its origin at the head joint) and drawn from
+Meshy's own textures (material `meshy_head`), its eyes rebuilt as discs in engine materials
+(`paint_lens`, and `lamp_orange` lens rings that glow like the LEDs). `meshy_head()` loads it in place
 of the procedural head; set `MESHY_HEAD = False` for the old one. The torso is the same:
 `models/meshy-torso.blend` holds one Meshy torso fitted so its shoulder and hip sockets sit on
 the old joints, cut across the body at gaps between its rings into `meshy_pelvis`,
@@ -162,6 +208,18 @@ forward), the foot and toes scaled 0.85 so the ankle keeps its height with the s
 ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`). The toes are cut at the walker's
 toe joint, so they bend where they join the foot. The chest's open neck socket is capped with a
 low gunmetal dome.
+Every Meshy part keeps Meshy's own UVs, so its textures fit it as generated:
+`models/meshy_textures.py` (run once per group, below) writes each group's maps at 1024² as
+JPEG to `models/textures/meshy-GROUP-{base,normal,mr}.jpg` (`mr`: roughness in green,
+metalness in blue) and moves every face with real UVs onto a textured material `meshy_GROUP`
+(head, torso, arm, leg; the mirrored limbs share theirs). Faces added after Meshy (the eye
+discs, the chest's neck cap, a few with collapsed UVs) keep their flat engine colours.
+
+    blender -b models/meshy-head.blend --python models/meshy_textures.py -- head ~/JScottGraves/meshy/parts/head-meshy.blend
+
+(`torso`, `arm` and `leg` likewise, with `meshy-torso/arms/legs.blend` and the textured
+originals `torso-meshy.blend`, `arm-meshy.blend`, `leg-meshy.blend`.) The exported model is
+about 5.6 MB, 3.6 MB of it the twelve maps.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.
