@@ -68,6 +68,9 @@ MESHY_TORSO = True
 # The arms: one Meshy arm (models/meshy-arms.blend) cut at the elbow, wrist and knuckles and
 # mirrored, or the procedural ones when False.
 MESHY_ARMS = True
+# The legs: one Meshy hind leg (models/meshy-legs.blend) cut at the knee, ankle and toes and
+# mirrored, or the procedural ones when False.
+MESHY_LEGS = True
 # The battery pack on the chest's back (left off with the Meshy torso for now).
 BATTERY = False
 
@@ -716,7 +719,8 @@ def meshy_part(blend, name, origin, parent=None):
     bm.from_mesh(me)
     bmesh.ops.translate(bm, verts=bm.verts, vec=origin)
     bpy.data.meshes.remove(me)
-    group = "head" if name == "head" else "arms" if "arm" in name or "hand" in name or "fingers" in name else "body"
+    group = ("head" if name == "head" else "arms" if any(k in name for k in ("arm", "hand", "fingers"))
+             else "legs" if any(k in name for k in ("thigh", "shank", "foot", "toes")) else "body")
     return part(name, bm, mats, C[group], origin, parent=parent)
 
 
@@ -829,6 +833,24 @@ def arms():
         hand(s, wr, prefix)
 
 
+def meshy_legs():
+    """One hind leg generated in Meshy, standing straight (a ball at the hip, a round hub at the
+    knee, an ankle ball, a long foot with five toes; 6,622 triangles), cut at the knee and ankle
+    centres and across the toes' roots. Thigh and shank are turned onto their old bones at full
+    size (knee hinge along x, kneecap forward), the foot and toes scaled 0.85 so the ankle sits
+    at its old height with the sole flat on the ground and the toes forward; the big toe on the
+    inner side, the right leg mirrored for the left."""
+    for s, prefix in ((1, "l_"), (-1, "r_")):
+        hp = Vector((HIP.x * s, HIP.y, HIP.z))
+        kn = Vector((KNEE.x * s, KNEE.y, KNEE.z))
+        an = Vector((ANKLE.x * s, ANKLE.y, ANKLE.z))
+        toes = Vector((an.x + 0.005 * s, an.y + 0.13, 0.03))
+        meshy_part("meshy-legs.blend", f"{prefix}thigh", hp, parent="pelvis")
+        meshy_part("meshy-legs.blend", f"{prefix}shank", kn, parent=f"{prefix}thigh")
+        meshy_part("meshy-legs.blend", f"{prefix}foot", an, parent=f"{prefix}shank")
+        meshy_part("meshy-legs.blend", f"{prefix}toes", toes, parent=f"{prefix}foot")
+
+
 def foot(side, ankle, prefix):
     """A long sole flat on the ground with a rubber pad, three toes ahead and a big toe set
     apart on the inside (grasping)."""
@@ -858,6 +880,9 @@ def foot(side, ankle, prefix):
 
 def legs():
     """Thigh and shank (shells, a ram behind the knee, cables from the hip) and the feet."""
+    if MESHY_LEGS:
+        meshy_legs()
+        return
     for s, prefix in ((1, "l_"), (-1, "r_")):
         hp = Vector((HIP.x * s, HIP.y, HIP.z))
         kn = Vector((KNEE.x * s, KNEE.y, KNEE.z))
@@ -950,8 +975,9 @@ def markings():
     if not MESHY_TORSO:
         ob, p, n = surface("pelvis", (0, -0.9, 0.84), (0, 1, 0))
         add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
-    ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))
-    add(ob, lambda bm, o: label(bm, p - o, (0, 1, 0), n, 0.05, 0.022))
+    if not MESHY_LEGS:
+        ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))
+        add(ob, lambda bm, o: label(bm, p - o, (0, 1, 0), n, 0.05, 0.022))
     if not MESHY_ARMS:
         ob, p, n = surface("r_upper_arm", (-0.6, 0.255, 0.80), (1, 0, 0))
         add(ob, lambda bm, o: label(bm, p - o, (0, -1, 0), n, 0.045, 0.02))

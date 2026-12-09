@@ -156,6 +156,10 @@ The arms are one Meshy arm (`models/meshy-arms.blend`), generated hanging straig
 elbow and wrist centres and across the knuckles; each piece is turned onto its old bone (elbow
 hinge along x, palm down, fingers forward on the ground) about its old joint, and the whole arm
 mirrored for the right (`MESHY_ARMS`).
+The legs are one Meshy hind leg (`models/meshy-legs.blend`), standing straight, cut at its
+knee and ankle centres and across the toes' roots: thigh and shank on their old bones (kneecap
+forward), the foot and toes scaled 0.85 so the ankle keeps its height with the sole flat on the
+ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`).
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.

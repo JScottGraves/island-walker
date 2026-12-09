@@ -430,6 +430,35 @@ final class StructureModelTests: XCTestCase {
         }
     }
 
+    /// The legs are one Meshy hind leg cut at the knee, ankle and toes, each piece on its old
+    /// bone, and mirrored: old pivots and parents, Meshy colours, the sole flat on the ground
+    /// (its underside facing down) and the big toe on the inner side.
+    func testRobotMacaqueMeshyLegs() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
+            for (name, pivot, parent) in [("thigh", SIMD3<Float>(0.16 * s, 0.26, 0.80), "pelvis"),
+                                          ("shank", SIMD3<Float>(0.19 * s, 0.10, 0.46), side + "thigh"),
+                                          ("foot", SIMD3<Float>(0.18 * s, 0.34, 0.13), side + "shank"),
+                                          ("toes", SIMD3<Float>(0.185 * s, 0.21, 0.03), side + "foot")] {
+                let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
+                XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
+                XCTAssertEqual(part.parent, parent, part.name)
+                let vertices = model.mesh.vertices[part.vertices]
+                XCTAssertTrue(vertices.contains { $0.material == .paint && abs($0.colour.x - 0.04) < 0.002 && abs($0.colour.z - 0.045) < 0.002 }, "\(part.name): dark frame")
+                XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
+            }
+            let foot = try XCTUnwrap(model.parts.first { $0.name == side + "foot" })
+            let sole = model.mesh.vertices[foot.vertices].filter { $0.position.z < 0.012 }
+            XCTAssertGreaterThan(sole.count, 30, "\(side)foot: flat sole")
+            XCTAssertGreaterThan(sole.filter { $0.normal.z < -0.7 }.count, sole.count / 3, "\(side)foot: sole faces down")
+            // The big toe reaches furthest to the inside.
+            let toes = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
+            let xs = model.mesh.vertices[toes.vertices].map { $0.position.x * s }
+            let mid = Float(toes.pivot.x) * s
+            XCTAssertGreaterThan(mid - (xs.min() ?? mid), (xs.max() ?? mid) - mid, "\(side)toes: big toe inside")
+        }
+    }
+
     /// The torso is the Meshy-generated one, cut at the old joints into pelvis, abdomen and
     /// chest: each its old pivot and parent, each in the Meshy flat colours (yellow plates and
     /// the darker gunmetal frame that only the Meshy parts use).
