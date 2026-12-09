@@ -143,21 +143,42 @@ final class FloraRenderer {
     /// Per variant: half-width and z range of its LOD0 mesh (FloraImpostor).
     let impostorExtents: MTLBuffer
     /// Stand patches (floraPatches): one card per forested `patchCell` beyond the single
-    /// trees, out to `patchRange`, showing a patch of its community baked in the impostors'
-    /// views. Per community: half-width, crown cover, height (m) in `patchExtents`.
+    /// trees, showing a patch of its community baked in the impostors' views. Per community:
+    /// half-width, crown cover, height (m) in its level's `extents`.
     static let patchCell = 12.0
+    /// Coarser levels farther out, each cell `patchMerge` × `patchMerge` of the level below's,
+    /// baked from its cards (bakeMerged): ranges (m), instances per community, view size.
+    /// Each level draws about as many cards as the one before.
+    static let patchMerge = 4
+    static let patchRanges: [Float] = [2500, 6000, 10000]
+    static let patchCapacities = [32768, 32768, 8192]
+    static let patchSizes = [impostorSize, impostorSize / 2, impostorSize / 2]
     /// A patch's card reaches this fraction of its height below the ground, so slopes show
     /// no daylight under it; its bounding sphere's centre is `patchCentre` × height up.
     static let patchFoot: Float = 0.15
     static let patchCentre: Float = 0.5 * (1 - patchFoot)
-    static let patchCapacity = 32768
-    var patchRange: Float = 2500
-    let patchAlbedo: MTLTexture
-    let patchNormal: MTLTexture
-    let patchExtents: MTLBuffer
-    let patchCounts: MTLBuffer
-    let patchInstances: MTLBuffer
-    let patchArguments: MTLBuffer
+    struct PatchLevel {
+        let cell: Float
+        let range: Float
+        let capacity: Int
+        let albedo: MTLTexture
+        let normal: MTLTexture
+        let extents: MTLBuffer
+        let counts: MTLBuffer
+        let instances: MTLBuffer
+        let arguments: MTLBuffer
+    }
+    let patchLevels: [PatchLevel]
+    /// Where the last level ends and the canopy shading alone carries the forest.
+    var patchRange: Float { patchLevels.last?.range ?? 0 }
+    /// What the terrain shading continues the stand patches with past their range
+    /// (TerrainShaders' FarStands): per community, the patch views' mean linear albedo and
+    /// AO, and its crown cover and height.
+    let farStands: [SIMD4<Float>]
+    /// The coarsest level's stand as the canopy shading past it sees it, per community and
+    /// baked view (patchViewStats): mean colour and the share of rays into the canopy layer
+    /// that meet leaves; mean world normal (its length the spread: 1 all alike) and AO.
+    let farViews: MTLBuffer
     let patchScatter: MTLComputePipelineState
     let patchArgumentsPipeline: MTLComputePipelineState
     let patchPrepassPipeline: MTLRenderPipelineState
@@ -341,16 +362,36 @@ final class FloraRenderer {
         patchQuad = table[FloraRenderer.lodBuckets - 1]
         let patches = try FloraRenderer.bakePatches(device: device, library: library, vertices: vb, indices: ib, meshes: lod0,
                                                     extents: extents, cards: cards, bark: bark)
-        (patchAlbedo, patchNormal) = (patches.albedo, patches.normal)
+        let means = FloraRenderer.patchMeans(albedo: patches.albedo, normal: patches.normal)
+        farStands = means + patches.extents.map { SIMD4($0.y, $0.z, 0, 0) }
+        let cover = patches.extents.map(\.y)
+        var baked = [patches]
+        for level in 1..<FloraRenderer.patchRanges.count {
+            baked.append(try FloraRenderer.bakeMerged(device: device, library: library, children: baked[level - 1],
+                                                      childCell: Float(FloraRenderer.patchCell) * pow(Float(FloraRenderer.patchMerge), Float(level - 1)),
+                                                      cover: level == 1 ? cover : nil, size: FloraRenderer.patchSizes[level]))
+        }
+        let coarsest = Float(FloraRenderer.patchCell) * pow(Float(FloraRenderer.patchMerge), Float(baked.count - 1))
+        let views = FloraRenderer.patchViewStats(albedo: baked[baked.count - 1].albedo, normal: baked[baked.count - 1].normal,
+                                                 extents: baked[baked.count - 1].extents, cell: coarsest)
+        guard let fv = device.makeBuffer(bytes: views, length: views.count * 16, options: .storageModeShared)
+        else { throw RendererError.setup("far views") }
+        farViews = fv
         let groups = Communities.table.count
-        guard let pe = device.makeBuffer(bytes: patches.extents, length: patches.extents.count * 16, options: .storageModeShared),
-              let pc = device.makeBuffer(length: groups * 4, options: .storageModeShared),
-              let pi = device.makeBuffer(length: groups * FloraRenderer.patchCapacity * MemoryLayout<Instance>.stride,
-                                         options: .storageModePrivate),
-              let pargs = device.makeBuffer(length: groups * 20, options: .storageModeShared)
-        else { throw RendererError.setup("patch buffers") }
-        memset(pargs.contents(), 0, pargs.length)
-        patchExtents = pe; patchCounts = pc; patchInstances = pi; patchArguments = pargs
+        patchLevels = try baked.enumerated().map { level, bake in
+            let capacity = FloraRenderer.patchCapacities[level]
+            // Past the first level a cell's card already shows its stand's gaps: none dropped.
+            let extents = level == 0 ? bake.extents : bake.extents.map { SIMD4($0.x, 1, $0.z, $0.w) }
+            guard let pe = device.makeBuffer(bytes: extents, length: extents.count * 16, options: .storageModeShared),
+                  let pc = device.makeBuffer(length: groups * 4, options: .storageModeShared),
+                  let pi = device.makeBuffer(length: groups * capacity * MemoryLayout<Instance>.stride, options: .storageModePrivate),
+                  let pargs = device.makeBuffer(length: groups * 20, options: .storageModeShared)
+            else { throw RendererError.setup("patch buffers") }
+            memset(pargs.contents(), 0, pargs.length)
+            return PatchLevel(cell: Float(FloraRenderer.patchCell) * pow(Float(FloraRenderer.patchMerge), Float(level)),
+                              range: FloraRenderer.patchRanges[level], capacity: capacity, albedo: bake.albedo, normal: bake.normal,
+                              extents: pe, counts: pc, instances: pi, arguments: pargs)
+        }
         casters = treeShadows ? try FloraRenderer.makeCasters(device: device, library: library, depthFormat: depthFormat) : nil
     }
 
@@ -422,8 +463,8 @@ final class FloraRenderer {
     }
 
     /// The albedo and normal arrays baked views go in, mipmapped.
-    static func viewArrays(device: MTLDevice, layers: Int, label: String) throws -> (MTLTexture, MTLTexture) {
-        let n = impostorSize
+    static func viewArrays(device: MTLDevice, layers: Int, label: String, size: Int = impostorSize) throws -> (MTLTexture, MTLTexture) {
+        let n = size
         func array(_ format: MTLPixelFormat) throws -> MTLTexture {
             let d = MTLTextureDescriptor()
             d.textureType = .type2DArray
@@ -447,8 +488,9 @@ final class FloraRenderer {
         let depthState: MTLDepthStencilState
         let depth: MTLTexture
 
-        init(device: MTLDevice, library: MTLLibrary, vertexFunction: String) throws {
-            let n = impostorSize
+        init(device: MTLDevice, library: MTLLibrary, vertexFunction: String, fragmentFunction: String = "floraBakeFragment",
+             size: Int = impostorSize) throws {
+            let n = size
             let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: n, height: n, mipmapped: false)
             depthDesc.textureType = .type2DArray
             depthDesc.arrayLength = impostorViews
@@ -456,7 +498,7 @@ final class FloraRenderer {
             depthDesc.storageMode = .private
             let desc = MTLRenderPipelineDescriptor()
             desc.vertexFunction = library.makeFunction(name: vertexFunction)
-            desc.fragmentFunction = library.makeFunction(name: "floraBakeFragment")
+            desc.fragmentFunction = library.makeFunction(name: fragmentFunction)
             desc.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
             desc.colorAttachments[1].pixelFormat = .rgba8Unorm
             desc.depthAttachmentPixelFormat = .depth32Float
@@ -587,6 +629,192 @@ final class FloraRenderer {
         cmd.waitUntilCompleted()
         finishMips(albedo: albedo, normal: normal, layers: trees.count * views)
         return (albedo, normal, patchExtents)
+    }
+
+    /// A child card in a coarser patch's bake (FloraShaders' FloraPatchChild).
+    struct PatchChild {
+        var place: SIMD4<Float>     // x, y (m), scale, quarter turns
+        var card: SIMD4<Float>      // centre height, sphere radius (m, at scale 1), tint, unused
+    }
+
+    /// Bakes each community's patch of the next level out, `patchMerge` × `patchMerge` cells
+    /// of the level below, from its cards: placed, scaled, turned and tinted as floraPatches
+    /// would scatter them, and dropped by the stand's crown cover where the level below drops
+    /// them (`cover`; nil where it keeps every cell).
+    static func bakeMerged(device: MTLDevice, library: MTLLibrary,
+                           children: (albedo: MTLTexture, normal: MTLTexture, extents: [SIMD4<Float>]),
+                           childCell: Float, cover: [Float]?, size: Int)
+        throws -> (albedo: MTLTexture, normal: MTLTexture, extents: [SIMD4<Float>]) {
+        let views = impostorViews, m = patchMerge
+        var lists: [[PatchChild]] = []
+        var extents: [SIMD4<Float>] = []
+        for (k, e) in children.extents.enumerated() {
+            var rng = SplitMix64(seed: UInt64(2000 + 100 * m + k) &+ UInt64(childCell))
+            func random() -> Float { Float(Double.random(in: 0..<1, using: &rng)) }
+            var list: [PatchChild] = []
+            var reach: Float = 0, top: Float = 0
+            for j in 0..<m {
+                for i in 0..<m {
+                    let keep = random() < 1.3 * (cover?[k] ?? 1)
+                    let x = (Float(i) - Float(m - 1) / 2 + 0.9 * (random() - 0.5)) * childCell
+                    let y = (Float(j) - Float(m - 1) / 2 + 0.9 * (random() - 0.5)) * childCell
+                    let scale = 0.85 + 0.3 * random(), turn = Float(Int(random() * 4) % 4), tint = 0.9 + 0.2 * random()
+                    guard keep, e.z > 0 else { continue }
+                    list.append(PatchChild(place: SIMD4(x, y, scale, turn),
+                                           card: SIMD4(patchCentre * Swift.max(e.z, 1), e.w, tint, 0)))
+                    reach = Swift.max(reach, (x * x + y * y).squareRoot() + e.x * scale)
+                    top = Swift.max(top, e.z * scale)
+                }
+            }
+            lists.append(list)
+            let height = list.isEmpty ? 0 : top
+            let span = 0.5 * (1 + patchFoot) * Swift.max(height, 1)
+            extents.append(SIMD4(reach, cover?[k] ?? e.y, height, (reach * reach + span * span).squareRoot()))
+        }
+        let all = lists.flatMap { $0 }
+        let (albedo, normal) = try viewArrays(device: device, layers: lists.count * views, label: "merged patch textures", size: size)
+        let bake = try ViewBake(device: device, library: library, vertexFunction: "floraPatchMergeVertex",
+                                fragmentFunction: "floraPatchMergeFragment", size: size)
+        guard let childBuffer = device.makeBuffer(bytes: all.isEmpty ? [PatchChild(place: .zero, card: .zero)] : all,
+                                                  length: Swift.max(all.count, 1) * MemoryLayout<PatchChild>.stride,
+                                                  options: .storageModeShared),
+              let queue = device.makeCommandQueue(), let cmd = queue.makeCommandBuffer()
+        else { throw RendererError.setup("merged patch bake") }
+        var first = 0
+        for (k, list) in lists.enumerated() {
+            let enc = try bake.begin(cmd, albedo: albedo, normal: normal, first: k * views)
+            var frame = SIMD4<Float>(extents[k].w, patchCentre * Swift.max(extents[k].z, 1), Float(views), 0)
+            enc.setVertexBuffer(childBuffer, offset: first * MemoryLayout<PatchChild>.stride, index: 3)
+            enc.setVertexBytes(&frame, length: 16, index: 4)
+            // Each child reads its own community's views of the level below.
+            guard let a = children.albedo.makeTextureView(pixelFormat: children.albedo.pixelFormat, textureType: .type2DArray,
+                                                          levels: 0..<children.albedo.mipmapLevelCount, slices: k * views..<(k + 1) * views),
+                  let n = children.normal.makeTextureView(pixelFormat: children.normal.pixelFormat, textureType: .type2DArray,
+                                                          levels: 0..<children.normal.mipmapLevelCount, slices: k * views..<(k + 1) * views)
+            else { throw RendererError.setup("merged patch sources") }
+            enc.setFragmentTexture(a, index: 6)
+            enc.setFragmentTexture(n, index: 7)
+            if !list.isEmpty {
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: list.count * views)
+            }
+            enc.endEncoding()
+            first += list.count
+        }
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        finishMips(albedo: albedo, normal: normal, layers: lists.count * views)
+        return (albedo, normal, extents)
+    }
+
+    /// Baked view `k`'s direction (towards its viewer) and image right and up, as
+    /// FloraShaders' floraImpostorDirection and floraImpostorBasis have them.
+    static func impostorView(_ k: Int) -> (d: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>) {
+        let g = Float(impostorGrid - 1)
+        let e = SIMD2(Float(k % impostorGrid), Float(k / impostorGrid)) / g * 2 - 1
+        let t = 0.5 * SIMD2(e.x + e.y, e.x - e.y)
+        let d = simd_normalize(SIMD3(t.x, t.y, Swift.max(1 - abs(t.x) - abs(t.y), 0)))
+        var r = SIMD3<Float>(-d.y, d.x, 0)
+        r = simd_length(r) > 1e-4 ? simd_normalize(r) : SIMD3(1, 0, 0)
+        return (d, r, simd_cross(d, r))
+    }
+
+    /// Per community and view (layout community × views + view, two entries each): what a
+    /// view's rays through a patch's canopy layer (its cell, `cell` m square, from the ground
+    /// to its height) meet. First its mean linear colour and the share of those rays that
+    /// hit leaves; then the leaves' mean world normal over flat ground (shorter the more
+    /// they vary) and mean AO.
+    static func patchViewStats(albedo: MTLTexture, normal: MTLTexture, extents: [SIMD4<Float>], cell: Float) -> [SIMD4<Float>] {
+        let n = albedo.width, views = impostorViews
+        let linear: [Float] = (0..<256).map {
+            let v = Float($0) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        var out: [SIMD4<Float>] = []
+        var a = [UInt8](repeating: 0, count: n * n * 4), b = a
+        for (g, e) in extents.enumerated() {
+            let radius = e.w, centre = patchCentre * Swift.max(e.z, 1), half = cell / 2, top = Swift.max(e.z, 1)
+            for v in 0..<views {
+                let layer = g * views + v
+                albedo.getBytes(&a, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                normal.getBytes(&b, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                let (d, r, up) = impostorView(v)
+                var colour = SIMD3<Float>(repeating: 0), world = SIMD3<Float>(repeating: 0)
+                var ao: Float = 0, weight: Float = 0, rays: Float = 0
+                for j in 0..<n {
+                    for i in 0..<n {
+                        let x = (Float(i) + 0.5) / Float(n) * 2 - 1, y = 1 - (Float(j) + 0.5) / Float(n) * 2
+                        let o = radius * (x * r + y * up) + SIMD3(0, 0, centre)
+                        // The ray o + s·d through the box [−half, half]² × [0, top]?
+                        var near = -Float.infinity, far = Float.infinity
+                        let lo = SIMD3(-half, -half, 0), hi = SIMD3(half, half, top)
+                        for c in 0..<3 {
+                            if abs(d[c]) < 1e-6 {
+                                if o[c] < lo[c] || o[c] > hi[c] { near = 1; far = 0 }
+                            } else {
+                                let t0 = (lo[c] - o[c]) / d[c], t1 = (hi[c] - o[c]) / d[c]
+                                near = Swift.max(near, Swift.min(t0, t1))
+                                far = Swift.min(far, Swift.max(t0, t1))
+                            }
+                        }
+                        guard near <= far else { continue }
+                        rays += 1
+                        let p = (j * n + i) * 4
+                        let w = Float(a[p + 3]) / 255
+                        guard w > 0 else { continue }
+                        let ox = Float(b[p]) / 255 * 2 - 1, oy = Float(b[p + 1]) / 255 * 2 - 1
+                        var m = SIMD3(ox, oy, 1 - abs(ox) - abs(oy))
+                        if m.z < 0 {
+                            m = SIMD3((1 - abs(oy)) * (ox >= 0 ? 1 : -1), (1 - abs(ox)) * (oy >= 0 ? 1 : -1), m.z)
+                        }
+                        m = simd_normalize(m)
+                        colour += w * SIMD3(linear[Int(a[p])], linear[Int(a[p + 1])], linear[Int(a[p + 2])])
+                        world += w * (m.x * r + m.y * up + m.z * d)
+                        ao += w * Float(b[p + 2]) / 255
+                        weight += w
+                    }
+                }
+                if weight > 0 {
+                    out.append(SIMD4(colour / weight, Swift.min(weight / Swift.max(rays, 1), 1)))
+                    out.append(SIMD4(world / weight, ao / weight))
+                } else {
+                    out.append(SIMD4(0, 0, 0, 0))
+                    out.append(SIMD4(0, 0, 1, 1))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Per community (its run of `impostorViews` layers): the coverage-weighted mean linear
+    /// albedo and AO of what its patch views show.
+    static func patchMeans(albedo: MTLTexture, normal: MTLTexture) -> [SIMD4<Float>] {
+        let n = albedo.width, views = impostorViews
+        let groups = albedo.arrayLength / views
+        let linear: [Float] = (0..<256).map {
+            let v = Float($0) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return (0..<groups).map { g in
+            var sum = SIMD4<Float>(repeating: 0), weight: Float = 0
+            var a = [UInt8](repeating: 0, count: n * n * 4), b = a
+            for v in 0..<views {
+                let layer = g * views + v
+                albedo.getBytes(&a, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                normal.getBytes(&b, bytesPerRow: n * 4, bytesPerImage: n * n * 4, from: MTLRegionMake2D(0, 0, n, n),
+                                mipmapLevel: 0, slice: layer)
+                for p in 0..<(n * n) {
+                    let w = Float(a[p * 4 + 3]) / 255
+                    guard w > 0 else { continue }
+                    sum += w * SIMD4(linear[Int(a[p * 4])], linear[Int(a[p * 4 + 1])], linear[Int(a[p * 4 + 2])],
+                                     Float(b[p * 4 + 2]) / 255)
+                    weight += w
+                }
+            }
+            return weight > 0 ? sum / weight : SIMD4(0.05, 0.08, 0.03, 0.7)
+        }
     }
 
     /// Mip chains for baked views (coverage-preserving for the albedo's alpha), on the CPU,
@@ -785,7 +1013,7 @@ final class FloraRenderer {
         guard let blit = cmd.makeBlitCommandEncoder() else { return }
         blit.label = "flora clear"
         blit.fill(buffer: counts, range: 0..<counts.length, value: 0)
-        blit.fill(buffer: patchCounts, range: 0..<patchCounts.length, value: 0)
+        for p in patchLevels { blit.fill(buffer: p.counts, range: 0..<p.counts.length, value: 0) }
         blit.endEncoding()
         guard let enc = cmd.makeComputeCommandEncoder() else { return }
         enc.label = "flora scatter"
@@ -822,25 +1050,27 @@ final class FloraRenderer {
         enc.dispatchThreads(MTLSize(width: FloraRenderer.buckets, height: 1, depth: 1),
                             threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
 
-        // Stand patches from the single trees' end out to `patchRange`.
-        let patchCell = Float(FloraRenderer.patchCell)
-        let patchCells = Int((2.2 * patchRange / patchCell).rounded(.up)) + 2
-        let po = SIMD2((Float(eye.x) / patchCell).rounded(.down) - Float(patchCells / 2),
-                       (Float(eye.y) / patchCell).rounded(.down) - Float(patchCells / 2))
-        var pp: [SIMD4<Float>] = [SIMD4(po.x, po.y, Float(patchCells), 0),
-                                  SIMD4(canopyRange, patchRange, Float(FloraRenderer.patchCapacity), 0)]
-        enc.setComputePipelineState(patchScatter)
-        enc.setBuffer(patchCounts, offset: 0, index: 5)
-        enc.setBuffer(patchInstances, offset: 0, index: 6)
-        enc.setBytes(&pp, length: pp.count * 16, index: 7)
-        enc.setBuffer(patchExtents, offset: 0, index: 8)
-        enc.dispatchThreads(MTLSize(width: patchCells, height: patchCells, depth: 1), threadsPerThreadgroup: group)
-        enc.setComputePipelineState(patchArgumentsPipeline)
+        // Stand patches from the single trees' end, level by level, out to `patchRange`.
         var quad = patchQuad
-        enc.setBytes(&quad, length: MemoryLayout<Mesh>.stride, index: 8)
-        enc.setBuffer(patchArguments, offset: 0, index: 9)
-        enc.dispatchThreads(MTLSize(width: Communities.table.count, height: 1, depth: 1),
-                            threadsPerThreadgroup: MTLSize(width: 16, height: 1, depth: 1))
+        for (level, p) in patchLevels.enumerated() {
+            let cells = Int((2.2 * p.range / p.cell).rounded(.up)) + 2
+            let po = SIMD2((Float(eye.x) / p.cell).rounded(.down) - Float(cells / 2),
+                           (Float(eye.y) / p.cell).rounded(.down) - Float(cells / 2))
+            var pp: [SIMD4<Float>] = [SIMD4(po.x, po.y, Float(cells), 0),
+                                      SIMD4(level == 0 ? canopyRange : patchLevels[level - 1].range, p.range, Float(p.capacity), p.cell),
+                                      SIMD4(Float(level), level == 0 ? 1 : 0, level == patchLevels.count - 1 ? 1 : 0, 0)]
+            enc.setComputePipelineState(patchScatter)
+            enc.setBuffer(p.counts, offset: 0, index: 5)
+            enc.setBuffer(p.instances, offset: 0, index: 6)
+            enc.setBytes(&pp, length: pp.count * 16, index: 7)
+            enc.setBuffer(p.extents, offset: 0, index: 8)
+            enc.dispatchThreads(MTLSize(width: cells, height: cells, depth: 1), threadsPerThreadgroup: group)
+            enc.setComputePipelineState(patchArgumentsPipeline)
+            enc.setBytes(&quad, length: MemoryLayout<Mesh>.stride, index: 8)
+            enc.setBuffer(p.arguments, offset: 0, index: 9)
+            enc.dispatchThreads(MTLSize(width: Communities.table.count, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 16, height: 1, depth: 1))
+        }
         enc.endEncoding()
     }
 
@@ -1044,15 +1274,17 @@ final class FloraRenderer {
                                       indirectBuffer: arguments, indirectBufferOffset: b * 20)
         }
         enc.setRenderPipelineState(patches)
-        var patchCapacity = UInt32(FloraRenderer.patchCapacity)
-        enc.setVertexBuffer(patchInstances, offset: 0, index: 3)
-        enc.setVertexBuffer(patchExtents, offset: 0, index: 4)
-        enc.setVertexBytes(&patchCapacity, length: 4, index: 5)
-        enc.setFragmentTexture(patchAlbedo, index: 10)
-        enc.setFragmentTexture(patchNormal, index: 11)
-        for b in 0..<Communities.table.count {
-            enc.drawIndexedPrimitives(type: .triangle, indexType: .uint32, indexBuffer: indices, indexBufferOffset: 0,
-                                      indirectBuffer: patchArguments, indirectBufferOffset: b * 20)
+        for p in patchLevels {
+            var patchCapacity = UInt32(p.capacity)
+            enc.setVertexBuffer(p.instances, offset: 0, index: 3)
+            enc.setVertexBuffer(p.extents, offset: 0, index: 4)
+            enc.setVertexBytes(&patchCapacity, length: 4, index: 5)
+            enc.setFragmentTexture(p.albedo, index: 10)
+            enc.setFragmentTexture(p.normal, index: 11)
+            for b in 0..<Communities.table.count {
+                enc.drawIndexedPrimitives(type: .triangle, indexType: .uint32, indexBuffer: indices, indexBufferOffset: 0,
+                                          indirectBuffer: p.arguments, indirectBufferOffset: b * 20)
+            }
         }
     }
 

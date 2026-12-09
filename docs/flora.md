@@ -570,6 +570,43 @@ terrain far away. Built here in that order of value.
   - Same view blend, time fades (at both ends of the range) and occlusion as the trees.
   - They give ridgelines and pali edges a broken silhouette and continue the stands
     seamlessly where the single trees end.
+- **Far forest** (the 2.5 km edge and the smooth hills beyond):
+  - The edge was both the patches stopping on a line and the canopy shading beyond never
+    matching them: it was 1.2–1.7× darker, greener and 4–5× smoother.
+  - Each patch cell now ends somewhere in the last quarter of the last level's range, and
+    over the same band the canopy shading takes on the patches' look. That look is their
+    communities' mean colour and AO, averaged from the patch bake at start-up
+    (`FloraRenderer.patchMeans`, TerrainShaders' FarStands), lit with the leaves' wrap and
+    back-scatter. Pali walls keep the mat.
+  - Coarser levels (`patchLevels`): 48 m cells to 6 km and 192 m cells to 10 km. Each is
+    baked from the level below's cards (`bakeMerged`): 4 × 4 children scattered, scaled,
+    turned by quarter turns (so each child's view is one of the baked views) and tinted
+    as `floraPatches` would place them, dropped by crown cover at the first merge only.
+    Their views are 64² texels.
+  - Levels hand over block by block. A coarse cell and the finer cells inside it swap at
+    the same distance, measured to the coarse cell's centre, at a point that varies from
+    block to block (`floraPatchHandover`). The swap uses the usual time fade.
+  - A coarse cell is skipped where any corner is sea or two corners are wall.
+  - A card's stand is baked on level ground, so a 48 m or 192 m card on a crest or a slope
+    showed its stand as a flat shelf: rows of them along skylines, terraces down slopes.
+    Each card now leans with the ground plane through its four corner samples (a shear
+    across the screen, `lean`, in `floraPatchVertex`). Where the plane can't fit the
+    ground, the card is left to the canopy shading: ground more than a quarter of the
+    trees' height off the plane (crests, hollows), or a slope toward or away from the eye
+    (a camera-facing card can't follow that). The 12 m cards lean with the local
+    gradient. Cells are jittered by ±40% (children ±45%) so cards don't line up in rows.
+  - Past the last level, the canopy shading treats the coarsest level as a voxel of canopy
+    (`patchViewStats`, TerrainShaders' farViews). Each of its views stores the mean colour
+    and AO of the leaves the rays through its cell meet, and their mean world normal; the
+    normal's length is the spread. Looked up by the direction to the eye, the sunlit and
+    shaded sides of the crowns show as they would. A spread of normals lights more evenly
+    than one. Against the patches it is 7–15% darker at every sun angle tried. Before
+    this step it was 0.97–1.25 depending on the sun.
+  - Ridges many kilometres off now carry broken, crowned silhouettes.
+  - Cost: every patch cell, on every level, is first tested against the view as a column
+    from the sea to the highest ground, before any lookup. With that, the medians of three
+    runs at 2560×1440 against main are +0.07 ms on average over 62 views × times. Oʻahu's
+    forest lookouts are +0.05 to +0.3 ms, and seed 42's structure views −0.4 to +0.4 ms.
 - **After Scott's first look** (red cliffs showing, canopy too low in contrast):
   - On pali the mat now covers nearly all soil streaks and most of the far albedo's rock.
     It stays near-continuous, and covers the ground wherever plants grow at all, since

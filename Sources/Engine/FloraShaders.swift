@@ -1193,7 +1193,6 @@ fragment float4 floraImpostorFragment(FloraImpostorOut in [[stage_in]], constant
 // the impostors' eight views (FloraRenderer.bakePatches). They give ridgelines and pali
 // edges their broken silhouette. Same view selection, LOD fades and occlusion as the trees.
 
-constant float kPatchCell = \(FloraRenderer.patchCell);
 
 // A patch tree for the bake: floraVertex's placement without the wind, about the patch
 // centre, seen as floraBakeView sees a plant. Instance: tree × views + view. frame: sphere
@@ -1214,11 +1213,92 @@ vertex FloraBakeOut floraPatchBakeVertex(uint vid [[vertex_id]], uint iid [[inst
     return floraBakeView(p, n, (p.z - inst.position[2]) / max(inst.height, 0.1), v, frame.x, frame.y, int(iid % views));
 }
 
+// A coarser level's patch, baked from the level below's cards (FloraRenderer.bakeMerged):
+// each child card square to the bake view, showing the child's own view from there (turned
+// a whole number of quarter turns, so that is one of the baked views exactly). Instance:
+// child × views + view.
+struct FloraPatchChild {
+    float4 place;           // x, y (m, about the patch centre), scale, quarter turns
+    float4 card;            // card centre height, sphere radius (m, at scale 1), tint, unused
+};
+
+struct FloraMergeOut {
+    float4 position [[position]];
+    float2 uv;
+    float tint [[flat]];
+    int layer [[flat]];             // the child's view
+    float4 basis [[flat]];          // the child view's right and up in this view's right/up
+    uint target [[render_target_array_index]];
+};
+
+vertex FloraMergeOut floraPatchMergeVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                           const device FloraPatchChild *children [[buffer(3)]],
+                                           constant float4 &frame [[buffer(4)]]) {
+    uint views = uint(frame.z);
+    FloraPatchChild c = children[iid / views];
+    int view = int(iid % views);
+    float3 d = floraImpostorDirection(view), r, up;
+    floraImpostorBasis(d, r, up);
+    float turn = c.place.w * M_PI_2_F;
+    float2 rotation = float2(cos(turn), sin(turn));
+    // The child's view along d, in its own frame: a quarter turn maps the grid onto itself.
+    float2 g = (floraHemiOct(floraToPlant(d, rotation)) * 0.5 + 0.5) * float(kFloraImpostorGrid - 1);
+    int2 k = clamp(int2(round(g)), int2(0), int2(kFloraImpostorGrid - 1));
+    int layer = k.x + kFloraImpostorGrid * k.y;
+    float3 cd = floraImpostorDirection(layer), cr, cu;
+    floraImpostorBasis(cd, cr, cu);
+    cr = floraFromPlant(cr, rotation);
+    cu = floraFromPlant(cu, rotation);
+    // Two triangles: corners 0 1 2, 2 1 3.
+    uint corners[6] = {0u, 1u, 2u, 2u, 1u, 3u};
+    uint q = corners[vid % 6u];
+    float2 corner = float2(float(q & 1u), float(q >> 1)) * 2.0 - 1.0;
+    float radius = c.card.y * c.place.z;
+    float3 centre = float3(c.place.xy, c.card.x * c.place.z);
+    float3 o = centre + radius * (corner.x * cr + corner.y * cu) - float3(0.0, 0.0, frame.y);
+    FloraMergeOut out;
+    out.position = float4(dot(o, r) / frame.x, dot(o, up) / frame.x, 0.5 - 0.5 * dot(o, d) / frame.x, 1.0);
+    out.uv = float2(0.5 + 0.5 * corner.x, 0.5 - 0.5 * corner.y);
+    out.tint = c.card.z;
+    out.layer = layer;
+    out.basis = float4(dot(cr, r), dot(cr, up), dot(cu, r), dot(cu, up));
+    out.target = uint(view);
+    return out;
+}
+
+fragment FloraBakeTargets floraPatchMergeFragment(FloraMergeOut in [[stage_in]],
+                                                  texture2d_array<float> albedo [[texture(6)]],
+                                                  texture2d_array<float> normal [[texture(7)]]) {
+    constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_zero);
+    float4 c = albedo.sample(s, in.uv, uint(in.layer));
+    if (c.a < 0.5) discard_fragment();
+    // Clamped, not zeroed: past the image's edge a normal of zero means nothing.
+    constexpr sampler edge(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    float4 packed = normal.sample(edge, in.uv, uint(in.layer));
+    float3 n = octDecode(packed.xy * 2.0 - 1.0);
+    // The child view's right and up are this view's but for a turn about the view axis
+    // (straight down, where right is fixed): the normal turns with them.
+    float2 xy = n.x * in.basis.xy + n.y * in.basis.zw;
+    FloraBakeTargets o;
+    o.albedo = float4(c.rgb * in.tint, 1.0);
+    o.normal = float4(octEncode(normalize(float3(xy, n.z))) * 0.5 + 0.5, packed.b, packed.a > 0.5 ? 1.0 : 0.0);
+    return o;
+}
+
 // Where the patch scatter looks, laid out as FloraRenderer.scatterPatches writes it.
 struct FloraPatchParams {
     float4 grid;            // first cell (xy), cells per side, unused
-    float4 range;           // nearest, farthest distance (m), bucket capacity, unused
+    float4 range;           // nearest, farthest distance (m), bucket capacity, cell size (m)
+    float4 level;           // level, 1 if the first, 1 if the last, unused
 };
+
+// Where a level's cell hands over to the next level's (FloraRenderer.patchLevels): as a
+// share of the band at the end of the range, the same for the cell and for each of the
+// level below's cells inside it, so a block of cells and the card that stands in for them
+// swap at once, at a distance that varies from block to block.
+float floraPatchHandover(int2 cell, int level, uint seed) {
+    return floraRandom(floraHash(cell, 61u + uint(level), seed), 0);
+}
 
 kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
                          constant FloraParams &f [[buffer(1)]],
@@ -1243,10 +1323,38 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     int side = int(pp.grid.z);
     if (int(gid.x) >= side || int(gid.y) >= side) return;
     int2 cell = int2(pp.grid.xy) + int2(gid);
-    uint h = floraHash(cell, 7u, uint(f.counts.w));
-    float2 xy = (float2(cell) + 0.5 + 0.3 * (float2(floraRandom(h, 0), floraRandom(h, 1)) - 0.5)) * kPatchCell;
+    int tier = int(pp.level.x);
+    bool first = pp.level.y > 0.0, last = pp.level.z > 0.0;
+    float size = pp.range.w;
+    uint seed = uint(f.counts.w);
+    uint h = floraHash(cell, 7u + 16u * uint(tier), seed);
+    // Well off the grid's centres, so neighbouring cards (one stand each) never line up in rows.
+    float2 xy = (float2(cell) + 0.5 + 0.8 * (float2(floraRandom(h, 0), floraRandom(h, 1)) - 0.5)) * size;
     float2 rel = xy - u.cameraPosition.xy;
     float nearest = pp.range.x, farthest = pp.range.y;
+    // Where this level hands over: past the last, to the canopy shading, cell by cell
+    // somewhere in the last quarter of the range (terrainFragment's farShare takes over at
+    // the same rate); between levels, block by block (floraPatchHandover), by the distance
+    // of the coarser cell's centre.
+    int2 parent = int2(floor(float2(cell) / float(\(FloraRenderer.patchMerge))));
+    float2 eye = u.cameraPosition.xy;
+    float outer = last ? 1.0 - 0.25 * floraRandom(h, 7) : 1.0 - 0.25 * floraPatchHandover(parent, tier + 1, seed);
+    float outerAt = last ? 0.0 : distance((float2(parent) + 0.5) * size * float(\(FloraRenderer.patchMerge)), eye);
+    float inner = first ? 1.0 : 1.0 - 0.25 * floraPatchHandover(cell, tier, seed);
+    float innerAt = first ? 0.0 : distance((float2(cell) + 0.5) * size, eye);
+    farthest *= outer;
+    nearest *= inner;
+    if (!first && innerAt < nearest * (1.0 - 2.0 * kLodHysteresis)) return;
+    // Out of view whatever the ground's height: skipped before any lookup. A column from the
+    // sea to the highest ground, as wide as the largest card a cell this size holds.
+    {
+        float reach = 1.5 * size + 30.0;
+        float3 low = float3(xy, f.lods.z) - u.cameraPosition, high = float3(xy, u.maxHeight + 40.0) - u.cameraPosition;
+        for (int i = 0; i < 6; i++) {
+            float4 plane = f.planes[i];
+            if (max(dot(plane.xyz, low), dot(plane.xyz, high)) + plane.w < -reach) return;
+        }
+    }
     // Only the outer edge is cut here, horizontally: the inner edge goes by 3D distance
     // below, as the single trees' end does. Cutting it horizontally too left a ring with
     // neither trees nor patches under a camera high above the ground.
@@ -1273,7 +1381,7 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     inst.scale = scale;
     float yaw = floraRandom(h, 5) * 6.2831853;
     inst.rotation = float2(cos(yaw), sin(yaw));
-    inst.lean = 0.0;
+    inst.lean = gradient;  // the card follows the slope across it (floraPatchVertex)
     inst.tint = 0.9 + 0.2 * floraRandom(h, 6);
     inst.phase = 0.0;
     inst.height = e.z * scale;
@@ -1283,11 +1391,38 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
         if (dot(f.planes[i].xyz, centre) + f.planes[i].w < -radius) return;
     }
     if (floraOccluded(hzbInfo, hzb, centre + u.cameraPosition, radius)) return;
+    // Seen, a coarser card spans more ground: none where any of it is sea, nor where much
+    // of it is wall (the pali keep their mat). It follows a plane through the ground across
+    // it, tilting along the screen (floraPatchVertex); what it cannot follow it is not drawn
+    // over, leaving it to the canopy shading: a crest or a hollow (ground off that plane by
+    // more than a quarter of its trees' height), or a slope toward or away from the eye. On
+    // those one card's level stand read as a shelf on the skyline, and a slope as terraces.
+    if (tier > 0) {
+        int steep = 0;
+        float z[4];
+        for (int k = 0; k < 4; k++) {
+            float2 o = 0.35 * size * float2(k & 1 ? 1.0 : -1.0, k & 2 ? 1.0 : -1.0);
+            float2 g;
+            z[k] = floraGround(t, d, detail, pages, tiles, xy + o, length(rel + o), g);
+            if (z[k] < f.lods.z + 0.5) return;
+            steep += length(g) > 0.84 ? 1 : 0;
+        }
+        if (steep >= 2) return;
+        float span = 0.7 * size;
+        float2 tilt = float2(z[1] + z[3] - z[0] - z[2], z[2] + z[3] - z[0] - z[1]) / (2.0 * span);
+        float mean = 0.25 * (z[0] + z[1] + z[2] + z[3]);
+        float twist = 0.25 * abs(z[0] + z[3] - z[1] - z[2]);
+        float allowed = 0.25 * inst.height;
+        float facing = abs(dot(tilt, normalize(rel))) * 0.5 * size;
+        if (facing > allowed || abs(ground - mean) > allowed || twist > allowed) return;
+        inst.lean = tilt;
+        inst.position = packed_float3(xy.x, xy.y, min(ground, mean));
+    }
 
     // In range or not, faded in time as the trees' LODs are (state 0 drawn, 3 not).
     float dist = length(centre);
     uint frame = uint(f.lods2.z) & 0xffffu;
-    uint key = floraLodKey(cell, true) * 0x9e3779b1u | 1u;
+    uint key = (floraLodKey(cell, true) ^ uint(tier) * 0x632be5abu) * 0x9e3779b1u | 1u;
     int slot = floraLodSlot(lodKeys, lodValues, key, frame);
     uint state = slot >= 0 ? lodValues[slot] : 0u;
     bool seen = slot >= 0 && ((frame - (state >> 16)) & 0xffffu) <= 2u && (state >> 16) != 0u;
@@ -1295,9 +1430,9 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     uint target;
     if (seen) {
         float slack = current == 0u ? kLodHysteresis : -kLodHysteresis;
-        target = dist > nearest * (1.0 - slack) && dist < farthest * (1.0 + slack) ? 0u : 3u;
+        target = (first ? dist : innerAt) > nearest * (1.0 - slack) && (last ? dist : outerAt) < farthest * (1.0 + slack) ? 0u : 3u;
     } else {
-        target = dist > nearest && dist < farthest ? 0u : 3u;
+        target = (first ? dist : innerAt) > nearest && (last ? dist : outerAt) < farthest ? 0u : 3u;
         current = target;
         from = target;
         progress = kLodProgressMax;
@@ -1328,7 +1463,7 @@ kernel void floraPatchArguments(const device uint *counts [[buffer(5)]],
                                 device FloraDrawArguments *args [[buffer(9)]],
                                 constant FloraPatchParams &pp [[buffer(7)]],
                                 uint bucket [[thread_position_in_grid]]) {
-    if (bucket >= 11u) return;
+    if (bucket >= \(Communities.table.count)u) return;
     uint capacity = uint(pp.range.z);
     args[bucket].indexCount = quad.indexCount;
     args[bucket].instanceCount = min(counts[bucket], capacity);
@@ -1349,8 +1484,16 @@ vertex FloraImpostorOut floraPatchVertex(uint vid [[vertex_id]], uint iid [[inst
     int community = int(iid / capacity);
     float4 e = patches[community].extent;
     float3 centre = float3(inst.position) + float3(0.0, 0.0, \(FloraRenderer.patchCentre) * max(e.z, 1.0) * inst.scale);
-    return floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale,
-                               float2(e.x, 0.5 * (1.0 + \(FloraRenderer.patchFoot)) * max(e.z, 1.0)) * inst.scale, inst, community);
+    FloraImpostorOut o = floraImpostorFacing(u, float2(v.uv), centre, e.w * inst.scale,
+                                             float2(e.x, 0.5 * (1.0 + \(FloraRenderer.patchFoot)) * max(e.z, 1.0)) * inst.scale,
+                                             inst, community);
+    // A coarser card follows the ground's tilt across it (floraPatches): each column of its
+    // trees stands where the ground beneath it does.
+    if (any(inst.lean != 0.0)) {
+        o.world.z += dot(inst.lean, o.world.xy - float2(inst.position.xy));
+        o.position = u.viewProjection * float4(o.world - u.cameraPosition, 1.0);
+    }
+    return o;
 }
 
 """
