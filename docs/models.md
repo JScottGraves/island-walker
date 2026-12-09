@@ -140,7 +140,13 @@ in one draw, each vertex naming its part. Material names map as usual, with the 
 codes: paint → kWalker (yellow, gunmetal, black stencils, red labels; lightly worn through
 to stainless), a near-black paint (darker than 0.03) → the eyes' lenses, galvanised →
 brushed stainless, lamp → the eyes' tiny indicator LEDs in their own colour (`lamp_red`,
-`lamp_blue`), always lit.
+`lamp_blue`, and the Meshy head's orange lens rings, `lamp_orange`), always lit.
+
+The head is generated in Meshy rather than built in the script: `models/meshy-head.blend` holds
+it already fitted (facing +Y, scaled to the walker, its origin at the head joint) and split from
+its texture into flat colours per face (`paint_yellow`, `paint_gunmetal`, `paint_gunmetal_dark`,
+`paint_lens`, `lamp_orange`), since the engine reads no textures. `meshy_head()` loads it in place
+of the procedural head; set `MESHY_HEAD = False` for the old one.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.

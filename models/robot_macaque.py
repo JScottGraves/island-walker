@@ -55,6 +55,13 @@ WARNING = (0.45, 0.025, 0.02)
 LED_RED = (1.0, 0.04, 0.02)
 LED_BLUE = (0.05, 0.25, 1.0)
 LED_STRENGTH = 8.0
+# The Meshy head's lens rings (linear RGB, lit like the LEDs) and its darkest frame plates.
+LED_ORANGE = (1.0, 0.35, 0.03)
+GUNMETAL_DARK = (0.04, 0.042, 0.045)   # above the engine's lens-glass cut (0.03)
+
+# The head: the Meshy-generated one (models/meshy-head.blend, flat colours from its texture),
+# or the procedural one below when False.
+MESHY_HEAD = True
 
 # ---- Stance: joints (x right, y forward, z up), left side; the right mirrors x ----
 SHOULDER = Vector((0.20, 0.28, 0.94))
@@ -102,11 +109,14 @@ def setup():
         ("stencil", STENCIL, 0.6, 0.0),
         ("warning", WARNING, 0.55, 0.0),
         ("led_blue", LED_BLUE, 0.1, 0.0),
+        ("led_orange", LED_ORANGE, 0.1, 0.0),
+        ("frame_dark", GUNMETAL_DARK, 0.45, 0.6),
     ]:
         name = {"yellow": "paint_yellow", "frame": "paint_gunmetal", "steel": "steel", "galv": "galvanised",
                 "rubber": "rubber", "lens": "paint_lens", "cable": "rubber_cable",
                 "led_red": "lamp_red", "stencil": "paint_stencil", "warning": "paint_warning",
-                "led_blue": "lamp_blue"}[key]
+                "led_blue": "lamp_blue", "led_orange": "lamp_orange",
+                "frame_dark": "paint_gunmetal_dark"}[key]
         m = bpy.data.materials.new(name)
         m.use_nodes = True
         bsdf = m.node_tree.nodes.get("Principled BSDF")
@@ -548,6 +558,9 @@ def head():
         cable(bm, [(dx * s, 0.50, 1.05), (dx * s * 1.2, 0.43, 1.0), (dx * s * 1.1, 0.36, 0.96), (dx * s, 0.30, 0.95)],
               r=0.008)
     part("neck", bm, slots(), C["head"], NECK_BASE, parent="chest")
+    if MESHY_HEAD:
+        meshy_head()
+        return
 
     S = Vector((0, 0.56, 1.13))
     P = lambda x, y, z: S + Vector((x, y, z))
@@ -677,6 +690,28 @@ def head():
             if k in (1, 4, 7):
                 bolts(bm, [mid + ax * 0.0125], ax, r=0.0035, h=0.003)
     part("head", bm, slots(), C["head"], HEAD_JOINT, parent="neck")
+
+
+def meshy_head():
+    """The head generated in Meshy (a round-skulled robot macaque, 6,304 triangles), fitted in
+    ~/JScottGraves/meshy/parts/walker-parts.blend: turned to face +Y, scaled to the old head's
+    size, its origin at the head joint (the oval socket under the cranium sits on the neck).
+    Its texture is split into flat colours per face: yellow armour, gunmetal and darker
+    gunmetal frame, and in each eye a near-black lens in an orange ring lit like the LEDs."""
+    path = os.path.join(HERE, "meshy-head.blend")
+    with bpy.data.libraries.load(path) as (src, dst):
+        dst.meshes = ["meshy_head"]
+    me = dst.meshes[0]
+    keys = {"paint_yellow": "yellow", "paint_gunmetal": "frame", "paint_gunmetal_dark": "frame_dark",
+            "lamp_orange": "led_orange", "paint_lens": "lens"}
+    for i, m in enumerate(list(me.materials)):
+        me.materials[i] = M[keys[m.name.split(".")[0]]]
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.translate(bm, verts=bm.verts, vec=HEAD_JOINT)
+    mats = list(me.materials)
+    bpy.data.meshes.remove(me)
+    part("head", bm, mats, C["head"], HEAD_JOINT, parent="neck")
 
 
 def hand(side, wrist, prefix):
@@ -855,13 +890,14 @@ def markings():
         ob, p, n = surface("chest", (0.5 * s, 0.21, 0.835), (-s, 0, 0))
         add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "MAC-100", p - o, (0, s, 0), n, 0.012))
     S = Vector((0, 0.56, 1.13))
-    ob, p, n = surface("head", S + Vector((0, -0.5, 0.075)), (0, 1, 0))
-    add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.085, 0.026, pitch=0.022))
-    for s in (1, -1):
-        ob, p, n = surface("head", S + Vector((0.05 * s, -0.025, 0.4)), (0, 0, -1))
-        add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.011))
-    ob, p, n = surface("head", S + Vector((-0.09, 0.5, -0.005)), (0, -1, 0))
-    add(ob, lambda bm, o: stencil(bm, "MAC-100", p - o, (-1, 0, 0), n, 0.0065, mat=0))
+    if not MESHY_HEAD:   # the procedural head's own markings
+        ob, p, n = surface("head", S + Vector((0, -0.5, 0.075)), (0, 1, 0))
+        add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.085, 0.026, pitch=0.022))
+        for s in (1, -1):
+            ob, p, n = surface("head", S + Vector((0.05 * s, -0.025, 0.4)), (0, 0, -1))
+            add(ob, lambda bm, o, p=p, n=n, s=s: stencil(bm, "UNIT 04", p - o, (0, s, 0), n, 0.011))
+        ob, p, n = surface("head", S + Vector((-0.09, 0.5, -0.005)), (0, -1, 0))
+        add(ob, lambda bm, o: stencil(bm, "MAC-100", p - o, (-1, 0, 0), n, 0.0065, mat=0))
     ob, p, n = surface("pelvis", (0, -0.9, 0.84), (0, 1, 0))
     add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
     ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))

@@ -377,4 +377,22 @@ final class StructureModelTests: XCTestCase {
         let head = try part("head")
         XCTAssertTrue(model.mesh.vertices[head.vertices].contains { $0.material == .lamp })
     }
+
+    /// The head is the Meshy-generated one, split into flat colours: its eyes are orange lens
+    /// rings lit like the LEDs (lamp_orange), round a near-black lens, and it turns about the
+    /// same neck joint as before.
+    func testRobotMacaqueMeshyHead() throws {
+        let model = try StructureModel.named("robot-macaque")
+        let head = try XCTUnwrap(model.parts.first { $0.name == "head" })
+        XCTAssertEqual(head.pivot.x, 0, accuracy: 1e-4)
+        XCTAssertEqual(head.pivot.y, -0.47, accuracy: 1e-4)
+        XCTAssertEqual(head.pivot.z, 1.07, accuracy: 1e-4)
+        let vertices = model.mesh.vertices[head.vertices]
+        let orange = vertices.filter { $0.material == .lamp && $0.colour.x > 0.9 && $0.colour.y > 0.2 && $0.colour.y < 0.5 && $0.colour.z < 0.1 }
+        XCTAssertGreaterThan(orange.count, 100, "orange lens rings")
+        // Both eyes, either side of the midline.
+        XCTAssertTrue(orange.contains { $0.position.x > 0.03 })
+        XCTAssertTrue(orange.contains { $0.position.x < -0.03 })
+        XCTAssertTrue(vertices.contains { $0.material == .paint && $0.colour.max() < 0.03 }, "lens")
+    }
 }
