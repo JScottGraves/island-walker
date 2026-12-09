@@ -43,15 +43,18 @@ final class GroundClusterTests: XCTestCase {
         XCTAssertGreaterThan(rankRuns, wild)
     }
 
-    /// Each of a cluster's three crossed cards shows a third of its depth, so together they
-    /// show its blades about once.
-    func testSideCardsShowASlabOfThePatch() {
+    /// Each of a cluster's three crossed cards shows the third of its blades nearest its
+    /// middle, so together they show its blades about once, even for a few big bunches
+    /// (kawelu's patch holds about a dozen) that a fixed-depth slab could miss altogether.
+    func testSideCardsShowAThirdOfThePatch() {
         for kind in Clusters.Kind.allCases {
             let all = Clusters.patch(kind), slab = Clusters.slab(kind)
-            XCTAssertTrue(slab.allSatisfy { abs($0.y) <= Clusters.size / 6 + 1e-9 })
-            if kind == .akiaki || kind == .lawn {
-                XCTAssertEqual(Double(slab.count), Double(all.count) / 3, accuracy: Double(all.count) * 0.08, "\(kind)")
-            }
+            XCTAssertFalse(slab.isEmpty, "\(kind)")
+            XCTAssertEqual(slab.count, (all.count + 2) / 3, "\(kind)")
+            // Nothing left out lies nearer the middle than what it shows.
+            let edge = slab.map { abs($0.y) }.max() ?? 0
+            XCTAssertEqual(all.filter { abs($0.y) < edge }.count <= slab.count, true, "\(kind)")
+            XCTAssertGreaterThanOrEqual(all.filter { abs($0.y) <= edge }.count, slab.count, "\(kind)")
         }
     }
 

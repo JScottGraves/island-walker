@@ -306,9 +306,12 @@ public enum GroundCover {
             return blades
         }
 
-        /// The patch's blades within a third of its depth of its middle (each upright card's).
+        /// The third of the patch's blades nearest its middle plane (each upright card's): a
+        /// third of the blades rather than of the depth, so a patch of a few big bunches
+        /// (kawelu) still shows some on every card.
         public static func slab(_ kind: Kind) -> [Blade] {
-            patch(kind).filter { abs($0.y) <= size / 6 }
+            let all = patch(kind)
+            return Array(all.sorted { abs($0.y) < abs($1.y) }.prefix((all.count + 2) / 3))
         }
 
         /// The height an upright card stands to (m): its tallest blade's.
