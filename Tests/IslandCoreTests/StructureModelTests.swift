@@ -433,6 +433,16 @@ final class StructureModelTests: XCTestCase {
     /// The legs are one Meshy hind leg cut at the knee, ankle and toes, each piece on its old
     /// bone, and mirrored: old pivots and parents, Meshy colours, the sole flat on the ground
     /// (its underside facing down) and the big toe on the inner side.
+    /// The chest's neck socket is capped: no hollow ring shows behind the head.
+    func testRobotMacaqueMeshyNeckCapped() throws {
+        let model = try StructureModel.named("robot-macaque")
+        let chest = try XCTUnwrap(model.parts.first { $0.name == "chest" })
+        let cap = model.mesh.vertices[chest.vertices].filter {
+            simd_length(SIMD2<Float>($0.position.x, $0.position.y + 0.294)) < 0.012 && $0.position.z > 1.14
+        }
+        XCTAssertFalse(cap.isEmpty, "neck socket capped")
+    }
+
     func testRobotMacaqueMeshyLegs() throws {
         let model = try StructureModel.named("robot-macaque")
         for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
@@ -451,6 +461,12 @@ final class StructureModelTests: XCTestCase {
             let sole = model.mesh.vertices[foot.vertices].filter { $0.position.z < 0.012 }
             XCTAssertGreaterThan(sole.count, 30, "\(side)foot: flat sole")
             XCTAssertGreaterThan(sole.filter { $0.normal.z < -0.7 }.count, sole.count / 3, "\(side)foot: sole faces down")
+            // The toes are cut at the walker's toe joint, so they bend where they join the foot:
+            // nothing of the toes behind the pivot, nothing of the foot far ahead of it.
+            let toePart = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
+            let toePivot = Float(toePart.pivot.y)
+            XCTAssertLessThan(model.mesh.vertices[toePart.vertices].map(\.position.y).max() ?? 1, toePivot + 0.005, "\(side)toes behind joint")
+            XCTAssertGreaterThan(model.mesh.vertices[foot.vertices].map(\.position.y).min() ?? -1, toePivot - 0.005, "\(side)foot ahead of toe joint")
             // The big toe reaches furthest to the inside.
             let toes = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
             let xs = model.mesh.vertices[toes.vertices].map { $0.position.x * s }

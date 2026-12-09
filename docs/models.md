@@ -159,7 +159,9 @@ mirrored for the right (`MESHY_ARMS`).
 The legs are one Meshy hind leg (`models/meshy-legs.blend`), standing straight, cut at its
 knee and ankle centres and across the toes' roots: thigh and shank on their old bones (kneecap
 forward), the foot and toes scaled 0.85 so the ankle keeps its height with the sole flat on the
-ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`).
+ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`). The toes are cut at the walker's
+toe joint, so they bend where they join the foot. The chest's open neck socket is capped with a
+low gunmetal dome.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.
