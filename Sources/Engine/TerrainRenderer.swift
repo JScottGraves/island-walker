@@ -18,6 +18,34 @@ public final class TerrainRenderer {
         var quads: Int32
     }
 
+    /// A node as the terrain draws it (TerrainShaders' TerrainDrawNode): with the slot of
+    /// the vertex pool holding its baked vertices.
+    struct DrawNode {
+        var origin: SIMD2<Float>
+        var lod: Int32
+        var quads: Int32
+        var slot: Int32 = -1
+        var pad: Int32 = 0
+    }
+
+    /// One baked vertex (TerrainShaders' BakedVertex): two heights, two slopes, four halves.
+    static let bakedVertexBytes = 32
+    /// Vertices per slot of the pool: a full node's grid.
+    static let vertexSlot = (nodeQuads + 1) * (nodeQuads + 1)
+    /// Slots the pool starts with: a long view draws about 100 nodes, so this keeps those
+    /// of a turn of the head around too. It grows if a frame needs more.
+    static let initialVertexSlots = 256
+
+    /// What a slot's bake read, to tell when it is out of date: the tile changes it saw
+    /// (TerrainStreamer.changes), and each fine detail level's region.
+    struct BakeRecord {
+        var x: Double, y: Double, size: Double
+        var lod: Int
+        var tiles: Int
+        var checked: Int
+        var detail: [TerrainVertexCache.DetailRegion]
+    }
+
     struct TerrainParams {
         var cellMetres: Float, heightOffset: Float, heightScale: Float, domainSize: Float
         var levels: Int32, tileSize: Int32, lodCount: Int32, detailLods: Int32
@@ -169,10 +197,18 @@ public final class TerrainRenderer {
     let overview: Grid
     /// Index buffers of a node's full grid and of a quarter node's half-density grid.
     let nodeIndices: (full: MTLBuffer, half: MTLBuffer)
-    /// Selected nodes, one buffer per frame in flight.
-    let nodeBuffers: [MTLBuffer]
-    var nodeBufferIndex = 0
     static let maxNodes = 4096
+    /// The terrain's baked vertices (terrainBake): `vertexSlot` per slot of `vertexCache`.
+    var vertexPool: MTLBuffer
+    var vertexCache = TerrainVertexCache(capacity: TerrainRenderer.initialVertexSlots)
+    var bakeRecords: [BakeRecord?] = Array(repeating: nil, count: TerrainRenderer.initialVertexSlots)
+    let bakePipeline: MTLComputePipelineState
+    /// Most nodes rebaked in a frame because the data under them changed (oldest first; the
+    /// rest draw their older bake meanwhile). Nodes drawn for the first time are always
+    /// baked. Snapshots lift it, so every frame they draw is up to date.
+    public var bakeBudget = 32
+    /// The vertex pool's size in bytes.
+    public var vertexPoolBytes: Int { vertexPool.length }
     let skyVisibility: MTLTexture
     let horizons: MTLTexture
     /// The overview heights the shadow mesh is built from, for `sunShadow` to tell crowns
@@ -215,6 +251,8 @@ public final class TerrainRenderer {
     public private(set) var stats = Stats()
     public struct Stats: Sendable {
         public var nodes = 0
+        /// Terrain nodes whose vertices were baked in the last frame.
+        public var bakedNodes = 0
         public var residentTiles = 0
         public var loadingTiles = 0
         /// GPU time of the last completed frame drawn with `draw(in:)`, or of a settled frame
@@ -346,7 +384,7 @@ public final class TerrainRenderer {
         var buildingShadows = rayTraced && structures.contains { Hangar($0) != nil }
         constants.setConstantValue(&buildingShadows, type: .bool, index: 2)
         let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = library.makeFunction(name: "terrainVertex")
+        desc.vertexFunction = try library.makeFunction(name: "terrainVertex", constantValues: constants)
         desc.fragmentFunction = try library.makeFunction(name: "terrainFragment", constantValues: constants)
         desc.colorAttachments[0].pixelFormat = shadeFormat
         desc.depthAttachmentPixelFormat = depthFormat
@@ -551,11 +589,9 @@ public final class TerrainRenderer {
             throw RendererError.setup("node grids")
         }
         nodeIndices = (full, half)
-        nodeBuffers = try (0..<3).map { _ in
-            guard let b = device.makeBuffer(length: TerrainRenderer.maxNodes * MemoryLayout<NodeInstance>.stride,
-                                            options: .storageModeShared) else { throw RendererError.setup("node buffer") }
-            return b
-        }
+        guard let bake = library.makeFunction(name: "terrainBake") else { throw RendererError.setup("terrain bake kernel") }
+        bakePipeline = try device.makeComputePipelineState(function: bake)
+        vertexPool = try TerrainRenderer.makeVertexPool(device: device, slots: TerrainRenderer.initialVertexSlots)
 
         // Sky visibility and the horizon map, baked from the overview. With ray tracing the
         // horizon map decides which pixels need rays at all.
@@ -626,6 +662,23 @@ public final class TerrainRenderer {
             ? try TerrainRenderer.buildShadowMesh(device: device, queue: queue, overview: overview)
             : nil
         uploadSkyView()
+    }
+
+    /// A shared buffer holding `nodes` (one node's room at least).
+    static func buffer(_ device: MTLDevice, _ nodes: [DrawNode]) -> MTLBuffer {
+        let length = Swift.max(nodes.count, 1) * MemoryLayout<DrawNode>.stride
+        let b = nodes.isEmpty ? device.makeBuffer(length: length, options: .storageModeShared)
+            : device.makeBuffer(bytes: nodes, length: length, options: .storageModeShared)
+        guard let b else { fatalError("terrain node buffer") }
+        return b
+    }
+
+    static func makeVertexPool(device: MTLDevice, slots: Int) throws -> MTLBuffer {
+        guard let b = device.makeBuffer(length: slots * vertexSlot * bakedVertexBytes, options: .storageModePrivate) else {
+            throw RendererError.setup("terrain vertex pool")
+        }
+        b.label = "terrain vertex pool"
+        return b
     }
 
     /// A cube of tiling noise written by `kernel`, with its mip chain.
@@ -848,6 +901,9 @@ public final class TerrainRenderer {
     public func snapshot(width: Int, height: Int, eye: SIMD3<Double>, forward: SIMD3<Float>,
                          colorFormat: MTLPixelFormat = .bgra8Unorm_srgb, warmup: Double = 0) throws -> [UInt8] {
         let color = try snapshotTarget(width: width, height: height, colorFormat: colorFormat)
+        let budget = bakeBudget
+        bakeBudget = .max
+        defer { bakeBudget = budget }
         guard let cmd = queue.makeCommandBuffer(), let timed = queue.makeCommandBuffer()
         else { throw RendererError.setup("snapshot targets") }
         // A fresh history, then enough frames at this camera for it to settle. Frames count
@@ -896,6 +952,9 @@ public final class TerrainRenderer {
                                  count: Int, step: Double, warmup: Double,
                                  colorFormat: MTLPixelFormat = .bgra8Unorm_srgb) throws -> [[UInt8]] {
         let color = try snapshotTarget(width: width, height: height, colorFormat: colorFormat)
+        let budget = bakeBudget
+        bakeBudget = .max
+        defer { bakeBudget = budget }
         flora?.fixedFrameTime = 1.0 / 60
         historyValid = false
         ocean.resetHistory()
@@ -1091,6 +1150,8 @@ public final class TerrainRenderer {
         var nodes: MTLBuffer
         var full: Int
         var half: Int
+        /// The nodes drawn, in the buffer's order.
+        var selected: [TerrainQuadtree.Node]
     }
 
     /// Picks this frame's nodes, asks for their tiles and uploads what has loaded.
@@ -1127,21 +1188,21 @@ public final class TerrainRenderer {
         streamer.request(keys, synchronously: synchronously)
         let pages = streamer.update()
 
-        nodeBufferIndex = (nodeBufferIndex + 1) % nodeBuffers.count
-        let buffer = nodeBuffers[nodeBufferIndex]
-        let out = buffer.contents().bindMemory(to: NodeInstance.self, capacity: TerrainRenderer.maxNodes)
         let full = selected.filter { !$0.half }, half = selected.filter { $0.half }
-        var count = 0
-        for node in full + half where count < TerrainRenderer.maxNodes {
-            out[count] = NodeInstance(origin: SIMD2(Float(node.x), Float(node.y)), lod: Int32(node.lod),
-                                      quads: Int32(node.half ? TerrainRenderer.nodeQuads / 2 : TerrainRenderer.nodeQuads))
-            count += 1
+        let drawn = Array((full + half).prefix(TerrainRenderer.maxNodes))
+        let count = drawn.count
+        // A buffer of its own each frame: snapshots encode several frames into one command
+        // buffer, and a frame's nodes and slots must not change under it before it runs.
+        let draws = drawn.map {
+            DrawNode(origin: SIMD2(Float($0.x), Float($0.y)), lod: Int32($0.lod),
+                     quads: Int32($0.half ? TerrainRenderer.nodeQuads / 2 : TerrainRenderer.nodeQuads))
         }
+        let buffer = TerrainRenderer.buffer(device, draws)
         stats.nodes = count
         stats.residentTiles = streamer.residentCount
         stats.loadingTiles = streamer.backlog
         let fullCount = Swift.min(full.count, count)
-        return FrameTerrain(pages: pages, nodes: buffer, full: fullCount, half: count - fullCount)
+        return FrameTerrain(pages: pages, nodes: buffer, full: fullCount, half: count - fullCount, selected: drawn)
     }
 
     func bindTerrain(_ enc: MTLRenderCommandEncoder, frame: FrameTerrain) {
@@ -1178,8 +1239,91 @@ public final class TerrainRenderer {
         u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0, Float(floodlights.monochrome(override: lampType)))
     }
 
+    /// Gives each of the frame's nodes its slot of the vertex pool and encodes the bake of
+    /// those new to the pool or whose data has changed (within `bakeBudget`). After the fine
+    /// detail's update, which the bake reads.
+    func bakeTerrain(_ cmd: MTLCommandBuffer, frame: FrameTerrain) {
+        stats.bakedNodes = 0
+        let nodes = frame.selected
+        guard !nodes.isEmpty else { return }
+        let keys = nodes.map {
+            TerrainVertexCache.Key(x: Float($0.x), y: Float($0.y), lod: Int32($0.lod), half: $0.half)
+        }
+        let levels = detail.levels
+        let regions = (0..<levels).map { k -> TerrainVertexCache.DetailRegion in
+            let l = detail.level(k)
+            return TerrainVertexCache.DetailRegion(origin: l.origin, valid: l.valid != 0)
+        }
+        let changes = streamer.changes
+        let size = Int32(TerrainDetail.size)
+        // The samples of detail level k a node's bake reads (its grid, a grid step round it
+        // for the slopes).
+        func span(_ r: BakeRecord, _ k: Int) -> (SIMD2<Int32>, SIMD2<Int32>) {
+            let spacing = detail.spacing(k)
+            let step = Double(terrainParams.cellMetres) * pow(2, Double(r.lod - levels))
+            let lo = SIMD2(Int32(((r.x - step) / spacing).rounded(.down)), Int32(((r.y - step) / spacing).rounded(.down)))
+            let hi = SIMD2(Int32(((r.x + r.size + step) / spacing).rounded(.down)),
+                           Int32(((r.y + r.size + step) / spacing).rounded(.down))) &+ 1
+            return (lo, hi)
+        }
+        func reach(_ lod: Int) -> Double { Double(terrainParams.cellMetres) * pow(2, Double(lod - levels)) + 20 }
+        let plan = vertexCache.plan(keys, budget: bakeBudget) { slot in
+            guard var r = bakeRecords[slot] else { return true }
+            if r.lod < levels {
+                for k in r.lod..<levels {
+                    let (lo, hi) = span(r, k)
+                    if !TerrainVertexCache.detailUnchanged(lo: lo, hi: hi, baked: r.detail[k], now: regions[k], size: size) {
+                        return true
+                    }
+                }
+            }
+            if r.checked != changes {
+                let pad = reach(r.lod)
+                if streamer.latestChange(x: r.x - pad, y: r.y - pad, size: r.size + 2 * pad) > r.tiles { return true }
+                r.checked = changes
+                bakeRecords[slot] = r
+            }
+            return false
+        }
+        if plan.grew || vertexCache.capacity > bakeRecords.count {
+            guard let pool = try? TerrainRenderer.makeVertexPool(device: device, slots: vertexCache.capacity) else {
+                fatalError("terrain vertex pool of \(vertexCache.capacity) slots")
+            }
+            vertexPool = pool
+            bakeRecords = Array(repeating: nil, count: vertexCache.capacity)
+        }
+        let out = frame.nodes.contents().bindMemory(to: DrawNode.self, capacity: nodes.count)
+        for (k, slot) in plan.slots.enumerated() { out[k].slot = Int32(slot) }
+        guard !plan.bake.isEmpty else { return }
+        let list = plan.bake.map { out[$0] }
+        for i in plan.bake {
+            let node = nodes[i]
+            bakeRecords[plan.slots[i]] = BakeRecord(x: node.x, y: node.y, size: node.size, lod: node.lod, tiles: changes,
+                                                    checked: changes, detail: regions)
+        }
+        stats.bakedNodes = plan.bake.count
+        guard let enc = cmd.makeComputeCommandEncoder() else { return }
+        enc.label = "terrain bake"
+        enc.setComputePipelineState(bakePipeline)
+        var params = terrainParams
+        enc.setBytes(&params, length: MemoryLayout<TerrainParams>.stride, index: 0)
+        var detailParams = detail.params
+        enc.setBytes(&detailParams, length: MemoryLayout<TerrainDetail.Params>.stride, index: 1)
+        enc.setBuffer(frame.pages, offset: 0, index: 2)
+        enc.setBuffer(TerrainRenderer.buffer(device, list), offset: 0, index: 3)
+        enc.setBuffer(vertexPool, offset: 0, index: 4)
+        enc.setTexture(streamer.tiles, index: 0)
+        enc.setTexture(skyVisibility, index: 1)
+        enc.setTexture(detail.texture, index: 2)
+        let row = TerrainRenderer.nodeQuads + 1
+        enc.dispatchThreads(MTLSize(width: row, height: row, depth: plan.bake.count),
+                            threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        enc.endEncoding()
+    }
+
     func drawTerrain(_ enc: MTLRenderCommandEncoder, frame: FrameTerrain) {
-        let stride = MemoryLayout<NodeInstance>.stride
+        let stride = MemoryLayout<DrawNode>.stride
+        enc.setVertexBuffer(vertexPool, offset: 0, index: 8)
         let quads = TerrainRenderer.nodeQuads
         if frame.full > 0 {
             enc.setVertexBuffer(frame.nodes, offset: 0, index: 4)
@@ -1261,6 +1405,7 @@ public final class TerrainRenderer {
         // 0. Fine detail for the ground the camera has moved over, then this frame's trees on it
         // and their shadow maps.
         detail.update(cmd, eye: eye, streamer: streamer, terrainParams: terrainParams, pages: frameTerrain.pages)
+        bakeTerrain(cmd, frame: frameTerrain)
         flora?.scatter(cmd, uniforms: &u, eye: eye, forward: forward, viewProjection: viewProjection, terrainParams: terrainParams,
                        detail: detail, pages: frameTerrain.pages, tiles: streamer.tiles)
         groundCover?.update(cmd, uniforms: &u, eye: eye, viewProjection: viewProjection, renderHeight: height,

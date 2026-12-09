@@ -181,34 +181,116 @@ struct VOut {
     float ridge;
 };
 
+// A node as the terrain draws it: TerrainNode plus the slot of the vertex pool its baked
+// vertices sit in (TerrainRenderer.DrawNode).
+struct TerrainDrawNode {
+    float2 origin;          // metres
+    int lod;
+    int quads;              // quads per side in this draw's grid
+    int slot;
+    int pad;
+};
+
+// Vertices per pool slot: a full node's (quads + 1)² grid (a half node uses the start of one).
+constant uint kBakeSlot = \(TerrainRenderer.vertexSlot);
+
+// One vertex of a node, baked by terrainBake when the node is first drawn and again when
+// the data under it changes: everything about it that doesn't depend on the camera, at
+// both ends of its morph. At morph 0 the vertex sits on its own grid point on its own LOD's
+// surface; fully morphed it sits on the next LOD's grid (odd rows and columns collapsed onto
+// even ones) on the next LOD's surface, where it meets the coarser neighbouring node.
+struct BakedVertex {
+    float h0;               // height at morph 0
+    float h1;               // height fully morphed
+    float2 slope0;          // central differences one grid step apart, at morph 0
+    float2 slope1;          // and fully morphed
+    half4 shade;            // ridge at morph 0 and fully morphed, then sky visibility at each
+};
+
+// How convex the ground is over ~20 m (the baked heights' Laplacian × 20 m, so about the
+// change of slope across it): > 0 on ribs and crests, < 0 in gullies and flutes.
+float terrainRidge(constant TerrainParams &t, const device int *pages,
+                   texture2d_array<ushort, access::read> tiles, float2 xy) {
+    const float r = 20.0;
+    float c = levelHeight(t, pages, tiles, 0, xy);
+    float around = levelHeight(t, pages, tiles, 0, xy + float2(r, 0.0)) + levelHeight(t, pages, tiles, 0, xy - float2(r, 0.0))
+                 + levelHeight(t, pages, tiles, 0, xy + float2(0.0, r)) + levelHeight(t, pages, tiles, 0, xy - float2(0.0, r));
+    return -(around - 4.0 * c) / r;
+}
+
+// Height and slope (central differences one grid step apart) of the surface a LOD-`lod`
+// vertex sits on at a morph of 0 or 1.
+float3 surfaceSlope(constant TerrainParams &t, constant DetailParams &d, texture2d_array<float, access::read> detail,
+                    const device int *pages, texture2d_array<ushort, access::read> tiles, int lod, float morph,
+                    float2 xy, float spacing) {
+    float h = surfaceHeight(t, d, detail, pages, tiles, lod, morph, xy);
+    float hx = surfaceHeight(t, d, detail, pages, tiles, lod, morph, xy + float2(spacing, 0.0))
+             - surfaceHeight(t, d, detail, pages, tiles, lod, morph, xy - float2(spacing, 0.0));
+    float hy = surfaceHeight(t, d, detail, pages, tiles, lod, morph, xy + float2(0.0, spacing))
+             - surfaceHeight(t, d, detail, pages, tiles, lod, morph, xy - float2(0.0, spacing));
+    return float3(h, hx, hy);
+}
+
+// Bakes the vertices of the nodes listed in `nodes` into their pool slots: one thread per
+// vertex, one grid layer (z) per node.
+kernel void terrainBake(uint3 gid [[thread_position_in_grid]],
+                        constant TerrainParams &t [[buffer(0)]],
+                        constant DetailParams &d [[buffer(1)]],
+                        const device int *pages [[buffer(2)]],
+                        const device TerrainDrawNode *nodes [[buffer(3)]],
+                        device BakedVertex *pool [[buffer(4)]],
+                        texture2d_array<ushort, access::read> tiles [[texture(0)]],
+                        texture2d<float> skyVisibility [[texture(1)]],
+                        texture2d_array<float, access::read> detail [[texture(2)]]) {
+    TerrainDrawNode node = nodes[gid.z];
+    uint row = uint(node.quads + 1);
+    if (gid.x >= row || gid.y >= row) return;
+    float2 g = float2(gid.xy);
+    float spacing = ldexp(t.cellMetres, node.lod - t.detailLods);
+    float2 xy = node.origin + g * spacing;
+    float3 s0 = surfaceSlope(t, d, detail, pages, tiles, node.lod, 0.0, xy, spacing);
+    // Where terrainVertex slides the vertex to when fully morphed.
+    float2 xy1 = xy - fmod(g, 2.0) * spacing;
+    float3 s1 = surfaceSlope(t, d, detail, pages, tiles, node.lod, 1.0, xy1, spacing);
+    constexpr sampler linear(filter::linear, address::clamp_to_edge);
+    BakedVertex v;
+    v.h0 = s0.x;
+    v.h1 = s1.x;
+    v.slope0 = s0.yz;
+    v.slope1 = s1.yz;
+    v.shade = half4(terrainRidge(t, pages, tiles, xy), terrainRidge(t, pages, tiles, xy1),
+                    skyVisibility.sample(linear, xy / t.domainSize, level(0)).r,
+                    skyVisibility.sample(linear, xy1 / t.domainSize, level(0)).r);
+    pool[uint(node.slot) * kBakeSlot + gid.y * row + gid.x] = v;
+}
+
 // One vertex of a CDLOD node's grid. Vertices near the far edge of their LOD ring slide
 // onto the next LOD's grid (odd rows and columns collapse onto even ones), and the height
-// blends to the next data level with them.
+// blends to the next LOD's surface with them. The static part comes from the node's baked
+// vertices (terrainBake); only the morph, which follows the camera, is worked out here.
+// The depth prepass and the shading pass both draw with this function, so their depths
+// agree.
 vertex VOut terrainVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                           constant Uniforms &u [[buffer(1)]],
                           constant TerrainParams &t [[buffer(3)]],
-                          const device TerrainNode *nodes [[buffer(4)]],
-                          const device int *pages [[buffer(5)]],
-                          texture2d_array<ushort, access::read> tiles [[texture(0)]],
-                          texture2d<float> skyVisibility [[texture(1)]],
-                          texture2d_array<float, access::read> horizons [[texture(2)]],
-                          constant DetailParams &d [[buffer(6)]],
-                          texture2d_array<float, access::read> detail [[texture(3)]]) {
-    TerrainNode node = nodes[iid];
+                          const device TerrainDrawNode *nodes [[buffer(4)]],
+                          const device BakedVertex *pool [[buffer(8)]],
+                          texture2d_array<float, access::read> horizons [[texture(2)]]) {
+    TerrainDrawNode node = nodes[iid];
     uint row = uint(node.quads + 1);
     float2 g = float2(float(vid % row), float(vid / row));
     float spacing = ldexp(t.cellMetres, node.lod - t.detailLods);
     float2 xy = node.origin + g * spacing;
-    float h0 = surfaceHeight(t, d, detail, pages, tiles, node.lod, 0.0, xy);
+    BakedVertex v = pool[uint(node.slot) * kBakeSlot + vid];
     float ms = at(t.morphStart, node.lod), me = at(t.morphEnd, node.lod);
-    float morph = saturate((distance(float3(xy, h0), u.cameraPosition) - ms) / max(me - ms, 1.0));
+    float morph = saturate((distance(float3(xy, v.h0), u.cameraPosition) - ms) / max(me - ms, 1.0));
     xy -= fmod(g, 2.0) * spacing * morph;
-    float h = surfaceHeight(t, d, detail, pages, tiles, node.lod, morph, xy);
-    // Normal from central differences on the same surface, one grid step apart.
-    float hx = surfaceHeight(t, d, detail, pages, tiles, node.lod, morph, xy + float2(spacing, 0.0))
-             - surfaceHeight(t, d, detail, pages, tiles, node.lod, morph, xy - float2(spacing, 0.0));
-    float hy = surfaceHeight(t, d, detail, pages, tiles, node.lod, morph, xy + float2(0.0, spacing))
-             - surfaceHeight(t, d, detail, pages, tiles, node.lod, morph, xy - float2(0.0, spacing));
+    // Weighted so each end gives its baked value exactly (a fully morphed vertex must meet
+    // the coarser neighbour's), the blend between straight in between.
+    float keep = 1.0 - morph;
+    float h = v.h0 * keep + v.h1 * morph;
+    float2 slope = v.slope0 * keep + v.slope1 * morph;
+    float4 shade = float4(v.shade);
 
     VOut o;
     float3 world = float3(xy, h);
@@ -216,21 +298,21 @@ vertex VOut terrainVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     o.position = u.viewProjection * float4(world - u.cameraPosition, 1.0);
     o.world = world;
     o.local = xy - floor(u.cameraPosition.xy / 4096.0) * 4096.0;
-    o.normal = normalize(float3(-hx, -hy, 2.0 * spacing));
-    constexpr sampler linear(filter::linear, address::clamp_to_edge);
-    o.light = float2(skyVisibility.sample(linear, xy / t.domainSize, level(0)).r, 1.0);
-    // The horizon map's nearest cell: horizon angles don't interpolate across a ridge.
-    int side = int(horizons.get_width());
-    uint2 cell = uint2(clamp(int2(xy / t.domainSize * float(side)), int2(0), int2(side - 1)));
-    o.horizon0 = horizons.read(cell, 0) * M_PI_2_F;
-    o.horizon1 = horizons.read(cell, 1) * M_PI_2_F;
-    o.horizon2 = horizons.read(cell, 2) * M_PI_2_F;
-    o.horizon3 = horizons.read(cell, 3) * M_PI_2_F;
-    const float r = 20.0;
-    float c = levelHeight(t, pages, tiles, 0, xy);
-    float around = levelHeight(t, pages, tiles, 0, xy + float2(r, 0.0)) + levelHeight(t, pages, tiles, 0, xy - float2(r, 0.0))
-                 + levelHeight(t, pages, tiles, 0, xy + float2(0.0, r)) + levelHeight(t, pages, tiles, 0, xy - float2(0.0, r));
-    o.ridge = -(around - 4.0 * c) / r;
+    o.normal = normalize(float3(-slope, 2.0 * spacing));
+    o.light = float2(shade.z * keep + shade.w * morph, 1.0);
+    // The horizon map's nearest cell: horizon angles don't interpolate across a ridge. Only
+    // the baked shadow path reads them; with ray tracing the sun rays decide instead.
+    if (!kRayTraced) {
+        int side = int(horizons.get_width());
+        uint2 cell = uint2(clamp(int2(xy / t.domainSize * float(side)), int2(0), int2(side - 1)));
+        o.horizon0 = horizons.read(cell, 0) * M_PI_2_F;
+        o.horizon1 = horizons.read(cell, 1) * M_PI_2_F;
+        o.horizon2 = horizons.read(cell, 2) * M_PI_2_F;
+        o.horizon3 = horizons.read(cell, 3) * M_PI_2_F;
+    } else {
+        o.horizon0 = o.horizon1 = o.horizon2 = o.horizon3 = float4(0.0);
+    }
+    o.ridge = shade.x * keep + shade.y * morph;
     return o;
 }
 

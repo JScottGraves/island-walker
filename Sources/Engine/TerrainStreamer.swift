@@ -22,6 +22,11 @@ final class TerrainStreamer {
     var bufferIndex = 0
 
     var slotOf: [Key: Int] = [:]
+    /// Counts page-table changes (a tile arriving or evicted); `stamps` holds, per page-table
+    /// entry, the count when it last changed, so anything derived from the heights (the baked
+    /// terrain vertices) can tell whether the tiles under it have changed since.
+    private(set) var changes = 0
+    private(set) var stamps: [Int]
     var keyOf: [Key?]
     var lastUsed: [Int]
     var pinned: [Bool]
@@ -56,6 +61,7 @@ final class TerrainStreamer {
         }
         pageOffsets = offsets
         pageTable = [Int32](repeating: -1, count: total)
+        stamps = [Int](repeating: 0, count: total)
         pageBuffers = try (0..<3).map { _ in
             guard let b = device.makeBuffer(length: Swift.max(total, 1) * 4, options: .storageModeShared) else {
                 throw RendererError.setup("terrain page table")
@@ -150,9 +156,11 @@ final class TerrainStreamer {
             slot = best
         }
         guard let s = slot else { return nil }
+        changes += 1
         if let old = keyOf[s] {
             slotOf[old] = nil
             pageTable[entry(old)] = -1
+            stamps[entry(old)] = changes
         }
         let t = source.tileSize
         raw.withUnsafeBytes { bytes in
@@ -163,7 +171,27 @@ final class TerrainStreamer {
         slotOf[key] = s
         lastUsed[s] = frame
         pageTable[entry(key)] = Int32(s)
+        stamps[entry(key)] = changes
         return s
+    }
+
+    /// The latest change to any page-table entry of any level under the square at (x, y) of
+    /// side `size` metres (with `keys`' margin).
+    func latestChange(x: Double, y: Double, size: Double) -> Int {
+        var latest = 0
+        for level in 0..<source.levels {
+            let cell = source.cellMetres * Double(1 << level)
+            let t = Double(source.tileSize), n = source.tilesPerSide(level)
+            let tx0 = Swift.max(0, Int(((x / cell) - 2) / t)), tx1 = Swift.min(n - 1, Int(((x + size) / cell + 2) / t))
+            let ty0 = Swift.max(0, Int(((y / cell) - 2) / t)), ty1 = Swift.min(n - 1, Int(((y + size) / cell + 2) / t))
+            guard tx0 <= tx1, ty0 <= ty1 else { continue }
+            let base = pageOffsets[level]
+            for ty in ty0...ty1 {
+                let r = base + ty * n
+                for tx in tx0...tx1 { latest = Swift.max(latest, stamps[r + tx]) }
+            }
+        }
+        return latest
     }
 
     func entry(_ key: Key) -> Int {
