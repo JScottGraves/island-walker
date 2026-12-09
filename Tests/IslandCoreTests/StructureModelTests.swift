@@ -415,6 +415,18 @@ final class StructureModelTests: XCTestCase {
                 // Nothing below the ground in the rest pose.
                 XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
             }
+            // Palms down: the fingers curl towards the palm, so their tips reach lower than their
+            // knuckle end; and the thumb (the hand's widest reach sideways) is on the inner side.
+            let hand = try XCTUnwrap(model.parts.first { $0.name == side + "hand" })
+            let fingers = try XCTUnwrap(model.parts.first { $0.name == side + "fingers" })
+            let digits = model.mesh.vertices[fingers.vertices].sorted { $0.position.y < $1.position.y }   // −v is forward
+            let fifth = digits.count / 5
+            let tips = digits.prefix(fifth).map(\.position.z).min() ?? 0
+            let knuckles = digits.suffix(fifth).map(\.position.z).min() ?? 0
+            XCTAssertLessThan(tips, knuckles - 0.005, "\(side)fingers: palm down")
+            let inner = model.mesh.vertices[hand.vertices].map { $0.position.x * s }.min() ?? 0
+            let fingersInner = model.mesh.vertices[fingers.vertices].map { $0.position.x * s }.min() ?? 0
+            XCTAssertLessThan(inner, fingersInner - 0.03, "\(side)hand: thumb inside")
         }
     }
 
