@@ -152,6 +152,10 @@ the old joints, cut across the body at gaps between its rings into `meshy_pelvis
 `meshy_abdomen` and `meshy_chest`, each about its old joint (`MESHY_TORSO`). The shadow boxes
 leave out the outer 2% of each part's vertices along each axis, so a loose flange doesn't
 stretch a box past the part.
+The arms are one Meshy arm (`models/meshy-arms.blend`), generated hanging straight, cut at its
+elbow and wrist centres and across the knuckles; each piece is turned onto its old bone (elbow
+hinge along x, palm down, fingers forward on the ground) about its old joint, and the whole arm
+mirrored for the right (`MESHY_ARMS`).
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.

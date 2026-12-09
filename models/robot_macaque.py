@@ -65,6 +65,9 @@ MESHY_HEAD = True
 # The torso (pelvis, abdomen, chest): the Meshy-generated one (models/meshy-torso.blend), cut at
 # the old joints, or the procedural one when False.
 MESHY_TORSO = True
+# The arms: one Meshy arm (models/meshy-arms.blend) cut at the elbow, wrist and knuckles and
+# mirrored, or the procedural ones when False.
+MESHY_ARMS = True
 # The battery pack on the chest's back (left off with the Meshy torso for now).
 BATTERY = False
 
@@ -713,7 +716,7 @@ def meshy_part(blend, name, origin, parent=None):
     bm.from_mesh(me)
     bmesh.ops.translate(bm, verts=bm.verts, vec=origin)
     bpy.data.meshes.remove(me)
-    group = "head" if name == "head" else "body"
+    group = "head" if name == "head" else "arms" if "arm" in name or "hand" in name or "fingers" in name else "body"
     return part(name, bm, mats, C[group], origin, parent=parent)
 
 
@@ -736,6 +739,23 @@ def meshy_torso():
     meshy_part("meshy-torso.blend", "pelvis", Vector((0, -0.27, 0.82)))
     meshy_part("meshy-torso.blend", "abdomen", Vector((0, -0.17, 0.86)), parent="pelvis")
     meshy_part("meshy-torso.blend", "chest", Vector((0, 0.09, 0.90)), parent="abdomen")
+
+
+def meshy_arms():
+    """One left arm generated in Meshy, hanging straight (a ball at the shoulder, a round hub at
+    the elbow, a wrist ball, a hand with separate fingers; 6,597 triangles), scaled 1.1 and cut
+    at the elbow and wrist centres and across the knuckles; each piece turned onto its old bone
+    (elbow hinge along x, palm down, fingers forward on the ground) about its old joint, and
+    mirrored for the right arm."""
+    for s, prefix in ((1, "l_"), (-1, "r_")):
+        sh = Vector((SHOULDER.x * s, SHOULDER.y, SHOULDER.z))
+        el = Vector((ELBOW.x * s, ELBOW.y, ELBOW.z))
+        wr = Vector((WRIST.x * s, WRIST.y, WRIST.z))
+        fg = Vector((0.215 * s, WRIST.y + 0.125, 0.035))
+        meshy_part("meshy-arms.blend", f"{prefix}upper_arm", sh, parent="chest")
+        meshy_part("meshy-arms.blend", f"{prefix}forearm", el, parent=f"{prefix}upper_arm")
+        meshy_part("meshy-arms.blend", f"{prefix}hand", wr, parent=f"{prefix}forearm")
+        meshy_part("meshy-arms.blend", f"{prefix}fingers", fg, parent=f"{prefix}hand")
 
 
 def hand(side, wrist, prefix):
@@ -774,6 +794,9 @@ def hand(side, wrist, prefix):
 def arms():
     """Upper arm and forearm (armour shells over a frame, a ram across the elbow, cables from the
     shoulder) and the hands, both sides."""
+    if MESHY_ARMS:
+        meshy_arms()
+        return
     for s, prefix in ((1, "l_"), (-1, "r_")):
         sh = Vector((SHOULDER.x * s, SHOULDER.y, SHOULDER.z))
         el = Vector((ELBOW.x * s, ELBOW.y, ELBOW.z))
@@ -929,8 +952,9 @@ def markings():
         add(ob, lambda bm, o: hazard(bm, p - o, (1, 0, 0), n, 0.26, 0.05, pitch=0.04))
     ob, p, n = surface("l_thigh", (0.6, -0.19, 0.66), (-1, 0, 0))
     add(ob, lambda bm, o: label(bm, p - o, (0, 1, 0), n, 0.05, 0.022))
-    ob, p, n = surface("r_upper_arm", (-0.6, 0.255, 0.80), (1, 0, 0))
-    add(ob, lambda bm, o: label(bm, p - o, (0, -1, 0), n, 0.045, 0.02))
+    if not MESHY_ARMS:
+        ob, p, n = surface("r_upper_arm", (-0.6, 0.255, 0.80), (1, 0, 0))
+        add(ob, lambda bm, o: label(bm, p - o, (0, -1, 0), n, 0.045, 0.02))
 
 def build():
     setup()
