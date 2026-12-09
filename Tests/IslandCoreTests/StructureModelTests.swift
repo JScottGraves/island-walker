@@ -337,6 +337,30 @@ final class StructureModelTests: XCTestCase {
         XCTAssertLessThan(max(abs(lo.x), abs(hi.x), abs(lo.y), abs(hi.y)), 1.5)
     }
 
+    /// The wheeled fire extinguisher cart, as built by models/extinguisher_cart.py from Meshy's
+    /// model: a prop's budget of triangles, drawn from its own baked maps, standing on the floor
+    /// about 1.35 m tall, with one collider round it (too tall to step over).
+    func testExtinguisherCartModel() throws {
+        let model = try StructureModel.named("extinguisher-cart")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 3000)
+        XCTAssertLessThan(model.mesh.triangleCount, 6000)
+        XCTAssertEqual(Set(model.mesh.vertices.map(\.material)), [.textured])
+        XCTAssertEqual(model.textureSets.count, 1)
+        XCTAssertTrue(model.lamps.isEmpty)
+        let p = model.mesh.vertices.map(\.position)
+        let lo = p.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(lo.z, 0, accuracy: 0.005)
+        XCTAssertEqual(hi.z, 1.35, accuracy: 0.03)
+        XCTAssertLessThan(max(hi.x - lo.x, hi.y - lo.y), 0.8)
+        XCTAssertLessThan(abs(lo.x + hi.x), 0.02)
+        XCTAssertLessThan(abs(lo.y + hi.y), 0.02)
+        XCTAssertEqual(model.colliders.count, 1)
+        let c = model.colliders[0]
+        XCTAssertEqual(Double(c.hi.x - c.lo.x), Double(hi.x - lo.x), accuracy: 0.02)
+        XCTAssertEqual(Double(c.hi.y - c.lo.y), Double(hi.y - lo.y), accuracy: 0.02)
+    }
+
     func testStructuresNameTheirModel() throws {
         let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
                              zones: [], properties: ["model": "avgas-tank"])

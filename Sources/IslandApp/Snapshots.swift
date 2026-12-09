@@ -96,7 +96,8 @@ enum Snapshots {
     /// standing on the apron's far side, looking across it and down the taxiway to the runway;
     /// `hangar` and `hangar-inside` at the apron's hangar; `fuel-tank`, `fuel-tank-close` and
     /// `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
-    /// `pilot-shack…` at the pilot shack.
+    /// `pilot-shack…` at the pilot shack; `chocks…` at the chocks; `extinguisher-cart…` at the
+    /// extinguisher cart by the floodlight.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         // From the bundle even with `--structures off`, so the same spots can be compared.
         guard let s = IslandSource.bundle()?.structures().first(where: { $0.kind == "airstrip" }),
@@ -215,6 +216,19 @@ enum Snapshots {
             }
             views.append(look("chocks", out: 2.6, side: 1.2, pitch: -32))
             views.append(look("chocks-door", out: 11, side: 3, pitch: -4))
+        }
+        if let cart = IslandSource.bundle()?.structures().first(where: { $0.kind == "extinguisher-cart" }) {
+            // `extinguisher-cart` a few metres in front of it, down a little at its label and
+            // hose, the floodlight pole behind; `extinguisher-cart-wide` out on the apron, the
+            // cart at the pole's foot and the whole pole.
+            func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double)
+                -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = cart.world(u: from.u, v: from.v), b = cart.world(u: at.u, v: at.v)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                                pitch: pitch * radians), nil)
+            }
+            views.append(look("extinguisher-cart", from: (1.1, 3.0), at: (0, 0), pitch: -14))
+            views.append(look("extinguisher-cart-wide", from: (5, 16), at: (-0.5, 0), pitch: 9))
         }
         return views
     }

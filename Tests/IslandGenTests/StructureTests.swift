@@ -335,6 +335,46 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(map.sample(x: chocks.x, y: chocks.y).surface, .concrete)
     }
 
+    /// The wheeled fire extinguisher cart: on the apron's concrete a few metres out from the
+    /// floodlight pole, in front of it (under its lamps), turned a little off the pole's line.
+    func testExtinguisherCartBesideTheFloodlight() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let runway = structures.first { $0.kind == "airstrip" }!
+        let apron = try XCTUnwrap(structures.first { $0.kind == "apron" })
+        let pole = try XCTUnwrap(structures.first { $0.kind == "floodlight" })
+        let cart = try XCTUnwrap(structures.first { $0.kind == "extinguisher-cart" })
+        XCTAssertEqual(cart.id, "extinguisher-cart-1")
+        XCTAssertEqual(cart.properties["model"], "extinguisher-cart")
+        XCTAssertEqual(cart.properties["condition"], apron.properties["condition"])
+        // 2–3.5 m from the pole, in front of it (its lamps face +v), off its footing.
+        let d = ((pole.x - cart.x) * (pole.x - cart.x) + (pole.y - cart.y) * (pole.y - cart.y)).squareRoot()
+        XCTAssertGreaterThan(d, 2)
+        XCTAssertLessThan(d, 3.5)
+        let l = pole.local(x: cart.x, y: cart.y)
+        XCTAssertGreaterThan(l.v, 1.5)
+        // On the apron's slab, clear of its edges.
+        let a = apron.local(x: cart.x, y: cart.y)
+        XCTAssertLessThan(abs(a.u), apron.zones[0].halfLength - 1)
+        XCTAssertLessThan(abs(a.v), apron.zones[0].halfWidth - 1)
+        // Turned a little off the pole's heading, not square to it.
+        var turn = abs(cart.heading - pole.heading).truncatingRemainder(dividingBy: 360)
+        turn = min(turn, 360 - turn)
+        XCTAssertGreaterThan(turn, 10)
+        XCTAssertLessThan(turn, 45)
+        // Standing level on the apron's grade line; no pad of its own.
+        XCTAssertEqual(cart.elevation, runway.gradeHeight(u: runway.local(x: cart.x, y: cart.y).u), accuracy: 1e-6)
+        XCTAssertEqual(cart.slope, 0)
+        XCTAssertTrue(cart.zones.isEmpty)
+        XCTAssertEqual(StructureMap(structures).sample(x: cart.x, y: cart.y).surface, .concrete)
+        // nil model: no cart.
+        p.extinguisherCartModel = nil
+        let none = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in }).structures
+        XCTAssertNil(none.first { $0.kind == "extinguisher-cart" })
+    }
+
     func testRunwayRunsCloseToTheTradeWind() {
         var p = Airstrip.Params()
         p.spacing = 300
