@@ -570,6 +570,26 @@ terrain far away. Built here in that order of value.
   - Same view blend, time fades (at both ends of the range) and occlusion as the trees.
   - They give ridgelines and pali edges a broken silhouette and continue the stands
     seamlessly where the single trees end.
+- **Far forest** (the 2.5 km edge and the smooth hills beyond):
+  - The edge was both the patches stopping on a line and the canopy shading beyond never
+    matching them: it was 1.2–1.7× darker, greener and 4–5× smoother.
+  - Each patch cell now ends somewhere in the last quarter of the last level's range, and
+    over the same band the canopy shading takes on the patches' look. That look is their
+    communities' mean colour and AO, averaged from the patch bake at start-up
+    (`FloraRenderer.patchMeans`, TerrainShaders' FarStands), lit with the leaves' wrap and
+    back-scatter. Pali walls keep the mat.
+  - Coarser levels (`patchLevels`): 48 m cells to 6 km and 192 m cells to 10 km. Each is
+    baked from the level below's cards (`bakeMerged`): 4 × 4 children scattered, scaled,
+    turned by quarter turns (so each child's view is one of the baked views) and tinted
+    as `floraPatches` would place them, dropped by crown cover at the first merge only.
+    Their views are 64² texels.
+  - Levels hand over block by block. A coarse cell and the finer cells inside it swap at
+    the same distance, measured to the coarse cell's centre, at a point that varies from
+    block to block (`floraPatchHandover`). The swap uses the usual time fade.
+  - A coarse cell is skipped where any corner is sea or two corners are wall.
+  - Ridges many kilometres off now carry broken, crowned silhouettes.
+  - Cost: about +0.6–0.85 ms at 2560×1440 in the forest lookouts. Most of it is the 48 m
+    level's depth prepass.
 - **After Scott's first look** (red cliffs showing, canopy too low in contrast):
   - On pali the mat now covers nearly all soil streaks and most of the far albedo's rock.
     It stays near-continuous, and covers the ground wherever plants grow at all, since

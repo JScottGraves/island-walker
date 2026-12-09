@@ -52,3 +52,56 @@ final class PatchMeansTests: XCTestCase {
         XCTAssertEqual(means[1].w, 0.6, accuracy: 0.002)
     }
 }
+
+/// The coarser stand-patch levels (FloraRenderer.bakeMerged): baked from the level below's
+/// cards, each child where floraPatches would scatter it, so the merged card shows the same
+/// stand.
+final class PatchMergeTests: XCTestCase {
+    func testMergedPatchShowsEveryChildCardFromAbove() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource, options: MTLCompileOptions())
+        let views = FloraRenderer.impostorViews, side = 16
+        // One community whose child card is opaque all over, its normal straight at the viewer.
+        let (albedo, normal) = try FloraRenderer.viewArrays(device: device, layers: views, label: "test", size: side)
+        let a = [UInt8](repeating: 0, count: side * side * 4).enumerated().map { $0.offset % 4 == 3 ? 255 : 120 }
+        let n: [UInt8] = (0..<(side * side)).flatMap { _ -> [UInt8] in [128, 128, 200, 255] }
+        for layer in 0..<views {
+            for level in 0..<albedo.mipmapLevelCount {
+                let m = side >> level
+                albedo.replace(region: MTLRegionMake2D(0, 0, m, m), mipmapLevel: level, slice: layer, withBytes: a.map(UInt8.init),
+                               bytesPerRow: m * 4, bytesPerImage: m * m * 4)
+                normal.replace(region: MTLRegionMake2D(0, 0, m, m), mipmapLevel: level, slice: layer, withBytes: n,
+                               bytesPerRow: m * 4, bytesPerImage: m * m * 4)
+            }
+        }
+        let cell: Float = 12, size = 64
+        let child = SIMD4<Float>(1, 1, 2, 1)   // half-width, cover, height, sphere radius
+        let merged = try FloraRenderer.bakeMerged(device: device, library: library, children: (albedo, normal, [child]),
+                                                  childCell: cell, cover: nil, size: size)
+        let e = merged.extents[0]
+        // Children 1.5 cells out each way (±15% jitter), plus their own half-width.
+        let diagonal = Float(2).squareRoot() * cell
+        XCTAssertGreaterThan(e.x, 0.8 * 1.5 * diagonal)
+        XCTAssertLessThan(e.x, 1.65 * diagonal + 1.2)
+        XCTAssertEqual(e.z, 2.3, accuracy: 0.31)
+        // Straight down (the middle view): 16 separate cards of ±radius × scale.
+        let top = (FloraRenderer.impostorGrid / 2) * (FloraRenderer.impostorGrid + 1)
+        var texels = [UInt8](repeating: 0, count: size * size * 4), normals = texels
+        merged.albedo.getBytes(&texels, bytesPerRow: size * 4, bytesPerImage: size * size * 4,
+                               from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, slice: top)
+        merged.normal.getBytes(&normals, bytesPerRow: size * 4, bytesPerImage: size * size * 4,
+                               from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, slice: top)
+        let covered = (0..<(size * size)).filter { texels[$0 * 4 + 3] == 255 }
+        let texel = 2 * e.w / Float(size)
+        let expected = 16 * pow(2 * child.w / texel, 2)
+        XCTAssertGreaterThan(Float(covered.count), 0.5 * expected)
+        XCTAssertLessThan(Float(covered.count), 1.6 * expected)
+        // The cards' normal, straight at the viewer, stays so whichever way each is turned.
+        for p in covered {
+            XCTAssertEqual(Float(normals[p * 4]), 128, accuracy: 3)
+            XCTAssertEqual(Float(normals[p * 4 + 1]), 128, accuracy: 3)
+            XCTAssertEqual(Float(normals[p * 4 + 2]), 200, accuracy: 2)
+            XCTAssertEqual(normals[p * 4 + 3], 255)
+        }
+    }
+}
