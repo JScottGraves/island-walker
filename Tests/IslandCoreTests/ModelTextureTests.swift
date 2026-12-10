@@ -48,6 +48,23 @@ final class ModelTextureTests: XCTestCase {
         XCTAssertEqual(steel.roughnessFactor, 0.35, accuracy: 1e-6)
     }
 
+    /// A material's glTF extras say how deep its relief goes (the metal-rough map's red is
+    /// its height): parallax only where a model says so.
+    func testReliefDepthFromTheMaterialsExtras() throws {
+        let model = try StructureModel(glb: texturedGLB())
+        XCTAssertEqual(try XCTUnwrap(model.textureSets[0].reliefDepth), 0.025, accuracy: 1e-6)
+        XCTAssertNil(model.textureSets[1].reliefDepth, "no metal-rough map to hold the height")
+    }
+
+    /// Of the textured models, only the hangar's sheets carry relief.
+    func testOnlyTheHangarCarriesRelief() throws {
+        for name in ["robot-macaque", "extinguisher-cart", "avgas-tank"] {
+            let model = try StructureModel.named(name)
+            XCTAssertFalse(model.textureSets.isEmpty, name)
+            XCTAssertTrue(model.textureSets.allSatisfy { $0.reliefDepth == nil }, name)
+        }
+    }
+
     func testVerticesNameTheirTextureSetAndCarryTheirUVs() throws {
         let model = try StructureModel(glb: texturedGLB())
         XCTAssertEqual(model.mesh.triangleCount, 4)

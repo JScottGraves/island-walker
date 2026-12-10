@@ -190,6 +190,19 @@ final class BuildingTests: XCTestCase {
         XCTAssertEqual(model.images.count, 3 * outside.count)
     }
 
+    /// Every sheet, in and out, carries its relief (a few centimetres of corrugation) in its
+    /// metal-rough map's red channel, which is a PNG: JPEG's half-resolution chroma would blur it.
+    func testHangarSheetsCarryRelief() throws {
+        let model = try XCTUnwrap(try Hangar.model(modelled(door: 1)))
+        for set in model.textureSets {
+            let depth = try XCTUnwrap(set.reliefDepth, set.name)
+            XCTAssertGreaterThan(depth, 0.005, set.name)
+            XCTAssertLessThan(depth, 0.08, set.name)
+            let mr = try XCTUnwrap(set.metallicRoughness)
+            XCTAssertEqual(model.images[mr].mimeType, "image/png", set.name)
+        }
+    }
+
     /// Turned half round, the textured walls keep their texture coordinates and their
     /// outward normals turn with them.
     func testModelTurnedHalfRound() throws {

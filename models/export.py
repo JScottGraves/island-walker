@@ -82,6 +82,7 @@ def export(path):
         export_image_format="AUTO",  # JPEG stays JPEG, the rest PNG
         export_normals=True,
         export_materials="EXPORT",
+        export_extras=True,         # custom properties: a material's reliefDepth (parallax)
         export_cameras=False,
         export_lights=True,         # spot lights are the engine's lamps (Floodlights)
         export_animations=False,

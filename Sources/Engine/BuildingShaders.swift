@@ -77,6 +77,7 @@ struct TextureSetGPU {
     float4 params;          // metallic, roughness, occlusion strength, alpha cutoff (−1: opaque)
     int4 layers;            // base colour, normal, metal-rough, occlusion (−1: none)
     int4 layers2;           // emissive
+    float4 relief;          // x: the relief's depth (m), its height the metal-rough map's red; 0: none
 };
 
 // An emissive map's white, in the renderer's radiance: as bright as the walker's LEDs.
@@ -124,13 +125,12 @@ struct TexturedSurface {
 
 // The derivatives come from the caller, taken where every pixel of the quad runs (the maps are
 // sampled with them: this runs only on textured pixels).
-TexturedSurface texturedSurface(BuildingOut in, float3 n, float3 dp1, float3 dp2, float2 duv1, float2 duv2,
+TexturedSurface texturedSurface(BuildingOut in, float2 uv, float3 n, float3 dp1, float3 dp2, float2 duv1, float2 duv2,
                                 const device TextureSetGPU *sets,
                                 texture2d_array<float> baseColor, texture2d_array<float> normalMap,
                                 texture2d_array<float> metalRough, texture2d_array<float> occlusionMap,
                                 texture2d_array<float> emissiveMap) {
     TextureSetGPU s = sets[max(in.textureSet, 0)];
-    float2 uv = in.uv0;
     gradient2d g(duv1, duv2);
     TexturedSurface t;
     float4 base = s.baseColorFactor;
@@ -174,6 +174,87 @@ TexturedSurface texturedSurface(BuildingOut in, float3 n, float3 dp1, float3 dp2
     t.emissive = s.emissive.rgb;
     if (s.layers2.x >= 0) t.emissive *= emissiveMap.sample(kModelMapSampler, uv, uint(s.layers2.x), g).rgb;
     return t;
+}
+
+// ---- Textured models' relief (a set whose relief.x is its depth: the metal-rough map's red
+// is its height, 1 the outermost, at the mesh's own surface) ----
+// Close up, the view ray is followed into the relief (parallax occlusion mapping) and the
+// point it meets shades itself from the sun and the strongest lamp; it fades out
+// continuously by the pixel's size, by when a pixel is wider than the corrugations.
+constant float kModelReliefReach = 2.5;
+float modelReliefFade(float footprint) { return 1.0 - smoothstep(0.005, 0.015, footprint); }
+
+struct ModelRelief {
+    float2 uv;      // where the view ray meets the relief
+    float sun;      // the relief's own shadow toward the sun (1 lit)
+    float lamp;     // and toward the strongest lamp
+    float cavity;   // how much less sky reaches down there
+};
+
+// How far below the mesh's surface the relief lies at uv (m).
+float modelReliefSink(texture2d_array<float> mr, uint layer, float2 uv, gradient2d g, float depth) {
+    return (1.0 - mr.sample(kModelMapSampler, uv, layer, g).r) * depth;
+}
+
+// The relief's shadow toward a light: from the point the view ray met (sunk m down at uv),
+// up the light's direction (uv per metre up) to the surface; 1 lit.
+float modelReliefShadow(texture2d_array<float> mr, uint layer, float2 uv, gradient2d g, float depth,
+                        float sunk, float2 toLight) {
+    if (sunk < 1e-4) return 1.0;
+    float shade = 0.0;
+    constexpr int kSteps = 5;
+    for (int k = 1; k <= kSteps; k++) {
+        float up = sunk * float(k) / float(kSteps);
+        float under = sunk - up;                       // the ray's depth here
+        float s = modelReliefSink(mr, layer, uv + toLight * up, g, depth);
+        shade = max(shade, saturate((under - s) / (0.25 * depth)) * (1.0 - 0.6 * float(k - 1) / float(kSteps)));
+    }
+    return 1.0 - shade;
+}
+
+// gu, gv: the gradients of u and v on the surface (uv per metre); v: to the camera.
+ModelRelief modelRelief(texture2d_array<float> mr, uint layer, float2 uv, gradient2d g, float depth,
+                        float3 n, float3 gu, float3 gv, float3 v, float3 l, float3 lampL, bool lampLit,
+                        float steps, float jitter, float fade, float shadow) {
+    ModelRelief r = { uv, 1.0, 1.0, 1.0 };
+    // The view ray's run in uv per metre it goes in (a grazing view's run held back).
+    float vn = max(dot(v, n), 0.2);
+    float3 w = -v / vn;
+    float2 dir = float2(dot(w, gu), dot(w, gv));
+    // At most kModelReliefReach × the depth along the surface: past a UV island's margin it
+    // would read its neighbour.
+    float run = length(float2(dot(w, normalize(gu)), dot(w, normalize(gv))));
+    if (run > kModelReliefReach) dir *= kModelReliefReach / run;
+    int count = int(clamp(mix(4.0, steps, 1.0 - vn), 4.0, steps));
+    float dz = depth / float(count);
+    float zPrev = 0.0, gapPrev = -modelReliefSink(mr, layer, uv, g, depth);
+    float hit = 0.0;
+    if (gapPrev < 0.0) {
+        hit = depth;
+        for (int i = 0; i < count; i++) {
+            float z = (float(i) + jitter) * dz;
+            float gap = z - modelReliefSink(mr, layer, uv + dir * z, g, depth);
+            if (gap >= 0.0) {
+                hit = mix(zPrev, z, gapPrev / (gapPrev - gap));
+                break;
+            }
+            zPrev = z;
+            gapPrev = gap;
+        }
+    }
+    r.uv = uv + dir * hit * fade;
+    float ln = dot(l, n);
+    if (ln > 0.0 && shadow > 0.0) {
+        float2 toSun = float2(dot(l, gu), dot(l, gv)) / max(ln, 0.2);
+        r.sun = mix(1.0, modelReliefShadow(mr, layer, r.uv, g, depth, hit, toSun), shadow * fade);
+    }
+    float lampLn = dot(lampL, n);
+    if (lampLit && lampLn > 0.0 && shadow > 0.0) {
+        float2 toLamp = float2(dot(lampL, gu), dot(lampL, gv)) / max(lampLn, 0.2);
+        r.lamp = mix(1.0, modelReliefShadow(mr, layer, r.uv, g, depth, hit, toLamp), shadow * fade);
+    }
+    r.cavity = 1.0 - 0.35 * fade * saturate(hit / depth);
+    return r;
 }
 
 // The split-sum's environment term, fitted (Karis, mobile): scale and bias on F0.
@@ -659,7 +740,31 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     float2 duvTex1 = dfdx(in.uv0), duvTex2 = dfdy(in.uv0);
     TexturedSurface tex = { float3(0.0), n, 0.0, 1.0, 1.0, float3(0.0) };
     if (textured) {
-        tex = texturedSurface(in, n, dp1, dp2, duvTex1, duvTex2, textureSets, modelBase, modelNormal, modelMetalRough, modelOcclusion,
+        float2 uv = in.uv0;
+        // A set with relief, close up: the view ray into it (the ground's parallax settings,
+        // so P and --parallax off switch it off too).
+        TextureSetGPU set = textureSets[max(in.textureSet, 0)];
+        if (set.relief.x > 0.0 && set.layers.z >= 0 && relief.depthScale > 0.0) {
+            float fade = modelReliefFade(sqrt(length(dp1) * length(dp2)));
+            if (fade > 0.0) {
+                float det = dot(n, cross(dp1, dp2));
+                if (abs(det) > 1e-14) {
+                    float3 perp2 = cross(dp2, n), perp1 = cross(n, dp1);
+                    float3 gu = (perp2 * duvTex1.x + perp1 * duvTex2.x) / det;
+                    float3 gv = (perp2 * duvTex1.y + perp1 * duvTex2.y) / det;
+                    float2 jq = in.position.xy + 5.588238 * fmod(u.frame.z, 64.0);
+                    float jitter = fract(52.9829189 * fract(0.06711056 * jq.x + 0.00583715 * jq.y));
+                    ModelRelief mr = modelRelief(modelMetalRough, uint(set.layers.z), uv, gradient2d(duvTex1, duvTex2),
+                                                 set.relief.x * relief.depthScale, n, gu, gv, normalize(-in.relative), l,
+                                                 lampL, lampRelief, clamp(relief.steps, 8.0, 16.0), jitter, fade, relief.shadow);
+                    uv = mr.uv;
+                    reliefSun *= mr.sun;
+                    reliefLamp *= mr.lamp;
+                    cavity *= mr.cavity;
+                }
+            }
+        }
+        tex = texturedSurface(in, uv, n, dp1, dp2, duvTex1, duvTex2, textureSets, modelBase, modelNormal, modelMetalRough, modelOcclusion,
                               modelEmissive);
         look.albedo = tex.base * (1.0 - tex.metallic);
         look.normal = tex.normal;
