@@ -94,7 +94,8 @@ enum Snapshots {
     /// the grass strip's edge 250 m in, looking along the runway; `airstrip-asphalt` standing
     /// on the runway by the first aiming bar, looking 30° down at the paving; `airstrip-apron`
     /// standing on the apron's far side, looking across it and down the taxiway to the runway;
-    /// `hangar` and `hangar-inside` at the apron's hangar; `fuel-tank`, `fuel-tank-close`,
+    /// `hangar`, `hangar-inside`, `hangar-wall` and the close-ups `hangar-leaf`, `hangar-gable`
+    /// and `hangar-roof` at the apron's hangar; `fuel-tank`, `fuel-tank-close`,
     /// `fuel-dispenser` and `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
     /// `pilot-shack…` at the pilot shack; `chocks…` at the chocks; `extinguisher-cart…` at the
     /// extinguisher cart by the floodlight.
@@ -146,6 +147,12 @@ enum Snapshots {
             // `hangar-wall` 2 m out from the side wall by the shack, along the blockwork at a glance.
             let side = shed.span / 2
             views.append(look("hangar-wall", from: (side + 2, door * (half - 3)), at: (side - 3, door * (half - 14)), pitch: 2))
+            // Close-ups for the maps' sharpness: `hangar-leaf` 3 m in front of a rusty door leaf;
+            // `hangar-gable` out on the apron, up at the gable over the door; `hangar-roof` inside,
+            // up at the roof's underside.
+            views.append(look("hangar-leaf", from: (10, door * (half + 3)), at: (10, door * half), pitch: 8))
+            views.append(look("hangar-gable", from: (-3, door * (half + 14)), at: (0, door * half), pitch: 24))
+            views.append(look("hangar-roof", from: (4, door * 2), at: (4, door * 8), pitch: 55))
         }
         if let tank = IslandSource.bundle()?.structures().first(where: { $0.kind == "fuel-tank" }) {
             // `fuel-tank` out on the apron 14 m in front of it, off to one side; `fuel-tank-close`

@@ -57,7 +57,7 @@ structures.json: { kind, x, y, heading,         ▼
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
-| Budget | A prop seen from the apron: a few thousand triangles. The Meshy avgas station is 12,164 (the procedural tank was 5,568); the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split). |
+| Budget | A prop seen from the apron: a few thousand triangles. The Meshy avgas station is 12,164 (the procedural tank was 5,568); the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split), in six 2048² sheets. |
 
 ## Textures
 
@@ -155,14 +155,19 @@ Notes for the next Meshy prop (friction worth fixing in the pipeline):
 ### A Meshy building: the hangar
 
 The airfield's hangar is Meshy's too (`models/hangar.py`, Meshy's .glb kept whole as
-`~/JScottGraves/meshy/hangar-meshy.blend`): whitewashed, rust-streaked block walls with
+`~/JScottGraves/meshy/hangar-8k-meshy.blend`): whitewashed, rust-streaked block walls with
 pilasters, a rusty corrugated barrel roof on a frame with whole panels of sheets gone (real
 openings: sun and floodlight come in through them), a gable clad in iron sheeting over a wide
-door with a rusty sliding leaf pushed aside at each end. 3.96M triangles, three 2048² maps,
-128 MB as downloaded.
+door with a rusty sliding leaf pushed aside at each end. 3.96M triangles; 174 MB as
+downloaded, re-textured in Meshy at 8K (an 8192² base colour, 4096² normal and metal-rough:
+about 1 cm a texel on the building). The first texturing, three 2048² maps
+(`hangar-meshy.blend`, same mesh), was 4 cm a texel before any bake, and looked soft up close.
 
-    blender -b --factory-startup --python models/hangar.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/hangar-meshy.blend
-    blender -b --factory-startup --python models/hangar.py -- ~/JScottGraves/meshy/hangar-meshy.blend
+    blender -b --factory-startup --python models/hangar.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/hangar-8k-meshy.blend
+    blender -b --factory-startup --python models/hangar.py -- ~/JScottGraves/meshy/hangar-8k-meshy.blend
+
+`--out DIR` writes the .blend, .glb and maps there instead (to compare variants);
+`--maps base=PATH,normal=PATH,mr=PATH` bakes from other copies of Meshy's maps (an upscale).
 
 The second line (about a minute on the CPU) merges the seam-split vertices, fits the box to the
 hangar's 28 × 36 m footprint (Meshy's own box is 1.458 × 1.903 × 0.759: span to depth 0.766
@@ -181,16 +186,26 @@ built in code was 4.8 and 10.8 (fitting that ridge would have squashed it by a q
   down to the floor and carried 0.5 m below it. The floor is the hangar's concrete zone.
 - **UVs.** Smart UV Project broke the decimated corrugations into thousands of slivers (the
   walls got a tenth of the atlas). `unwrap()` projects instead, in metres: the roof unrolled
-  round its arch as one sheet, everything else onto the plane its normal is nearest (walls,
-  gables, pilasters, the cornice), then packs the islands. Classify the roof by place, not by
-  normal: the corrugations tilt its normals far along the depth.
+  round its arch, everything else onto the plane its normal is nearest (walls, gables,
+  pilasters, the cornice), each projection cut into 6 m islands, then packs them. Classify the
+  roof by place, not by normal: the corrugations tilt its normals far along the depth.
+- **Sheets.** The engine's maps are at most 2048² (`ModelTextures.maxSize`), and one sheet over
+  the whole building (some 4,200 m² of faces, Meshy's own inside of the walls and roof
+  included) was about 4.4 cm a texel. So the faces are split by place into six sheets
+  (`SHEETS`: the roof's front and back halves with its underside, the left and right walls,
+  the front and back gables), each its own material `meshy_hangar_<sheet>` with its own three
+  2048² maps (`models/textures/hangar-<sheet>-{base,mr,normal}.jpg`), packed and baked
+  separately (one bake fills them all). 1.3–2.0 cm a texel (gables finest, roof coarsest;
+  `density()` prints each). A face's sheet rides in a `sheet` attribute: Blender clamps
+  material indices whenever the slots change.
 - **Shading.** The walls are flat shaded: the decimated walls' big triangles meet slivers at
   shallow creases, and smooth normals shaded whole triangles light or dark. Set it before the
   normal bake (it's baked against the low mesh's own normals). The roof stays smooth.
 - **Inside.** A Solidify inwards (0.25 m; a vertex group thins the roof to 7.5 cm): the inside
   faces carry the outside's UVs and maps (the block walls' whitewash, the roof's rust, the
-  sheeting and the leaves seen from behind) in their own material, `meshy_hangar_untraced`;
-  the cut edges round the door and along the footing are `block`. Even offset threw spikes
+  sheeting and the leaves seen from behind) in each sheet's untraced copy,
+  `meshy_hangar_<sheet>_untraced` (same images); the cut edges round the door and along the
+  footing are `block`. Even offset threw spikes
   kilometres out at sliver corners: it's off.
 - **Untraced.** A material whose name ends in `_untraced` is drawn but its triangles are left
   out of the ones the sun and lamp rays are traced against (`BuildingMesh.Vertex.traced`,
@@ -212,19 +227,25 @@ drawn. `Hangar.model(s)` turns the model half round when the door faces −v (th
 is +v). BuildingRenderer draws it and traces it like any model; the walker's walls are its
 collider boxes (`tp-hangar-door` looks for the gap between them).
 
-The .glb is 6.8 MB: 3.6 MB of JPEG (three 2048² maps, `models/textures/hangar-*.jpg`), the
-rest 45k triangles. Cost, medians of three runs at 2560×1440, the code's hangar / Meshy's (the
-same bundle with the hangar's properties put back): `hangar` 14.5 / 15.0 ms by day, 16.0 / 16.9
-at night; `hangar-inside` 14.1 / 17.7 and 18.7 / 22.0 (26.0 before the inside skin was left
-untraced: the floodlight's light comes in through the door and the open roof);
-`floodlight-apron` 16.2 / 17.2 and 17.7 / 18.6; `airstrip` 13.4 / 13.4 and 13.3 / 13.4;
-`tp-hangar-door` 17.5 / 19.7 and 18.5 / 19.8 (now stood in the door's real gap, looking down
-the whole hall). Every view is under 25 ms.
+The .glb is 18.6 MB: 16 MB of JPEG (six sheets of three 2048² maps), the rest 45k
+triangles. On the GPU the six sheets are 18 layers of the model arrays, about 22 MB each
+with mips: some 400 MB (one sheet was 67 MB). Cost, medians of three runs at 2560×1440, the
+one-sheet hangar / six sheets (same build, only the .glb swapped): `hangar` 15.5 / 15.6 ms
+by day, 17.4 / 17.4 at night; `hangar-inside` 18.1 / 18.3 and 22.9 / 22.8; `floodlight-apron`
+17.6 / 17.8 and 18.5 / 18.5; `tp-hangar-door` 20.2 / 20.4 and 20.5 / 20.8. The sheets cost
+memory, not time. Against the procedural hangar the Meshy one was 0.1–3.6 ms dearer (most
+inside at night, where the floodlight comes in through the door and the open roof; leaving
+the inside skin untraced took that from 26.0 to 22.0 ms). Every view is under 25 ms. Close-up
+views for checking the maps: `hangar-wall`, `hangar-leaf`, `hangar-gable`, `hangar-roof`.
 
-Up close the baked maps look soft: 2048² spread over a 28 × 36 m building (some 2,500 m² of
-outside, sharing one unwrap with its inside) leaves a few centimetres a texel at best. For the next
-big building, upscale the bake (an AI upscaler, or a higher-resolution texture from Meshy) or
-lay tiling detail maps (block, corrugated sheet, rust) over the baked colour.
+**AI upscaling (Real-ESRGAN x4plus).** Tried on the 8K source before the bake: the base colour
+taken to 4096² and back up to 8192² through the model, and the 4096² normal to 8192² (16 min
+and 6 min on the GPU; a full 8K→32K doesn't fit in 16 GB). Baked into the same six sheets, it
+looked the same as the plain 8K bake: the sheets (1.3–2 cm a texel) are coarser than either
+source (1 cm), so the bake averages the added detail away. Upscaling pays only when the source
+is coarser than the bake, as the first 2048² texturing was (4 cm); a higher-resolution
+texture from Meshy did the job here. Not used. Past this, sharper still needs more sheets
+(memory), compressed textures (BC7/ASTC, an engine change) or tiling detail maps.
 
 ### Two Meshy models as one: the avgas station
 
