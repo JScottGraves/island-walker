@@ -176,6 +176,20 @@ final class BuildingTests: XCTestCase {
         XCTAssertLessThan(share, 0.6)
     }
 
+    /// Its maps come in several sheets (roof, walls, gables…), each its own base colour,
+    /// normal and metal-rough, so one 2048² sheet isn't stretched over the whole building;
+    /// the inside skin reads the same images as the outside.
+    func testModelTexturesComeInSheets() throws {
+        let model = try XCTUnwrap(try Hangar.model(modelled(door: 1)))
+        let outside = model.textureSets.filter { StructureModel.traced(named: $0.name) }
+        let inside = model.textureSets.filter { !StructureModel.traced(named: $0.name) }
+        XCTAssertGreaterThanOrEqual(outside.count, 4)
+        XCTAssertEqual(Set(outside.compactMap(\.baseColor)).count, outside.count)
+        XCTAssertTrue(outside.allSatisfy { $0.normal != nil && $0.metallicRoughness != nil })
+        XCTAssertEqual(Set(inside.compactMap(\.baseColor)), Set(outside.compactMap(\.baseColor)))
+        XCTAssertEqual(model.images.count, 3 * outside.count)
+    }
+
     /// Turned half round, the textured walls keep their texture coordinates and their
     /// outward normals turn with them.
     func testModelTurnedHalfRound() throws {

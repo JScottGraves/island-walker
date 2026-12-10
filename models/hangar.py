@@ -1,9 +1,11 @@
 """Builds the airfield hangar from a Meshy model, saves it as models/hangar.blend and exports
 it for the engine (Sources/IslandCore/Models/hangar.glb).
 
-    blender -b --factory-startup --python models/hangar.py -- ~/JScottGraves/meshy/hangar-meshy.blend
+    blender -b --factory-startup --python models/hangar.py -- ~/JScottGraves/meshy/hangar-8k-meshy.blend
+        [--maps base=PATH,normal=PATH,mr=PATH] [--out DIR]
 
-The source is Meshy's textured export (about 3.96M triangles, three 2048² maps): whitewashed,
+The source is Meshy's textured export (about 3.96M triangles; re-textured
+at 8K: an 8192² base colour, 4096² normal and metal-rough): whitewashed,
 rust-streaked concrete-block walls with pilasters, a rusty corrugated-iron barrel roof, a front
 gable clad in iron sheeting over a wide door with a rusty sliding leaf pushed aside at each
 end. Meshy closed the door with a flat panel painted like a block wall behind it, and the
@@ -15,14 +17,17 @@ building is a closed shell with nothing inside. Import it once with `source(GLB,
      centred; the floor faces deleted, the door panel cut out of the front wall (DOOR_HALF,
      DOOR_TOP) and the walls' bottom edge carried FOOTING below the floor.
   2. `low()`: a copy decimated to about TARGET triangles, in passes.
-  3. `unwrap()`, `bake()`: new UVs (projected in metres, packed) and Meshy's maps baked onto them from
-     the high mesh at SIZE² (base colour and metal-rough by an emission bake, the normal map
-     by a tangent-space normal bake), JPEG in models/textures/hangar-*.jpg, read by the
-     textured material `meshy_hangar`.
+  3. `unwrap()`, `bake()`: new UVs (projected in metres, cut into CHUNK-metre islands) in
+     SHEETS (roof front and back, left and right walls, front and back gables), each packed
+     into its own SIZE² maps, and Meshy's maps baked onto them from the high mesh (base colour
+     and metal-rough by an emission bake, the normal map by a tangent-space normal bake),
+     JPEG in models/textures/hangar-<sheet>-*.jpg, read by the textured materials
+     `meshy_hangar_<sheet>`. `--maps` bakes from other copies of Meshy's maps (an AI upscale:
+     docs/models.md); `--out` writes everything to DIR instead.
   4. `interior()`: the shell given a thickness (WALL) inwards: the inside of the walls and the
      underside of the roof are the outside's faces offset in, facing in, with the same UVs and
      maps; the cut edges (the door's jambs and head, the footing's bottom) are closed with
-     `block` (the engine's concrete block), the inside skin `meshy_hangar_untraced` (drawn, not
+     `block` (the engine's concrete block), the inside skin `meshy_hangar_<sheet>_untraced` (drawn, not
      traced against); `split_long()` then splits the long slivers.
   5. `colliders()`: COL_ boxes for the side walls, the back wall and the two stubs either
      side of the door, each its own thin box (the walker can't cross a box's xy extent), in
@@ -64,7 +69,11 @@ SMOOTH = 20.0        # degrees: sharper edges than this are shaded flat (walls, 
 ROOF = 0.3           # the roof's thickness as a fraction of WALL: corrugated iron, not block
 MAX_EDGE = 2.5       # metres: longer triangle edges are split (see split_long)
 TARGET = 12000       # triangles of the outside, before the inside doubles them
-SIZE = 2048
+SIZE = 2048          # each sheet's maps (the engine's largest)
+# The sheets the maps are baked into, each its own base colour, normal and metal-rough at
+# SIZE²: one sheet for the whole building left 4 cm a texel and looked soft up close.
+SHEETS = ("roof_front", "roof_back", "walls_left", "walls_right", "gable_front", "gable_back")
+CHUNK = 6.0          # metres: each class's projection is cut into islands this big to pack
 TEX = os.path.join(HERE, "textures")
 
 
@@ -165,10 +174,12 @@ def low(hi_ob, target=TARGET, passes=(0.1, 0.25, 0.3)):
 
 
 def unwrap(ob, eaves):
-    """UVs by projection, in metres, then packed: the barrel roof unrolled round its arch (one
-    sheet), every other face projected on the plane its normal is closest to (walls, gables,
-    pilasters' sides, the cornice's top and underside). Smart UV Project broke the decimated
-    corrugations into thousands of slivers and left the walls a tenth of the atlas."""
+    """UVs by projection, in metres, then packed sheet by sheet (SHEETS; each face's material
+    index is its sheet): the barrel roof unrolled round its arch, every other face projected
+    on the plane its normal is closest to (walls, gables, pilasters' sides, the cornice's top
+    and underside), each projection cut into CHUNK-metre islands so they pack tight. Smart UV
+    Project broke the decimated corrugations into thousands of slivers and left the walls a
+    tenth of the atlas."""
     me = ob.data
     while me.uv_layers:
         me.uv_layers.remove(me.uv_layers[0])
@@ -192,6 +203,20 @@ def unwrap(ob, eaves):
         # (the front gable stands about 1 m in from the cornice's face)
         gable = abs(c.y) > ends - 2.5 and abs(n.y) > 0.8
         roof = c.z > eaves + 0.3 and n.z > -0.3 and not gable
+        # The sheet: by place (the roof's underside, Meshy's own, goes with the roof).
+        if c.z > eaves + 0.3 and not gable:
+            f.material_index = SHEETS.index("roof_front" if c.y < 0 else "roof_back")
+        elif gable:
+            f.material_index = SHEETS.index("gable_front" if c.y < 0 else "gable_back")
+        else:
+            f.material_index = SHEETS.index("walls_left" if c.x < 0 else "walls_right")
+        # The face's island: the chunk its centre falls in, a metre apart from the next.
+        if roof:
+            qc = (math.atan2(c.x, c.z - centre) * radius, c.y)
+        else:
+            a = max(range(3), key=lambda i: abs(n[i]))
+            qc = {0: (c.y, c.z), 1: (c.x, c.z), 2: (c.x, c.y)}[a]
+        gap = (math.floor(qc[0] / CHUNK), math.floor(qc[1] / CHUNK))
         for loop in f.loops:
             p = loop.vert.co
             if roof:
@@ -202,22 +227,67 @@ def unwrap(ob, eaves):
                 side = 1 if n[a] > 0 else 0
                 q = {0: (p.y, p.z), 1: (p.x, p.z), 2: (p.x, p.y)}[a]
                 off = 1 + 2 * a + side
-            loop[uv].uv = (q[0] + 200 * off, q[1])
+            loop[uv].uv = (q[0] + 200 * off + gap[0], q[1] + gap[1])
+    sheet = bm.faces.layers.int.new("sheet")
+    for f in bm.faces:
+        f[sheet] = f.material_index
     bm.to_mesh(me)
     bm.free()
     bpy.context.view_layer.objects.active = ob
     for o in bpy.context.scene.objects:
         o.select_set(o == ob)
     bpy.context.scene.tool_settings.use_uv_select_sync = True
+    bpy.context.scene.tool_settings.mesh_select_mode = (False, False, True)
     bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.002)
+    for k in range(len(SHEETS)):
+        bm = bmesh.from_edit_mesh(me)
+        for f in bm.faces:
+            f.select_set(False)
+        for f in bm.faces:
+            if f.material_index == k:
+                f.select_set(True)
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(me)
+        bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.002)
     bpy.ops.object.mode_set(mode="OBJECT")
+    density(ob)
+
+
+def sheets(ob):
+    """Puts each face back in its sheet's material slot (the `sheet` attribute unwrap()
+    left): Blender clamps material indices to the slots there are while they're changed."""
+    me = ob.data
+    index = np.empty(len(me.polygons), np.int32)
+    me.attributes["sheet"].data.foreach_get("value", index)
+    me.polygons.foreach_set("material_index", index)
+    me.update()
+
+
+def density(ob):
+    """Prints each sheet's size on the building: its area, how much of the sheet its islands
+    fill, and centimetres a texel (overall, and the median over the building's area)."""
+    me = ob.data
+    me.calc_loop_triangles()
+    uv = me.uv_layers.active.data
+    rows = [[] for _ in SHEETS]
+    for t in me.loop_triangles:
+        a, b, c = (me.vertices[v].co for v in t.vertices)
+        p, q, r = (uv[k].uv for k in t.loops)
+        rows[t.material_index].append(((b - a).cross(c - a).length / 2, abs((q - p).cross(r - p)) / 2))
+    for name, row in zip(SHEETS, rows):
+        w = np.array([x[0] for x in row])
+        f = np.array([x[1] for x in row])
+        cm = np.sqrt(w / np.maximum(f, 1e-12)) / SIZE * 100
+        order = np.argsort(cm)
+        median = cm[order][np.searchsorted(np.cumsum(w[order]), w.sum() / 2)]
+        print(f"sheet {name}: {w.sum():.0f} m², {f.sum() * 100:.0f}% of the sheet, "
+              f"{math.sqrt(w.sum() / f.sum()) / SIZE * 100:.2f} cm a texel (median {median:.2f})")
 
 
 def bake(hi_ob, lo_ob, cage=0.15):
-    """Bakes base colour, metal-rough and normal from the high mesh onto the low one's UVs
-    and writes them as JPEG; returns their paths."""
+    """Bakes base colour, metal-rough and normal from the high mesh onto the low one's UVs,
+    every sheet at once (each its own bake material and target), and writes them as JPEG;
+    returns their paths, by sheet."""
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
@@ -227,7 +297,8 @@ def bake(hi_ob, lo_ob, cage=0.15):
     scene.render.bake.max_ray_distance = cage * 2
     scene.render.bake.margin = 6
     os.makedirs(TEX, exist_ok=True)
-    paths = {k: os.path.join(TEX, f"{NAME}-{k}.jpg") for k in ("base", "mr", "normal")}
+    paths = {sheet: {k: os.path.join(TEX, f"{NAME}-{sheet.replace('_', '-')}-{k}.jpg") for k in ("base", "mr", "normal")}
+             for sheet in SHEETS}
 
     srcs = high_maps(hi_ob)
     hnt = hi_ob.data.materials[0].node_tree
@@ -235,23 +306,29 @@ def bake(hi_ob, lo_ob, cage=0.15):
     bsdf_link = hout.inputs["Surface"].links[0].from_socket
     emit = hnt.nodes.new("ShaderNodeEmission")
 
-    bake_mat = bpy.data.materials.new("bake_target")
-    bake_mat.use_nodes = True
-    bnt = bake_mat.node_tree
-    target = bnt.nodes.new("ShaderNodeTexImage")
+    targets, bake_mats = [], []
     lo_ob.data.materials.clear()
-    lo_ob.data.materials.append(bake_mat)
+    for sheet in SHEETS:
+        bake_mat = bpy.data.materials.new(f"bake_{sheet}")
+        bake_mat.use_nodes = True
+        node = bake_mat.node_tree.nodes.new("ShaderNodeTexImage")
+        bake_mat.node_tree.nodes.active = node
+        targets.append(node)
+        bake_mats.append(bake_mat)
+        lo_ob.data.materials.append(bake_mat)
+    sheets(lo_ob)
 
     for o in scene.objects:
         o.select_set(o in (hi_ob, lo_ob))
     bpy.context.view_layer.objects.active = lo_ob
 
-    out = {}
     for key in ("base", "mr", "normal"):
-        im = bpy.data.images.new(f"{NAME}-{key}", SIZE, SIZE, alpha=False, float_buffer=(key != "base"))
-        im.colorspace_settings.name = "sRGB" if key == "base" else "Non-Color"
-        target.image = im
-        bnt.nodes.active = target
+        ims = []
+        for sheet, target in zip(SHEETS, targets):
+            im = bpy.data.images.new(f"{NAME}-{sheet}-{key}", SIZE, SIZE, alpha=False, float_buffer=(key != "base"))
+            im.colorspace_settings.name = "sRGB" if key == "base" else "Non-Color"
+            target.image = im
+            ims.append(im)
         if key == "normal":
             hnt.links.new(bsdf_link, hout.inputs["Surface"])
             bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT")
@@ -259,20 +336,20 @@ def bake(hi_ob, lo_ob, cage=0.15):
             hnt.links.new(srcs[key].outputs["Color"], emit.inputs["Color"])
             hnt.links.new(emit.outputs[0], hout.inputs["Surface"])
             bpy.ops.object.bake(type="EMIT")
-        px = np.empty(SIZE * SIZE * 4, np.float32)
-        im.pixels.foreach_get(px)
-        px = px.reshape(SIZE, SIZE, 4)
-        if key == "mr":
-            px[:, :, 0] = 1.0    # red unused
-        out[key] = px
-        bpy.data.images.remove(im)
+        for sheet, im in zip(SHEETS, ims):
+            px = np.empty(SIZE * SIZE * 4, np.float32)
+            im.pixels.foreach_get(px)
+            px = px.reshape(SIZE, SIZE, 4)
+            if key == "mr":
+                px[:, :, 0] = 1.0    # red unused
+            write(px, paths[sheet][key], "sRGB" if key == "base" else "Non-Color")
+            bpy.data.images.remove(im)
         print(f"bake: {key}")
     hnt.links.new(bsdf_link, hout.inputs["Surface"])
     hnt.nodes.remove(emit)
-    for key, px in out.items():
-        write(px, paths[key], "sRGB" if key == "base" else "Non-Color")
     lo_ob.data.materials.clear()
-    bpy.data.materials.remove(bake_mat)
+    for m in bake_mats:
+        bpy.data.materials.remove(m)
     return paths
 
 
@@ -286,9 +363,10 @@ def write(px, path, colorspace):
     bpy.data.images.remove(im)
 
 
-def material(paths):
-    """meshy_hangar: Principled BSDF fed by the three baked maps."""
-    m = bpy.data.materials.get("meshy_hangar") or bpy.data.materials.new("meshy_hangar")
+def material(sheet, paths):
+    """meshy_hangar_<sheet>: Principled BSDF fed by the sheet's three baked maps."""
+    name = f"meshy_hangar_{sheet}"
+    m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
     nt.nodes.clear()
@@ -322,16 +400,21 @@ def material(paths):
 
 def interior(ob, eaves):
     """Thickens the shell inwards by WALL (the roof by ROOF of that): the inside faces carry
-    the outside's UVs and maps, in `meshy_hangar_untraced` (drawn, but not traced against:
+    the outside's UVs and maps, each sheet's in `meshy_hangar_<sheet>_untraced` (drawn, but not traced against:
     the outside already stops the sun and the lamps, and leaving the inside out of the rays'
     triangles took about 3 ms off the lamps' rays inside at night); the rim, round the door
     and along the footing, is `block` (the roof's openings have no open edges: Meshy framed
     them shut)."""
+    # Slots: the sheets, then their inside copies (material_offset), then a `block` slot
+    # per sheet for the rim (material_offset_rim moves each face's index by the same amount).
+    n = len(SHEETS)
+    for k in range(n):
+        inside = ob.data.materials[k].copy()
+        inside.name = ob.data.materials[k].name + "_untraced"
+        ob.data.materials.append(inside)
     rim = bpy.data.materials.get("block_rim") or bpy.data.materials.new("block_rim")
-    ob.data.materials.append(rim)
-    inside = ob.data.materials[0].copy()
-    inside.name = "meshy_hangar_untraced"
-    ob.data.materials.append(inside)
+    for _ in range(n):
+        ob.data.materials.append(rim)
     group = ob.vertex_groups.new(name="thickness")
     for v in ob.data.vertices:
         group.add([v.index], ROOF if v.co.z > eaves + 0.3 else 1.0, "REPLACE")
@@ -345,8 +428,8 @@ def interior(ob, eaves):
     mod.use_quality_normals = True
     mod.use_rim = True
     mod.use_rim_only = False
-    mod.material_offset = 2
-    mod.material_offset_rim = 1
+    mod.material_offset = n
+    mod.material_offset_rim = 2 * n
     with bpy.context.temp_override(object=ob, active_object=ob):
         bpy.ops.object.modifier_apply(modifier=mod.name)
     ob.vertex_groups.remove(ob.vertex_groups["thickness"])
@@ -414,10 +497,11 @@ def eaves(ob, hs=SPAN / 2):
     return max(zs)
 
 
-def build(meshy_blend, target=TARGET):
+def build(meshy_blend, target=TARGET, maps=None):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
     hi_ob = load_high(meshy_blend)
+    override_maps(hi_ob, maps or {})
     fit = high(hi_ob)
     fit["eaves"] = eaves(hi_ob)
     lo_ob = low(hi_ob, target)
@@ -433,7 +517,10 @@ def build(meshy_blend, target=TARGET):
         if p.center.z < fit["eaves"] + 0.3 or abs(p.normal.z) < 0.3 and abs(p.center.y) > DEPTH / 2 - 0.8:
             p.use_smooth = False
     paths = bake(hi_ob, lo_ob)
-    lo_ob.data.materials.append(material(paths))
+    for sheet in SHEETS:
+        lo_ob.data.materials.append(material(sheet, paths[sheet]))
+    sheets(lo_ob)
+    lo_ob.data.attributes.remove(lo_ob.data.attributes["sheet"])
     hm = hi_ob.data
     bpy.data.objects.remove(hi_ob)
     bpy.data.meshes.remove(hm)
@@ -450,13 +537,33 @@ def build(meshy_blend, target=TARGET):
     return lo_ob
 
 
+def override_maps(hi_ob, files):
+    """Bakes from other copies of Meshy's maps (e.g. an AI upscale): {role: path}."""
+    for role, node in high_maps(hi_ob).items():
+        if role in files:
+            space = node.image.colorspace_settings.name
+            node.image = bpy.data.images.load(files[role])
+            node.image.colorspace_settings.name = space
+            print(f"maps: {role} from {files[role]} {tuple(node.image.size)}")
+
+
 if __name__ == "__main__":
+    # blender -b --factory-startup --python models/hangar.py -- [MESHY.blend] [--maps base=P,normal=P,mr=P] [--out DIR]
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     if argv and argv[0] == "--source":
         source(os.path.expanduser(argv[1]), os.path.expanduser(argv[2]))
         raise SystemExit(0)
-    meshy = os.path.expanduser(argv[0] if argv else "~/JScottGraves/meshy/hangar-meshy.blend")
-    build(meshy)
-    blend = os.path.join(HERE, f"{NAME}.blend")
+    opts = {}
+    while len(argv) >= 2 and argv[-2].startswith("--"):
+        opts[argv[-2][2:]] = argv[-1]
+        argv = argv[:-2]
+    meshy = os.path.expanduser(argv[0] if argv else "~/JScottGraves/meshy/hangar-8k-meshy.blend")
+    out = os.path.expanduser(opts["out"]) if "out" in opts else None
+    if out:
+        TEX = os.path.join(out, "textures")
+    maps = dict(kv.split("=", 1) for kv in opts["maps"].split(",")) if "maps" in opts else {}
+    build(meshy, maps={k: os.path.expanduser(v) for k, v in maps.items()})
+    blend = os.path.join(out or HERE, f"{NAME}.blend")
     bpy.ops.wm.save_as_mainfile(filepath=blend, relative_remap=True)
-    export.export(os.path.join(HERE, "..", "Sources", "IslandCore", "Models", f"{NAME}.glb"))
+    export.export(os.path.join(out, f"{NAME}.glb") if out else
+                  os.path.join(HERE, "..", "Sources", "IslandCore", "Models", f"{NAME}.glb"))
