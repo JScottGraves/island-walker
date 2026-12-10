@@ -19,14 +19,15 @@ final class ModelPlacementTests: XCTestCase {
         XCTAssertEqual(ys.max()!, 2002.6, accuracy: 0.05)
         XCTAssertLessThan(ys.min()!, 1996)
         XCTAssertEqual(zs.min()!, 29.6, accuracy: 0.02)
-        XCTAssertEqual(zs.max()!, 34.2, accuracy: 0.1)
-        // Painted parts carry their colour; the rest of the materials as the model says.
+        XCTAssertGreaterThan(zs.max()!, 34.0)
+        XCTAssertLessThan(zs.max()!, 34.7)
+        // Meshy's tank and dispenser are textured; the outlet pipe galvanised, its valve red paint.
         let codes = Set(mesh.vertices.map { Int($0.position.w) })
-        XCTAssertEqual(codes, Set([BuildingMaterial.paint, .concrete, .steel, .galvanised, .rubber].map(\.rawValue)))
-        let blue = mesh.vertices.filter { Int($0.position.w) == BuildingMaterial.paint.rawValue }
+        XCTAssertEqual(codes, Set([BuildingMaterial.textured, .galvanised, .paint].map(\.rawValue)))
+        let red = mesh.vertices.filter { Int($0.position.w) == BuildingMaterial.paint.rawValue }
             .map { BuildingRenderer.unpackColour($0.normal.w) }
-            .filter { $0.z > 0.4 && $0.x < 0.1 }
-        XCTAssertFalse(blue.isEmpty, "the tank's blue band")
+            .filter { $0.x > 0.4 && $0.z < 0.1 }
+        XCTAssertFalse(red.isEmpty, "the outlet's red valve")
         for v in mesh.vertices { XCTAssertEqual(simd_length(SIMD3(v.normal.x, v.normal.y, v.normal.z)), 1, accuracy: 1e-3) }
     }
 

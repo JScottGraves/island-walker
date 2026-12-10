@@ -1,7 +1,7 @@
 # Models from Blender
 
 Props and small buildings can be modelled in Blender and placed on the island as structures.
-The first one was the airstrip's avgas tank beside the hangar; the apron floodlight (a solar
+The first one was the airstrip's avgas tank beside the hangar (since rebuilt from Meshy, below); the apron floodlight (a solar
 pole with two sodium floodlights, `models/floodlight_pole.py`) is the first with lamps, and
 the pilot shack beside the hangar (`models/pilot_shack.py`: a block hut with a radio mast and
 a caged incandescent safety light over its door) the second.
@@ -10,7 +10,8 @@ concrete in front of the hangar's door, flat on the floor, with no colliders.
 The wheeled fire extinguisher cart by the floodlight pole (`models/extinguisher_cart.py`) is
 the first prop generated in Meshy and baked down to a prop's budget (below). The hangar itself
 (`models/hangar.py`) is the first building from Meshy: it replaces the hangar built in code,
-which stays as the fallback.
+which stays as the fallback. The avgas station (`models/avgas_station.py`) is two Meshy models,
+the tank in its dike and the dispenser, put together into the one `avgas-tank` model.
 
 ```
 models/NAME.blend ──(models/export.py)──▶ Sources/IslandCore/Models/NAME.glb
@@ -56,7 +57,7 @@ structures.json: { kind, x, y, heading,         ▼
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
-| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split). |
+| Budget | A prop seen from the apron: a few thousand triangles. The Meshy avgas station is 12,164 (the procedural tank was 5,568); the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split). |
 
 ## Textures
 
@@ -224,6 +225,51 @@ Up close the baked maps look soft: 2048² spread over a 28 × 36 m building (som
 outside, sharing one unwrap with its inside) leaves a few centimetres a texel at best. For the next
 big building, upscale the bake (an AI upscaler, or a higher-resolution texture from Meshy) or
 lay tiling detail maps (block, corrugated sheet, rust) over the baked colour.
+
+### Two Meshy models as one: the avgas station
+
+The fuel tank beside the hangar is Meshy's tank in its dike (625k triangles) and Meshy's
+dispenser (1.13M), each downloaded with 4096² maps and kept whole as
+`~/JScottGraves/meshy/avgas-{tank,dispenser}-meshy.blend`:
+
+    blender -b --factory-startup --python models/avgas_station.py -- --source tank ~/Downloads/TANK.glb
+    blender -b --factory-startup --python models/avgas_station.py -- --source dispenser ~/Downloads/DISPENSER.glb
+    blender -b --factory-startup --python models/avgas_station.py
+
+The last line (about a minute on the CPU) uses the cart's steps (`extinguisher_cart.py`: merge,
+decimate in passes, Smart UV Project, emission and normal bakes) on each, and the procedural
+tank's helpers (`avgas_tank.py`) for the parts added in engine materials:
+
+- **Fit.** Both came facing −Y. The dike is scaled to the old tank's 9.2 × 5.2 m (4.83 and
+  4.86 across, their mean in height: 4.38 m to the platform's rail); the dispenser to 1.85 m
+  to its cabinet top (1.48 × 1.06 m on its plinth, two yellow bollards in front), its
+  footprint centred where the old dispenser stood, 1.45 m in front of the dike. Every vertex
+  on the floor is carried down to the 0.4 m footing.
+- **Budget.** The tank 8,000 triangles and a 2048² set (`models/textures/avgas-tank-*.jpg`),
+  the dispenser 4,000 and 1024² (`avgas-dispenser-*.jpg`), each in its own textured material
+  (`meshy_avgas_tank`, `meshy_avgas_dispenser`): about 6 mm a texel over the tank and dike,
+  3 mm over the dispenser. Baking from Meshy's 4096² maps rather than 2048² ones is what makes
+  them sharp: the bake has at least as many source texels as it writes everywhere.
+- **Outlet.** A galvanised pipe from under the tank, above the cabinet's centre line, along
+  the dike floor (a red valve on it), over the front wall and down to the back of the cabinet,
+  measured off the fitted meshes (`outlet_path`).
+- **Colliders.** `COL_dike` (the dike's box) and `COL_dispenser` (the dispenser's footprint
+  and 0.1 m), so `Airstrip.fuelTank` sizes the pad and places it as before. The old
+  extinguisher post is gone: the Meshy extinguisher cart stands by the floodlight.
+- **AI upscaling.** Real-ESRGAN x4plus on Meshy's 4096² base colour before the bake (8192²,
+  `--base dispenser IMAGE`, 9 minutes on the M3's GPU) made no visible difference to the
+  1024² bake (`fuel-dispenser` side by side, and their mean Laplacian within 1%): the bake is
+  already sampled from more source texels than it writes. It's left out; the option stays for
+  a bake that is starved of source texels, as the hangar's 2048² over 2,500 m² was.
+
+The .glb is 3.6 MB, 3.1 MB of it the six JPEGs. Cost, medians of three runs at 2560×1440, the
+procedural tank / Meshy's (the same bundle and binary, only the .glb swapped), by day and at
+night with the floodlight on: `fuel-tank` 16.0 / 16.2 ms and 17.8 / 17.9; `fuel-tank-close`
+16.6 / 17.1 and 19.8 / 19.6; `fuel-farm` 19.4 / 19.0 and 19.7 / 19.9; `fuel-dispenser` 15.3 /
+17.0 and 19.4 / 19.9 (the textured dispenser filling the frame is the one real cost, 1.7 ms by
+day). Every view is under 25 ms.
+Views: `fuel-tank`, `fuel-tank-close`, `fuel-farm`, and `fuel-dispenser` (2.2 m in front of
+the dispenser's face, down at its meter and label: for judging the textures up close).
 
 To try a model from elsewhere without placing it, point `ISLAND_SAMPLE_MODELS` at a folder of
 .glb files and run the tests: `ModelTexturesTests.testSampleModels` loads each and decodes
