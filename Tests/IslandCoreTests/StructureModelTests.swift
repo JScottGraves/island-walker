@@ -149,24 +149,29 @@ final class StructureModelTests: XCTestCase {
         XCTAssertThrowsError(try StructureModel(glb: Data("not a model".utf8)))
     }
 
-    /// The airfield's fuel tank, as built by models/avgas_tank.py.
+    /// The airfield's fuel tank, as built by models/avgas_station.py from two Meshy models:
+    /// the tank in its dike and the dispenser, each baked to its own texture set, joined by
+    /// a galvanised outlet pipe with a red valve.
     func testAvgasTankModel() throws {
         let model = try StructureModel.named("avgas-tank")
-        XCTAssertGreaterThan(model.mesh.triangleCount, 2000)
-        XCTAssertLessThan(model.mesh.triangleCount, 20000)
+        XCTAssertGreaterThan(model.mesh.triangleCount, 9000)
+        XCTAssertLessThan(model.mesh.triangleCount, 14000)
         let materials = Set(model.mesh.vertices.map(\.material))
-        XCTAssertEqual(materials, [.paint, .concrete, .steel, .galvanised, .rubber])
+        XCTAssertEqual(materials, [.textured, .galvanised, .paint])
+        XCTAssertEqual(model.textureSets.count, 2)
+        XCTAssertTrue(model.lamps.isEmpty)
         let p = model.mesh.vertices.map(\.position)
         let lo = p.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
         let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
-        // A 9.2 × 5.2 m dike, the dispenser in front of it (+v), the vent cap about 4.2 m up,
-        // footings 0.4 m down.
+        // A 9.2 × 5.2 m dike, the dispenser in front of it (+v), the platform's rail about
+        // 4.4 m up, footings 0.4 m down.
         XCTAssertEqual(lo.x, -4.6, accuracy: 0.05)
         XCTAssertEqual(hi.x, 4.6, accuracy: 0.05)
         XCTAssertEqual(lo.y, -2.6, accuracy: 0.05)
         XCTAssertGreaterThan(hi.y, 4.0)
         XCTAssertLessThan(hi.y, 5.0)
-        XCTAssertEqual(hi.z, 4.2, accuracy: 0.1)
+        XCTAssertGreaterThan(hi.z, 4.0)
+        XCTAssertLessThan(hi.z, 4.7)
         XCTAssertEqual(lo.z, -0.4, accuracy: 0.01)
         for v in model.mesh.vertices { XCTAssertEqual(simd_length(v.normal), 1, accuracy: 1e-3) }
         // The dike and the dispenser fend the walker off.

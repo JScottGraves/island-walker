@@ -94,8 +94,8 @@ enum Snapshots {
     /// the grass strip's edge 250 m in, looking along the runway; `airstrip-asphalt` standing
     /// on the runway by the first aiming bar, looking 30° down at the paving; `airstrip-apron`
     /// standing on the apron's far side, looking across it and down the taxiway to the runway;
-    /// `hangar` and `hangar-inside` at the apron's hangar; `fuel-tank`, `fuel-tank-close` and
-    /// `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
+    /// `hangar` and `hangar-inside` at the apron's hangar; `fuel-tank`, `fuel-tank-close`,
+    /// `fuel-dispenser` and `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
     /// `pilot-shack…` at the pilot shack; `chocks…` at the chocks; `extinguisher-cart…` at the
     /// extinguisher cart by the floodlight.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
@@ -149,7 +149,9 @@ enum Snapshots {
         }
         if let tank = IslandSource.bundle()?.structures().first(where: { $0.kind == "fuel-tank" }) {
             // `fuel-tank` out on the apron 14 m in front of it, off to one side; `fuel-tank-close`
-            // by the dispenser; `fuel-farm` back across the apron at the tank and the hangar.
+            // by the dispenser; `fuel-dispenser` 2.2 m in front of the dispenser's face, down at
+            // its meter and label (texture sharpness); `fuel-farm` back across the apron at the
+            // tank and the hangar.
             func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double)
                 -> (name: String, camera: GroundView.Camera, eye: Double?) {
                 let a = tank.world(u: from.u, v: from.v), b = tank.world(u: at.u, v: at.v)
@@ -158,6 +160,7 @@ enum Snapshots {
             }
             views.append(look("fuel-tank", from: (-7, 15), at: (0, 0), pitch: 2))
             views.append(look("fuel-tank-close", from: (6.5, 7.5), at: (1.5, 1), pitch: -6))
+            views.append(look("fuel-dispenser", from: (2.3, 6.25), at: (2.3, 4.05), pitch: -14))
             views.append(look("fuel-farm", from: (10, 45), at: (-12, 0), pitch: 3))
         }
         if let pole = IslandSource.bundle()?.structures().first(where: { $0.kind == "floodlight" }) {

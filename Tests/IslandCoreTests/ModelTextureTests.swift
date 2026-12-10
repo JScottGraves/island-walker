@@ -104,7 +104,7 @@ final class ModelTextureTests: XCTestCase {
 
     /// Models without textures load exactly as they did: no images, no sets, every vertex -1.
     func testFlatColourModelsAreUnchanged() throws {
-        for name in ["avgas-tank", "pilot-shack", "floodlight-pole", "chocks-towbar"] {
+        for name in ["pilot-shack", "floodlight-pole", "chocks-towbar"] {
             let model = try StructureModel.named(name)
             XCTAssertTrue(model.images.isEmpty, name)
             XCTAssertTrue(model.textureSets.isEmpty, name)

@@ -111,9 +111,9 @@ final class ModelTexturesTests: XCTestCase {
     /// The buildings gather the textured models' sets, and the hangar and the flat-colour
     /// models keep −1 (as before).
     func testFlatModelsHaveNoSets() throws {
-        let tank = Structure(id: "t", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0, zones: [],
-                             properties: ["model": "avgas-tank"])
-        let mesh = try XCTUnwrap(BuildingRenderer.mesh([tank]))
+        let shack = Structure(id: "t", kind: "pilot-shack", x: 0, y: 0, heading: 0, elevation: 0, slope: 0, zones: [],
+                              properties: ["model": "pilot-shack"])
+        let mesh = try XCTUnwrap(BuildingRenderer.mesh([shack]))
         XCTAssertTrue(mesh.textures.isEmpty)
         XCTAssertEqual(mesh.maskedFrom, mesh.indices.count)
         XCTAssertTrue(mesh.vertices.allSatisfy { $0.surface.z == -1 })
