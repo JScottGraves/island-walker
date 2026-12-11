@@ -55,8 +55,8 @@ per hectare. Shrub species are scattered on their own finer grid (§4).
 
 | Community | Canopy (stems/ha) | Species shares | Shrub layer |
 |---|---|---|---|
-| strand | — | — | naupaka dense near the shore, ʻaʻaliʻi sparse inland |
-| rocky shore | — | — | naupaka sparse |
+| strand | — | — | 1100/ha: naupaka .25, pōhuehue .22, ʻilima .15, ʻākulikuli .14, naio .10, maʻo .08, ʻaʻaliʻi .06 (§14) |
+| rocky shore | — | — | 300/ha: naupaka .45, ʻākulikuli .30, ʻilima .15, pōhuehue .10 (§14) |
 | marsh | — | — | none yet (sedges are ground cover, step 3) |
 | dry forest | 120 | loulu .40, ʻaʻaliʻi (tree form) .45, koa .10, ʻōhiʻa .05 | ʻaʻaliʻi shrubs |
 | mesic forest | 350 | koa .45, ʻōhiʻa .35, loulu .10, ʻaʻaliʻi .10 | ʻaʻaliʻi |
@@ -878,6 +878,66 @@ map, with bumped normals, darker furrow floors and furrow self-shadow
   difference is noise; run-to-run spread is 0.5 ms median, 3.1 ms at most). The largest
   per-view difference is +1.12 ms, on Oʻahu's ridge at 17:30, where near trunks fill about
   half the frame.
+
+## 14. Strand shrubs and mats from Blender (2026-12-11)
+
+The strand was nearly all naupaka (792 of its 900 shrub stems a hectare). It now shares the
+shrub layer with three shrubs and two creeping mats that grow with it on Oʻahu's native
+dunes, and naupaka is down to 275 a hectare.
+
+| Plant | Form | Height (reference) | Leaves (card) |
+|---|---|---|---|
+| **naio** (*Myoporum sandwicense*) | mounded woody shrub, the coastal form | 0.7–2 m (1.4) | crowded narrow glossy leaves, small white flowers |
+| **maʻo** (*Gossypium tomentosum*) | open rounded shrub | 0.5–1.5 m (1.0) | grey-green, three- to five-lobed, yellow flowers |
+| **ʻilima** (*Sida fallax*) | low spreading shrub | 0.25–0.9 m (0.55) | small grey-green toothed leaves, orange-yellow flowers |
+| **pōhuehue** (*Ipomoea pes-caprae*) | runners across the sand, a mat ~3–4 m across | 0.2–0.4 m (0.3) | thick notched leaves on stalks, pink-purple flowers |
+| **ʻākulikuli** (*Sesuvium portulacastrum*) | dense succulent mat ~1.5 m across on red stems | 0.12–0.25 m (0.18) | fleshy oblong leaves, pink star flowers |
+
+- **Built in Blender** by `models/strand_plants.py` (run live through the Blender MCP, or
+  `blender -b --factory-startup --python models/strand_plants.py`). Live, it builds in scenes
+  of its own (`strand-cards`, `strand-plants`) and writes `models/strand-plants.blend` with
+  `bpy.data.libraries.write`, without saving the open file.
+  - Shrubs: main stems from the base, a twig to each tip on a dome (Fibonacci spiral), sprig
+    cards at the tips and a few inside. Mats: runners wandering out from the centre and
+    branching, cards along them tilted up off the sand (leaves on their stalks), ʻākulikuli
+    with a low heap in the middle.
+  - Four variants, two LODs (LOD1: no wood, a fifth of the cards, bigger and lower), stems in
+    material 0 and cards in 1, named `pbr_flora_<FloraMaterial.ID>`.
+  - **Leaf cards are modelled too**: a sprig of each plant (blades along their midribs,
+    palmate and notched leaves as fans, five-petalled flowers), coloured per corner and
+    rendered from above, unlit, to `Assets/<id>-leaves.png` (512², straight alpha).
+  - `render_preview(path, location, target)` renders the rows on sand for a look.
+- **Read** by `PlantModel` (Flora) with the structures' glTF reader (`StructureModel`): nodes
+  `v<variant>_lod<lod>` from `Assets/plants/<id>.glb`, the frame turned back to Blender's,
+  then the builders' finish: leaf normals 0.6 of the way to the crown ellipsoid in the mesh's
+  bounds, AO, sway (a third for the mats). `Flora.mesh` hands them out like the built plants.
+- **Stems** reuse bark layers, tinted (naio on ʻōhiʻa's, maʻo and ʻilima on ʻaʻaliʻi's, the
+  runners on koa's flushed green or red); no new bark textures.
+- **Tables.** Plants are 12: the scatter's cumulative share tables are 16 wide
+  (`FloraRenderer.shareVectors`), shared by the GPU scatter and `TreeTrunks`.
+- **No impostors.** 12 plants × 4 variants × 49 views is past Metal's 2048 texture array
+  layers. The modelled plants come last in Plant order and get none (`impostorPlants`,
+  `kFloraImpostorPlants`): their LOD1 runs to the shrub range (120 m, below the LOD1
+  distance anyway) and their far-cascade casters stay at LOD1. The mats cast no tree shadow
+  at all (`kFloraFirstMat`).
+- **Mats end at 50 m** (`kFloraMatRange`): a hand deep, they're a few pixels there and the
+  ground's far tint stands in.
+- **Cost**: 2560×1440 GPU ms, medians of three interleaved runs, seed 42, main / this:
+
+  | View | 07:00 | 12:00 |
+  |---|---|---|
+  | strand (`floragen --sites`) | 12.5 / 14.1 | 12.9 / 13.9 |
+  | strand, pitched −25° | 15.2 / 16.5 | 15.4 / 16.3 |
+  | rocky shore | 15.8 / 16.4 | 16.2 / 16.5 |
+  | coast | 24.2 / 25.0 | 15.3 / 15.8 |
+  | ridge | 14.9 / 15.1 | 16.2 / 16.0 |
+
+  The first pass cost 2–3 ms on the strand: twigs as three-segment tubes, runners at every
+  leaf step, 1300 stems a hectare and every mat casting into the shadow maps. Single-segment
+  twigs, coarser runners, 1100 stems, no mat casters and the 50 m mat range halved it. The
+  coast at 07:00 was already at the budget (24–25 ms on main, rays 12 ms with the low sun);
+  repeated runs give 24.9–25.4 on both builds, and it draws the same trees (3,293 against
+  3,302), so the 0.8 there is mostly run-to-run noise.
 
 ## Impostors from above (2026-12-03)
 

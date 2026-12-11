@@ -125,13 +125,12 @@ public struct TreeTrunks: Sendable {
         let table = Communities.table.count
         let density = canopy ? tables[community].x : tables[community].y
         if Self.random(h, 3) >= density * size * size * 1e-4 { return nil }
-        let shares = canopy ? table : table + 2 * table
-        let a = tables[shares + community * 2], b = tables[shares + community * 2 + 1]
-        let cumulative = [a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w]
+        let vectors = FloraRenderer.shareVectors
+        let shares = table + (canopy ? 0 : vectors * table) + community * vectors
         let r = Self.random(h, 4)
-        guard let index = (0..<Plant.allCases.count).first(where: { r < cumulative[$0] }),
+        guard let index = (0..<Plant.allCases.count).first(where: { r < tables[shares + $0 / 4][$0 % 4] }),
               let plant = Plant(rawValue: index) else { return nil }
-        let info = tables[table + 4 * table + index]
+        let info = tables[FloraRenderer.plantTableStart + index]
         let site = w2.w
         let t = 0.2 + 0.8 * site
         let height = (info.x + (info.y - info.x) * t) * (0.75 + 0.4 * Self.random(h, 5))
@@ -144,7 +143,6 @@ public struct TreeTrunks: Sendable {
     public func trunks(x: Double, y: Double, radius: Double,
                        ground: (Double, Double) -> (height: Double, slope: Double)) -> [Trunk] {
         var out: [Trunk] = []
-        let table = Communities.table.count
         for canopy in [true, false] {
             let size = canopy ? Communities.canopyCell : Communities.shrubCell
             let reach = radius + size
@@ -158,7 +156,7 @@ public struct TreeTrunks: Sendable {
                     guard let (plant, height) = pick(canopy: canopy, xy: xy, hash: h),
                           let trunk = plant.trunkRadius else { continue }
                     let g = ground(px, py)
-                    let steepest = Double(tables[table + 4 * table + plant.rawValue].w)
+                    let steepest = Double(tables[FloraRenderer.plantTableStart + plant.rawValue].w)
                     if g.height < Double(seaLevel) + 0.5 || g.slope > steepest { continue }
                     out.append(Trunk(x: px, y: py, radius: trunk * Double(height) / plant.referenceHeight, plant: plant,
                                      height: Double(height)))

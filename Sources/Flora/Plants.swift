@@ -1,9 +1,11 @@
 import IslandCore
 
-/// The first six native species (docs/flora.md §2). Native and indigenous Hawaiian flora
-/// only, as it was before human contact.
+/// The native species (docs/flora.md §2, §14). Native and indigenous Hawaiian flora only, as
+/// it was before human contact.
 public enum Species: Int, CaseIterable, Sendable {
     case ohia, koa, loulu, hapuu, naupaka, aalii
+    /// The coastal strand's shrubs and mats, modelled in Blender (models/strand_plants.py).
+    case naio, mao, ilima, pohuehue, akulikuli
 
     /// Hawaiian name, with ʻokina and kahakō.
     public var name: String {
@@ -14,6 +16,11 @@ public enum Species: Int, CaseIterable, Sendable {
         case .hapuu: return "hāpuʻu"
         case .naupaka: return "naupaka kahakai"
         case .aalii: return "ʻaʻaliʻi"
+        case .naio: return "naio"
+        case .mao: return "maʻo"
+        case .ilima: return "ʻilima"
+        case .pohuehue: return "pōhuehue"
+        case .akulikuli: return "ʻākulikuli"
         }
     }
 
@@ -25,6 +32,11 @@ public enum Species: Int, CaseIterable, Sendable {
         case .hapuu: return "Cibotium chamissoi"
         case .naupaka: return "Scaevola taccada"
         case .aalii: return "Dodonaea viscosa"
+        case .naio: return "Myoporum sandwicense"
+        case .mao: return "Gossypium tomentosum"
+        case .ilima: return "Sida fallax"
+        case .pohuehue: return "Ipomoea pes-caprae"
+        case .akulikuli: return "Sesuvium portulacastrum"
         }
     }
 }
@@ -34,6 +46,8 @@ public enum Species: Int, CaseIterable, Sendable {
 /// built at small scale with denser branching.
 public enum Plant: Int, CaseIterable, Sendable {
     case ohia, ohiaDwarf, koa, loulu, hapuu, naupaka, aalii
+    /// Built in Blender (PlantModel): naio, maʻo and ʻilima shrubs, pōhuehue and ʻākulikuli mats.
+    case naio, mao, ilima, pohuehue, akulikuli
 
     public var species: Species {
         switch self {
@@ -43,8 +57,21 @@ public enum Plant: Int, CaseIterable, Sendable {
         case .hapuu: return .hapuu
         case .naupaka: return .naupaka
         case .aalii: return .aalii
+        case .naio: return .naio
+        case .mao: return .mao
+        case .ilima: return .ilima
+        case .pohuehue: return .pohuehue
+        case .akulikuli: return .akulikuli
         }
     }
+
+    /// Whether its meshes come from a Blender model (Assets/plants/ID.glb) rather than a
+    /// builder in Swift.
+    public var modelled: Bool { rawValue >= Plant.naio.rawValue }
+
+    /// A mat creeping over the ground rather than standing up: it barely sways and casts no
+    /// tree shadow. The last plants in this order (FloraShaders: kFloraFirstMat).
+    public var creeping: Bool { rawValue >= Plant.pohuehue.rawValue }
 
     /// File-name style identifier.
     public var id: String {
@@ -56,6 +83,11 @@ public enum Plant: Int, CaseIterable, Sendable {
         case .hapuu: return "hapuu"
         case .naupaka: return "naupaka"
         case .aalii: return "aalii"
+        case .naio: return "naio"
+        case .mao: return "mao"
+        case .ilima: return "ilima"
+        case .pohuehue: return "pohuehue"
+        case .akulikuli: return "akulikuli"
         }
     }
 
@@ -69,6 +101,13 @@ public enum Plant: Int, CaseIterable, Sendable {
         case .hapuu: return 2...6
         case .naupaka: return 1...3
         case .aalii: return 1.5...6
+        // Coastal forms: naio low and mounded (it grows to a tree inland), ʻilima prostrate
+        // to knee high, the mats a hand or two deep.
+        case .naio: return 0.7...2
+        case .mao: return 0.5...1.5
+        case .ilima: return 0.25...0.9
+        case .pohuehue: return 0.2...0.4
+        case .akulikuli: return 0.12...0.25
         }
     }
 
@@ -81,7 +120,7 @@ public enum Plant: Int, CaseIterable, Sendable {
         case .koa: return 0.5       // 0.42 m, one or two stems
         case .loulu: return 0.17    // the palm's 0.14 m trunk, swollen at the base
         case .hapuu: return 0.3     // the tree fern's 0.22 m trunk, half again at the base
-        case .ohiaDwarf, .naupaka, .aalii: return nil
+        case .ohiaDwarf, .naupaka, .aalii, .naio, .mao, .ilima, .pohuehue, .akulikuli: return nil
         }
     }
 
@@ -95,6 +134,12 @@ public enum Plant: Int, CaseIterable, Sendable {
         case .hapuu: return 4
         case .naupaka: return 1.8
         case .aalii: return 3.5
+        // As built in models/strand_plants.py (PLANTS).
+        case .naio: return 1.4
+        case .mao: return 1.0
+        case .ilima: return 0.55
+        case .pohuehue: return 0.3
+        case .akulikuli: return 0.18
         }
     }
 }
@@ -125,13 +170,20 @@ public struct FloraMaterial: Sendable {
 
     /// Card texture layers, in texture-array order (Assets/<name>.png).
     public static let cardTextures = ["ohia-leaves", "ohia-flowers", "koa-phyllodes", "loulu-fan",
-                                      "hapuu-frond", "naupaka-leaves", "aalii-leaves"]
+                                      "hapuu-frond", "naupaka-leaves", "aalii-leaves",
+                                      // Sprigs modelled and rendered in Blender (models/strand_plants.py).
+                                      "naio-leaves", "mao-leaves", "ilima-leaves", "pohuehue-leaves",
+                                      "akulikuli-leaves"]
     /// Bark texture layers, in texture-array order.
     public static let barkTextures = ["ohia-bark", "koa-bark", "loulu-bark", "hapuu-bark", "aalii-bark"]
 
     public enum ID: Int, CaseIterable, Sendable {
         case ohiaBark, koaBark, louluTrunk, hapuuTrunk, pulu, aaliiBark, naupakaStem
         case ohiaLeaves, lehua, koaPhyllodes, louluFan, louluDead, hapuuFrond, naupakaLeaves, aaliiLeaves
+        /// The Blender-modelled plants' (PlantModel): their models name these materials
+        /// pbr_flora_<ID>.
+        case naioBark, naioLeaves, maoStem, maoLeaves, ilimaStem, ilimaLeaves
+        case pohuehueStem, pohuehueLeaves, akulikuliStem, akulikuliLeaves
         /// floragen's 1.7 m scale figure.
         case figure
     }
@@ -155,6 +207,19 @@ public struct FloraMaterial: Sendable {
         FloraMaterial("hapuu frond", card: true, layer: 4, transmission: 0.4),
         FloraMaterial("naupaka leaves", card: true, layer: 5, transmission: 0.3),
         FloraMaterial("aalii leaves", card: true, layer: 6, transmission: 0.25),
+        // Naio's grey-brown furrowed bark: ʻōhiʻa's, greyed.
+        FloraMaterial("naio bark", card: false, layer: 0, tint: RGB(0.85, 0.85, 0.8), relief: 0.01),
+        FloraMaterial("naio leaves", card: true, layer: 7, transmission: 0.25),
+        // Maʻo and ʻilima: thin grey-green stems on ʻaʻaliʻi's stringy bark.
+        FloraMaterial("mao stem", card: false, layer: 4, tint: RGB(0.95, 1.05, 0.85)),
+        FloraMaterial("mao leaves", card: true, layer: 8, transmission: 0.2),
+        FloraMaterial("ilima stem", card: false, layer: 4, tint: RGB(0.9, 0.95, 0.75)),
+        FloraMaterial("ilima leaves", card: true, layer: 9, transmission: 0.25),
+        // Green runners flushed red, and ʻākulikuli's red stems.
+        FloraMaterial("pohuehue stem", card: false, layer: 1, tint: RGB(1.0, 1.15, 0.7)),
+        FloraMaterial("pohuehue leaves", card: true, layer: 10, transmission: 0.3),
+        FloraMaterial("akulikuli stem", card: false, layer: 1, tint: RGB(1.5, 0.75, 0.6)),
+        FloraMaterial("akulikuli leaves", card: true, layer: 11, transmission: 0.35),
         FloraMaterial("figure", card: false, layer: 2, tint: RGB(0.55, 0.62, 0.9)),
     ]
 

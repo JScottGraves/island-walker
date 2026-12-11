@@ -14,9 +14,9 @@ struct FloraParams {
     float4 origins;         // first canopy cell (xy), first shrub cell (zw)
     float4 counts;          // canopy cells per side, shrub cells per side, bucket capacity, seed
     float4 community[11];   // canopy stems/ha, shrub stems/ha
-    float4 canopyShare[22]; // per community, 8 cumulative shares in Plant order
-    float4 shrubShare[22];
-    float4 plant[7];        // shortest and tallest height (m), reference height (m), steepest slope (tan)
+    float4 canopyShare[\(Communities.table.count * FloraRenderer.shareVectors)]; // per community, \(4 * FloraRenderer.shareVectors) cumulative shares in Plant order
+    float4 shrubShare[\(Communities.table.count * FloraRenderer.shareVectors)];
+    float4 plant[\(Plant.allCases.count)];        // shortest and tallest height (m), reference height (m), steepest slope (tan)
 };
 
 // One tree, as FloraRenderer.Instance.
@@ -41,7 +41,14 @@ struct FloraVertex {
     float material;
 };
 
-constant int kFloraPlants = 7;
+constant int kFloraPlants = \(Plant.allCases.count);
+// Plants with baked impostors (FloraRenderer.impostorPlants): the ones modelled in Blender,
+// all small and last in Plant order, end at their LOD1 (their range is less than the LOD1
+// distance anyway), which keeps the impostor arrays within Metal's 2048 layers.
+constant int kFloraImpostorPlants = \(FloraRenderer.impostorPlants);
+// The creeping mats (pōhuehue, ʻākulikuli), last in Plant order: no shadow casters.
+constant int kFloraFirstMat = \(Plant.pohuehue.rawValue);
+constant float kFloraMatRange = 50.0;
 constant int kFloraVariants = \(Flora.variants);
 // Buckets per variant: the two mesh LODs, then the impostor (LOD2).
 constant int kFloraLods = \(Flora.lods + 1);
@@ -122,9 +129,10 @@ int floraPickCommunity(float4 w0, float4 w1, float4 w2, float r) {
 }
 
 int floraPickPlant(constant float4 *shares, int community, float r) {
-    float4 a = shares[community * 2], b = shares[community * 2 + 1];
-    float cumulative[8] = { a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w };
-    for (int i = 0; i < kFloraPlants; i++) if (r < cumulative[i]) return i;
+    constexpr int vectors = \(FloraRenderer.shareVectors);
+    for (int i = 0; i < kFloraPlants; i++) {
+        if (r < shares[community * vectors + i / 4][i % 4]) return i;
+    }
     return -1;
 }
 
@@ -355,6 +363,9 @@ kernel void floraScatter(constant Uniforms &u [[buffer(0)]],
     float dist = length(centre);
     float bias = sqrt(clamp(height / 12.0, 0.4, 2.0));
     float edges[3] = { f.lods.x * bias, min(f.lods2.x * bias, range), range };
+    if (plant >= kFloraImpostorPlants) edges[1] = range;
+    // A mat a hand deep is a few pixels by 50 m; past that the ground's far tint stands in.
+    if (plant >= kFloraFirstMat) { edges[2] = min(range, kFloraMatRange); edges[1] = edges[2]; edges[0] = min(edges[0], edges[2]); }
 
     uint frame = uint(f.lods2.z) & 0xffffu;
     uint key = floraLodKey(cell, canopy);
@@ -499,6 +510,8 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
     float radius = 0.65 * inst.height + 1.0;
     uint capacity = uint(f.counts.z);
     float dist = length(centre.xy);
+    // Mats a hand deep cast next to nothing: not worth their leaf cards' fill in every map.
+    if (plant >= kFloraFirstMat) return;
     int bucket0 = (plant * kFloraVariants + variant) * kFloraLods;
     for (int c = 0; c < kTreeCascades; c++) {
         if (s.redraw[c] == 0.0) continue;
@@ -510,6 +523,7 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
         if (abs(x) > 1.0 + across || abs(y) > 1.0 + across || z < -deep || z > 1.0 + deep) continue;
         int fine, coarse;
         float p = floraCasterLods(dist, c, fine, coarse);
+        if (plant >= kFloraImpostorPlants) { fine = min(fine, 1); coarse = min(coarse, 1); }
         int bucket = c * kFloraPlantVariants * kFloraLods + bucket0;
         bool fading = fine != coarse && p > 0.0 && p < 1.0;
         // Drawn where noise < p (coarse) and where noise ≥ p (fine).

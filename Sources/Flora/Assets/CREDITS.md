@@ -20,3 +20,7 @@ source licence; the CC BY-SA ones are shared alike under the same licence.
 | `hapuu-bark.png` | — | — | — | **Drawn procedurally** (no photo of the fibrous trunk cut cleanly). |
 
 Ground textures (`ground/`) come from CC0 ambientCG materials: see `ground/CREDITS.md`.
+
+## Modelled in this repo
+
+`naio-leaves.png`, `mao-leaves.png`, `ilima-leaves.png`, `pohuehue-leaves.png`, `akulikuli-leaves.png` and `plants/*.glb` are original: sprigs and plants modelled and rendered in Blender by `models/strand_plants.py` (no photos).
