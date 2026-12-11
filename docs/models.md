@@ -1,12 +1,17 @@
 # Models from Blender
 
 Props and small buildings can be modelled in Blender and placed on the island as structures.
-The first one was the airstrip's avgas tank beside the hangar; the apron floodlight (a solar
+The first one was the airstrip's avgas tank beside the hangar (since rebuilt from Meshy, below); the apron floodlight (a solar
 pole with two sodium floodlights, `models/floodlight_pole.py`) is the first with lamps, and
 the pilot shack beside the hangar (`models/pilot_shack.py`: a block hut with a radio mast and
 a caged incandescent safety light over its door) the second.
 The wheel chocks and tow bar (`models/chocks_towbar.py`) are the first loose props: left on the
 concrete in front of the hangar's door, flat on the floor, with no colliders.
+The wheeled fire extinguisher cart by the floodlight pole (`models/extinguisher_cart.py`) is
+the first prop generated in Meshy and baked down to a prop's budget (below). The hangar itself
+(`models/hangar.py`) is the first building from Meshy: it replaces the hangar built in code,
+which stays as the fallback. The avgas station (`models/avgas_station.py`) is two Meshy models,
+the tank in its dike and the dispenser, put together into the one `avgas-tank` model.
 
 ```
 models/NAME.blend ──(models/export.py)──▶ Sources/IslandCore/Models/NAME.glb
@@ -46,20 +51,282 @@ structures.json: { kind, x, y, heading,         ▼
 |---|---|
 | Units and axes | Metres, +Z up. +X runs along the structure's axis (its `heading`); the model's front looks towards −Y (Blender's front view), which is the structure's +v. |
 | Origin | On the floor at the structure's centre. The model stands at the structure's `elevation`, level (no slope): carry walls and plinths a little below z = 0 as footings, so they meet a floor on a slight grade. |
-| Materials | The first word of a material's name (before `_` or `.`) is the engine material: `concrete`, `block` (400 × 200 mm concrete block in running bond, whitewashed and weathered; close up its joints are recessed, with parallax, and its faces coarse-textured), `steel` (rusted sections), `galvanised` (pipes, vents), `rubber`, `paint`, `solar` (a solar panel's cells: dark blue under glass, a silver grid, dust), `lamp` (a lamp's glass: glows when the lamps are on). Any other name is paint. Paint takes the Principled BSDF's Base Color, so `paint_white`, `paint_blue`… are all the engine's weathered paint in their own colours. Nothing else from Blender's materials is used: the engine draws the surface (rust, chalking, grime) itself. |
-| UVs, textures | Not needed: patterns are laid in metres by box projection per triangle. |
+| Materials | The first word of a material's name (before `_` or `.`) is the engine material: `concrete`, `block` (400 × 200 mm concrete block in running bond, whitewashed and weathered; close up its joints are recessed, with parallax, and its faces coarse-textured), `steel` (rusted sections), `galvanised` (pipes, vents), `rubber`, `paint`, `solar` (a solar panel's cells: dark blue under glass, a silver grid, dust), `lamp` (a lamp's glass: glows when the lamps are on). Paint takes the Principled BSDF's Base Color, so `paint_white`, `paint_blue`… are all the engine's weathered paint in their own colours. For these nothing else from Blender's materials is used: the engine draws the surface (rust, chalking, grime) itself. A material whose name starts with none of these words is **textured** when it has image textures (or is named `pbr_…`): drawn from its own glTF PBR maps (below). Otherwise it is paint in its base colour. |
+| UVs, textures | The engine materials need none: their patterns are laid in metres by box projection per triangle. Textured materials use the model's UVs and images (see Textures). |
 | Normals | Exported as Blender has them: shade smooth, with sharp edges by angle, for round things. |
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
-| Budget | A prop seen from the apron: a few thousand triangles. The avgas tank is 5,568; the chocks and tow bar 1,004. |
+| Budget | A prop seen from the apron: a few thousand triangles. The Meshy avgas station is 12,164 (the procedural tank was 5,568); the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split), in six 2048² sheets. |
+
+## Textures
+
+Any glTF model can be drawn with its own look: a material that names no engine material and
+has textures is drawn from its glTF metallic-roughness maps, the way a Meshy export, a
+Sketchfab download or Blender's own glTF export of a textured mesh is meant to look.
+
+- **Read** (`StructureModel`): images embedded in the .glb (buffer views), in `data:` URIs, or
+  in files beside a .glb or .gltf; the base colour (and factor), normal map (and scale),
+  metal-rough map (roughness in green, metalness in blue) with their factors, occlusion (red,
+  and strength), emissive map and factor (times `KHR_materials_emissive_strength`), MASK's
+  alpha cutoff and `doubleSided`. `TEXCOORD_n` as float or normalized 8/16-bit, the set and
+  `KHR_texture_transform` of the base colour (or the first map) standing for all the maps:
+  the transform is applied to the UVs as they are read.
+- **Drawn** (`ModelTextures`, `BuildingShaders` `kTextured`): every map of a kind goes in one
+  texture array (base colour and emissive sRGB, the rest as data), resampled to the largest of
+  its images up to 2048², with mips, trilinear and anisotropic, repeating. The normal map is
+  read on a frame from the screen derivatives of the position and UVs (a model's `TANGENT`s
+  aren't needed). The diffuse (base colour less metal) is lit like everything else (sun, sky,
+  bounce, traced shadows, lamps at night), the sun's glint is GGX with Schlick Fresnel, and
+  the sky is reflected along the reflected ray, blurred towards its irradiance as the surface
+  roughens; occlusion darkens the sky light; emission is added (1 = as bright as the walker's
+  LEDs). MASK materials are cut out in the depth prepass (their shadows stay solid).
+- **Not read**: BLEND (drawn opaque), samplers' wrap and filter modes (always repeat and
+  trilinear), per-map texture coordinate sets and transforms that differ from the base
+  colour's, KTX2/Basis images, the other KHR_materials extensions, skins and animation.
+- **Cost**: the maps are sampled only on textured pixels. Memory: about 5.6 MB a 1024² layer
+  with mips.
+
+### Bringing in a Meshy model
+
+1. Download it from Meshy as .glb (or open their .blend) and fit it in Blender as any model
+   (metres, +Z up, origin, colliders). Keep Meshy's material: its name (`Material`,
+   `Material_0`…) names no engine material and it has image textures, so it stays textured.
+   Name it `meshy_…` or anything else that isn't an engine word.
+2. Make its textures small enough: 1024² JPEG is plenty for a prop (`models/meshy_textures.py`
+   does it for the walker: base colour, normal, and roughness + metallic packed into one map).
+3. Export with `models/export.py` as usual: it exports texture coordinates and the images
+   whenever a material is textured (JPEG stays JPEG).
+4. Parts you add yourself (an eye's lamp glass, a cap over a hole) can keep engine materials
+   beside the textured ones.
+
+### A Meshy prop baked down: the extinguisher cart
+
+Meshy's props come far too dense for the apron (the cart: 894k triangles, three 2048² maps,
+38 MB). `models/extinguisher_cart.py` makes the game model from Meshy's .glb, kept whole as
+`~/JScottGraves/meshy/extinguisher-cart-meshy.blend` (not in the repo):
+
+    blender -b --factory-startup --python models/extinguisher_cart.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/extinguisher-cart-meshy.blend
+    blender -b --factory-startup --python models/extinguisher_cart.py -- ~/JScottGraves/meshy/extinguisher-cart-meshy.blend
+
+The second line merges the seam-split vertices, turns the cart to face −Y, scales it to 1.35 m
+to the top of its handle with its origin on the floor at the footprint's centre, decimates a
+copy to 5,500 triangles, gives it new UVs (Smart UV Project), bakes Meshy's maps onto them from
+the full mesh at 1024² (base colour and metal-rough by an emission bake, the normal map as a
+tangent-space normal bake of the full mesh's shape and its own normal map; the whole script runs in about 10 s on the CPU),
+adds a `COL_cart` box, saves `models/extinguisher-cart.blend` and exports the .glb (0.95 MB,
+0.7 MB of it the three JPEGs in `models/textures/extcart-*.jpg`). Placed by
+`Airstrip.extinguisherCart`: 2.6 m out in front of the floodlight pole and 0.9 m to its side
+(2.75 m from it, under its lamps), turned 24° off the pole's heading, level on the apron's
+grade line with no zone of its own (`zones: []`, like the chocks). Views: `extinguisher-cart`
+(3 m in front of it, down at its label and hose, the pole behind) and `extinguisher-cart-wide`
+(16 m out on the apron, the cart at the pole's foot). Cost: none to measure. Medians of three
+runs at 2560×1440, with the cart and with its `model` property dropped from structures.json:
+`extinguisher-cart` 21.2 / 21.9 ms by day, 21.0 / 21.0 at night; `-wide` 16.6 / 18.0 and
+17.8 / 17.6; `floodlight` 14.6 / 14.6 and 16.1 / 15.9; `floodlight-apron` 22.1 / 21.9 and
+18.5 / 18.0 (the differences are within run-to-run noise, at most 0.5 ms).
+
+Notes for the next Meshy prop (friction worth fixing in the pipeline):
+
+- **The glTF import splits every UV seam.** Meshy's mesh comes in as 722 loose pieces with
+  115k open edges; decimated as it is, it tears open along the seams. Merging by distance
+  (1e-5) first makes it one closed mesh. Do it before anything else.
+- **Thin parts survive collapse decimation if the mesh is closed.** Once merged, the frame
+  tubes, handle and coiled hose held up at 5,500 triangles, in one pass or in steps (the
+  script steps 0.25, 0.25, 0.3, then to the target: no visible difference, kept as the safer).
+  Wheels go a little faceted; the baked normal map rounds them off in shading.
+- **Decimated UVs are useless.** Keeping Meshy's UVs on a mesh decimated 160× stretches
+  every seam, so the maps are baked onto new UVs. Smart UV Project leaves a band of tiny
+  islands along one edge of the atlas: harmless, but packing could be better (a proper
+  unwrap would want seams marked on the frame tubes).
+- **Bake through emission.** A diffuse colour bake turns metallic texels black; wiring each
+  map into an Emission shader on the high mesh and baking `EMIT` copies it exactly. The
+  metal-rough map is baked whole and its red channel set to 1 (unused).
+- **Scale.** Meshy has no units (the cart came 1.9 m tall) and its proportions are its own:
+  at 1.35 m overall its cylinder is about 0.25 m across and its wheels 0.29 m, smaller than a
+  real 150 lb unit's 0.3 m and 0.4 m. Fit the height that matters for the scene and accept
+  the rest, or ask Meshy again with the sizes in the prompt.
+- **Facing.** The import's front was −X (Blender's glTF import gives +Z up already): look at
+  it from the four sides before fitting.
+- **Live Blender.** The modelling ran in background Blender, not live through the MCP server,
+  because the open Blender held unsaved work (walker parts); a second Blender instance can't
+  take the MCP server's port.
+
+### A Meshy building: the hangar
+
+The airfield's hangar is Meshy's too (`models/hangar.py`, Meshy's .glb kept whole as
+`~/JScottGraves/meshy/hangar-8k-meshy.blend`): whitewashed, rust-streaked block walls with
+pilasters, a rusty corrugated barrel roof on a frame with whole panels of sheets gone (real
+openings: sun and floodlight come in through them), a gable clad in iron sheeting over a wide
+door with a rusty sliding leaf pushed aside at each end. 3.96M triangles; 174 MB as
+downloaded, re-textured in Meshy at 8K (an 8192² base colour, 4096² normal and metal-rough:
+about 1 cm a texel on the building). The first texturing, three 2048² maps
+(`hangar-meshy.blend`, same mesh), was 4 cm a texel before any bake, and looked soft up close.
+
+    blender -b --factory-startup --python models/hangar.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/hangar-8k-meshy.blend
+    blender -b --factory-startup --python models/hangar.py -- ~/JScottGraves/meshy/hangar-8k-meshy.blend
+
+`--out DIR` writes the .blend, .glb and maps there instead (to compare variants);
+`--maps base=PATH,normal=PATH,mr=PATH` bakes from other copies of Meshy's maps (an upscale).
+
+The second line (about a minute on the CPU) merges the seam-split vertices, fits the box to the
+hangar's 28 × 36 m footprint (Meshy's own box is 1.458 × 1.903 × 0.759: span to depth 0.766
+against the footprint's 0.778, so the plan scales by 19.2 and 18.9) and its height by 0.85 of
+that (`SQUASH`, the most a building takes before its block courses look squashed): Meshy's
+walls stand tall, so the hangar is 7.34 m to the eaves and 12.3 m to the ridge, where the one
+built in code was 4.8 and 10.8 (fitting that ridge would have squashed it by a quarter). Then:
+
+- **Door.** Meshy closed the opening with a flat panel painted as the block wall behind it.
+  The front wall's faces are bisected along the painted opening (`DOOR_HALF`, `DOOR_TOP`, read
+  off an orthographic front view) and the panel taken out, with the kerb Meshy ran across it:
+  14.13 × 6.21 m between the two leaves (the code's door was 25.6 × 5, its leaves inside the
+  opening). Taking out the leaves too would give the full width.
+- **Floor and footing.** The import's floor faces up into the shell: everything below 0.35 m
+  inside the walls goes (the floor and a kerb round its edge), the open bottom edge is brought
+  down to the floor and carried 0.5 m below it. The floor is the hangar's concrete zone.
+- **UVs.** Smart UV Project broke the decimated corrugations into thousands of slivers (the
+  walls got a tenth of the atlas). `unwrap()` projects instead, in metres: the roof unrolled
+  round its arch, everything else onto the plane its normal is nearest (walls, gables,
+  pilasters, the cornice), each projection cut into 6 m islands, then packs them. Classify the
+  roof by place, not by normal: the corrugations tilt its normals far along the depth.
+- **Sheets.** The engine's maps are at most 2048² (`ModelTextures.maxSize`), and one sheet over
+  the whole building (some 4,200 m² of faces, Meshy's own inside of the walls and roof
+  included) was about 4.4 cm a texel. So the faces are split by place into six sheets
+  (`SHEETS`: the roof's front and back halves with its underside, the left and right walls,
+  the front and back gables), each its own material `meshy_hangar_<sheet>` with its own three
+  2048² maps (`models/textures/hangar-<sheet>-{base,mr,normal}.jpg`), packed and baked
+  separately (one bake fills them all). 1.3–2.0 cm a texel (gables finest, roof coarsest;
+  `density()` prints each). A face's sheet rides in a `sheet` attribute: Blender clamps
+  material indices whenever the slots change.
+- **Shading.** The walls are flat shaded: the decimated walls' big triangles meet slivers at
+  shallow creases, and smooth normals shaded whole triangles light or dark. Set it before the
+  normal bake (it's baked against the low mesh's own normals). The roof stays smooth.
+- **Inside.** A Solidify inwards (0.25 m; a vertex group thins the roof to 7.5 cm): the inside
+  faces carry the outside's UVs and maps (the block walls' whitewash, the roof's rust, the
+  sheeting and the leaves seen from behind) in each sheet's untraced copy,
+  `meshy_hangar_<sheet>_untraced` (same images); the cut edges round the door and along the
+  footing are `block`. Even offset threw spikes
+  kilometres out at sliver corners: it's off.
+- **Untraced.** A material whose name ends in `_untraced` is drawn but its triangles are left
+  out of the ones the sun and lamp rays are traced against (`BuildingMesh.Vertex.traced`,
+  `BuildingRenderer.Mesh.tracedIndices`): the outside already stops the light, and tracing the
+  inside skin too was most of what the floodlight's rays cost inside at night.
+- **Long edges.** Collapse decimation leaves slivers running the length of a wall or round the
+  arch. Their bounding boxes span the building, so every ray traced inside it tested hundreds:
+  `split_long()` splits every edge over 2.5 m (24k → 44.5k triangles), which took the sun's
+  rays inside from 12 ms to 9 ms. Splitting to 1.2 m (123k) bought little more: the rest is
+  sunlight and lamplight really reaching more of the floor through the open roof and the door.
+- **Colliders.** `COL_wall_left/right/back` and `COL_door_left/right`, each its own 0.7 m box
+  from the footing to the eaves: the walker walks in between the door boxes.
+
+In the engine the structure keeps its kind, `hangar`, and its properties, now with
+`model: hangar` (`Airstrip.Params.hangarModel`; nil builds the old one) and the model's shape
+(`Hangar.modelShape`: eaves 7.34, rise 5.03, door 14.13 × 6.21), so the shelter under the
+roof, the shack, tank, floodlight and chocks placed round it, and the views all fit what's
+drawn. `Hangar.model(s)` turns the model half round when the door faces −v (the model's front
+is +v). BuildingRenderer draws it and traces it like any model; the walker's walls are its
+collider boxes (`tp-hangar-door` looks for the gap between them).
+
+The .glb is 18.6 MB: 16 MB of JPEG (six sheets of three 2048² maps), the rest 45k
+triangles. On the GPU the six sheets are 18 layers of the model arrays, about 22 MB each
+with mips: some 400 MB (one sheet was 67 MB). Cost, medians of three runs at 2560×1440, the
+one-sheet hangar / six sheets (same build, only the .glb swapped): `hangar` 15.5 / 15.6 ms
+by day, 17.4 / 17.4 at night; `hangar-inside` 18.1 / 18.3 and 22.9 / 22.8; `floodlight-apron`
+17.6 / 17.8 and 18.5 / 18.5; `tp-hangar-door` 20.2 / 20.4 and 20.5 / 20.8. The sheets cost
+memory, not time. Against the procedural hangar the Meshy one was 0.1–3.6 ms dearer (most
+inside at night, where the floodlight comes in through the door and the open roof; leaving
+the inside skin untraced took that from 26.0 to 22.0 ms). Every view is under 25 ms. Close-up
+views for checking the maps: `hangar-wall`, `hangar-leaf`, `hangar-gable`, `hangar-roof`.
+
+**AI upscaling (Real-ESRGAN x4plus).** Tried on the 8K source before the bake: the base colour
+taken to 4096² and back up to 8192² through the model, and the 4096² normal to 8192² (16 min
+and 6 min on the GPU; a full 8K→32K doesn't fit in 16 GB). Baked into the same six sheets, it
+looked the same as the plain 8K bake: the sheets (1.3–2 cm a texel) are coarser than either
+source (1 cm), so the bake averages the added detail away. Upscaling pays only when the source
+is coarser than the bake, as the first 2048² texturing was (4 cm); a higher-resolution
+texture from Meshy did the job here. Not used. Past this, sharper still needs more sheets
+(memory), compressed textures (BC7/ASTC, an engine change) or tiling detail maps.
+
+**Relief (parallax).** Each sheet's metal-rough map carries the relief's height in its red
+channel (glTF leaves it unused, so it costs no memory), and its material's glTF extras say
+how deep it goes (`reliefDepth`, metres; `export.py` writes custom properties as extras).
+`StructureModel` reads it into `TextureSet.reliefDepth`, and only sets with it get parallax:
+the walker, the cart and the avgas station are unchanged. The height doesn't come from Meshy's
+full mesh: baked against the game mesh (high-poly position minus low-poly position along the
+normal), its 4M triangles turned out to stand within a centimetre or two of the game mesh
+nearly everywhere, the corrugations being mostly in its normal map. So `relief()` integrates
+the baked tangent-space normal map instead (slopes −x/z, −y/z, Frankot–Chellappa by FFT),
+high-passed past 20 cm (broader, a big triangle's slight tilt integrates into a ramp), and
+spans the 2nd–98th percentile, at most 5 cm. The map is a PNG: JPEG's half-resolution chroma
+would blur the height and bleed the roughness into it; roughness and metal go in 32 steps to
+halve its size, and the bake's margin is 16 texels, as parallax reads past an island's edge.
+The .glb went from 18.6 to 33.5 MB.
+
+In the building shader (`modelRelief`), a pixel smaller than 5 mm follows the view ray into
+the height (up to 16 steps, interleaved-gradient jitter, its run held to 2.5× the depth),
+samples every map where it meets, and marches from there toward the sun and the strongest lamp
+for the relief's own shadow; troughs see less sky. It fades out continuously by 15 mm a pixel,
+with the ground's parallax settings: P and `--parallax off` switch it off too. Honestly, the
+gain is small: Meshy's normal map is soft and its fine diagonal grain is in the base colour,
+not the height, so the panel frames and seams shift and shade a little up close (the door
+leaves most) and the corrugations deepen a little; past 15 m nothing changes.
+
+### Two Meshy models as one: the avgas station
+
+The fuel tank beside the hangar is Meshy's tank in its dike (625k triangles) and Meshy's
+dispenser (1.13M), each downloaded with 4096² maps and kept whole as
+`~/JScottGraves/meshy/avgas-{tank,dispenser}-meshy.blend`:
+
+    blender -b --factory-startup --python models/avgas_station.py -- --source tank ~/Downloads/TANK.glb
+    blender -b --factory-startup --python models/avgas_station.py -- --source dispenser ~/Downloads/DISPENSER.glb
+    blender -b --factory-startup --python models/avgas_station.py
+
+The last line (about a minute on the CPU) uses the cart's steps (`extinguisher_cart.py`: merge,
+decimate in passes, Smart UV Project, emission and normal bakes) on each, and the procedural
+tank's helpers (`avgas_tank.py`) for the parts added in engine materials:
+
+- **Fit.** Both came facing −Y. The dike is scaled to the old tank's 9.2 × 5.2 m (4.83 and
+  4.86 across, their mean in height: 4.38 m to the platform's rail); the dispenser to 1.85 m
+  to its cabinet top (1.48 × 1.06 m on its plinth, two yellow bollards in front), its
+  footprint centred where the old dispenser stood, 1.45 m in front of the dike. Every vertex
+  on the floor is carried down to the 0.4 m footing.
+- **Budget.** The tank 8,000 triangles and a 2048² set (`models/textures/avgas-tank-*.jpg`),
+  the dispenser 4,000 and 1024² (`avgas-dispenser-*.jpg`), each in its own textured material
+  (`meshy_avgas_tank`, `meshy_avgas_dispenser`): about 6 mm a texel over the tank and dike,
+  3 mm over the dispenser. Baking from Meshy's 4096² maps rather than 2048² ones is what makes
+  them sharp: the bake has at least as many source texels as it writes everywhere.
+- **Outlet.** A galvanised pipe from under the tank, above the cabinet's centre line, along
+  the dike floor (a red valve on it), over the front wall and down to the back of the cabinet,
+  measured off the fitted meshes (`outlet_path`).
+- **Colliders.** `COL_dike` (the dike's box) and `COL_dispenser` (the dispenser's footprint
+  and 0.1 m), so `Airstrip.fuelTank` sizes the pad and places it as before. The old
+  extinguisher post is gone: the Meshy extinguisher cart stands by the floodlight.
+- **AI upscaling.** Real-ESRGAN x4plus on Meshy's 4096² base colour before the bake (8192²,
+  `--base dispenser IMAGE`, 9 minutes on the M3's GPU) made no visible difference to the
+  1024² bake (`fuel-dispenser` side by side, and their mean Laplacian within 1%): the bake is
+  already sampled from more source texels than it writes. It's left out; the option stays for
+  a bake that is starved of source texels, as the hangar's 2048² over 2,500 m² was.
+
+The .glb is 3.6 MB, 3.1 MB of it the six JPEGs. Cost, medians of three runs at 2560×1440, the
+procedural tank / Meshy's (the same bundle and binary, only the .glb swapped), by day and at
+night with the floodlight on: `fuel-tank` 16.0 / 16.2 ms and 17.8 / 17.9; `fuel-tank-close`
+16.6 / 17.1 and 19.8 / 19.6; `fuel-farm` 19.4 / 19.0 and 19.7 / 19.9; `fuel-dispenser` 15.3 /
+17.0 and 19.4 / 19.9 (the textured dispenser filling the frame is the one real cost, 1.7 ms by
+day). Every view is under 25 ms.
+Views: `fuel-tank`, `fuel-tank-close`, `fuel-farm`, and `fuel-dispenser` (2.2 m in front of
+the dispenser's face, down at its meter and label: for judging the textures up close).
+
+To try a model from elsewhere without placing it, point `ISLAND_SAMPLE_MODELS` at a folder of
+.glb files and run the tests: `ModelTexturesTests.testSampleModels` loads each and decodes
+its maps.
 
 ## In the engine
 
 - `StructureModel` (IslandCore) reads the .glb (one JSON and one binary chunk; node
-  transforms; float positions and normals; 8, 16 or 32-bit indices) into a `BuildingMesh`
-  in the structure's frame (u = glTF x, v = glTF z, up = glTF y), one vertex per triangle
-  corner, with its engine material and paint colour. Models are read once and cached.
+  transforms; float positions and normals; 8, 16 or 32-bit indices; texture coordinates and
+  images for textured materials) into a `BuildingMesh` in the structure's frame (u = glTF x,
+  v = glTF z, up = glTF y), one vertex per triangle corner, with its engine material and
+  paint colour, or its texture set and UVs. Models are read once and cached.
 - `BuildingRenderer.mesh` turns every structure that names a model into world space with
   the hangar, so it's drawn in the depth prepass and shaded with equal depth, and its
   triangles go into the buildings' acceleration structure: it casts and receives
@@ -127,7 +394,7 @@ the shack, the hangar and the floodlight).
 ## Articulated models: the robot macaque
 
 `models/robot_macaque.py` builds the walker's body (`Models/robot-macaque.glb`) as one glTF
-node per rigid part (pelvis, abdomen, chest, neck, head, battery, and per limb thigh/shank/
+node per rigid part (pelvis, abdomen, chest, neck, head, a battery pack when `BATTERY` is on, and per limb thigh/shank/
 foot/toes or upper arm/forearm/hand/fingers), each with its origin at its joint and parented
 down the chain. Export it with:
 
@@ -140,7 +407,40 @@ in one draw, each vertex naming its part. Material names map as usual, with the 
 codes: paint → kWalker (yellow, gunmetal, black stencils, red labels; lightly worn through
 to stainless), a near-black paint (darker than 0.03) → the eyes' lenses, galvanised →
 brushed stainless, lamp → the eyes' tiny indicator LEDs in their own colour (`lamp_red`,
-`lamp_blue`), always lit.
+`lamp_blue`, and the Meshy head's orange lens rings, `lamp_orange`), always lit.
+
+The head is generated in Meshy rather than built in the script: `models/meshy-head.blend` holds
+it already fitted (facing +Y, scaled to the walker, its origin at the head joint) and drawn from
+Meshy's own textures (material `meshy_head`), its eyes rebuilt as discs in engine materials
+(`paint_lens`, and `lamp_orange` lens rings that glow like the LEDs). `meshy_head()` loads it in place
+of the procedural head; set `MESHY_HEAD = False` for the old one. The torso is the same:
+`models/meshy-torso.blend` holds one Meshy torso fitted so its shoulder and hip sockets sit on
+the old joints, cut across the body at gaps between its rings into `meshy_pelvis`,
+`meshy_abdomen` and `meshy_chest`, each about its old joint (`MESHY_TORSO`). The shadow boxes
+leave out the outer 2% of each part's vertices along each axis, so a loose flange doesn't
+stretch a box past the part.
+The arms are one Meshy arm (`models/meshy-arms.blend`), generated hanging straight, cut at its
+elbow and wrist centres and across the knuckles; each piece is turned onto its old bone (elbow
+hinge along x, palm down, fingers forward on the ground) about its old joint, and the whole arm
+mirrored for the right (`MESHY_ARMS`).
+The legs are one Meshy hind leg (`models/meshy-legs.blend`), standing straight, cut at its
+knee and ankle centres and across the toes' roots: thigh and shank on their old bones (kneecap
+forward), the foot and toes scaled 0.85 so the ankle keeps its height with the sole flat on the
+ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`). The toes are cut at the walker's
+toe joint, so they bend where they join the foot. The chest's open neck socket is capped with a
+low gunmetal dome.
+Every Meshy part keeps Meshy's own UVs, so its textures fit it as generated:
+`models/meshy_textures.py` (run once per group, below) writes each group's maps at 1024² as
+JPEG to `models/textures/meshy-GROUP-{base,normal,mr}.jpg` (`mr`: roughness in green,
+metalness in blue) and moves every face with real UVs onto a textured material `meshy_GROUP`
+(head, torso, arm, leg; the mirrored limbs share theirs). Faces added after Meshy (the eye
+discs, the chest's neck cap, a few with collapsed UVs) keep their flat engine colours.
+
+    blender -b models/meshy-head.blend --python models/meshy_textures.py -- head ~/JScottGraves/meshy/parts/head-meshy.blend
+
+(`torso`, `arm` and `leg` likewise, with `meshy-torso/arms/legs.blend` and the textured
+originals `torso-meshy.blend`, `arm-meshy.blend`, `leg-meshy.blend`.) The exported model is
+about 5.6 MB, 3.6 MB of it the twelve maps.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.

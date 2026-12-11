@@ -33,6 +33,10 @@ public enum BuildingMaterial: Int, Sendable {
     case solar = 8
     /// A lamp's glass: lit from inside by the floodlights when they're on (Floodlights).
     case lamp = 9
+    /// A glTF PBR material drawn from its own maps and factors (base colour, normal,
+    /// metal-rough, occlusion, emissive): the vertex's `textureSet` names which. Codes 10–13
+    /// are the walker's own (WalkerBodyRenderer).
+    case textured = 14
 }
 
 /// Triangles in a building's own frame: u along its structure's axis, v across it (+v right
@@ -45,6 +49,13 @@ public struct BuildingMesh: Sendable {
         public var material: BuildingMaterial
         /// The paint's colour (linear RGB), for `paint`.
         public var colour: SIMD3<Float> = SIMD3(1, 1, 1)
+        /// For `textured`: the material's texture coordinates (glTF's: 0…1 across an image, v
+        /// down) and its texture set (StructureModel.textureSets); −1 for every other material.
+        public var texcoord: SIMD2<Float> = .zero
+        public var textureSet: Int = -1
+        /// False for a model's `_untraced` materials: drawn, but left out of the triangles the
+        /// sun and lamp rays are traced against (an inside skin the outside already shades).
+        public var traced = true
     }
     public var vertices: [Vertex] = []
     public var indices: [UInt32] = []
@@ -479,5 +490,52 @@ struct BuildingMeshBuilder {
                 mesh.indices += [base, base + 1, base + 2, base, base + 2, base + 3]
             }
         }
+    }
+}
+
+// ---- The hangar from a model ----
+
+extension Hangar {
+    /// The shape of Models/hangar.glb (models/hangar.py: Meshy's hangar fitted to the 28 × 36 m
+    /// footprint): its side walls' top, the arch's rise over them, and the door opening between
+    /// its two rusty sliding leaves. Airstrip writes these into a hangar that names the model,
+    /// so the shelter under its roof, the walker's walls and the views fit what's drawn.
+    public static let modelShape = (eaves: 7.34, rise: 5.03, doorWidth: 14.13, doorHeight: 6.21)
+
+    /// The model a hangar structure is drawn from (its "model" property, docs/models.md),
+    /// turned so its door (the model's front, +v) faces the hangar's door side; nil when it
+    /// names none: the hangar is built in code (`mesh()`, `walls()`).
+    public static func model(_ s: Structure) throws -> StructureModel? {
+        guard let hangar = Hangar(s), let model = try StructureModel(s) else { return nil }
+        return hangar.doorSide > 0 ? model : model.turnedHalfRound()
+    }
+}
+
+extension StructureModel {
+    /// The model turned half round about its origin: (u, v) → (−u, −v).
+    public func turnedHalfRound() -> StructureModel {
+        func turn(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(-p.x, -p.y, p.z) }
+        func turn(_ p: SIMD3<Double>) -> SIMD3<Double> { SIMD3(-p.x, -p.y, p.z) }
+        var out = self
+        for k in out.mesh.vertices.indices {
+            out.mesh.vertices[k].position = turn(out.mesh.vertices[k].position)
+            out.mesh.vertices[k].normal = turn(out.mesh.vertices[k].normal)
+        }
+        out.boxes = boxes.map {
+            Collider(lo: SIMD3(-$0.hi.x, -$0.hi.y, $0.lo.z), hi: SIMD3(-$0.lo.x, -$0.lo.y, $0.hi.z))
+        }
+        out.lamps = lamps.map {
+            var l = $0
+            l.position = turn(l.position)
+            l.direction = turn(l.direction)
+            return l
+        }
+        out.sunParts = sunParts.map { ($0.vertices, -$0.pivot) }
+        out.parts = parts.map {
+            var p = $0
+            p.pivot = turn(p.pivot)
+            return p
+        }
+        return out
     }
 }

@@ -80,6 +80,19 @@ final class StructureModelTests: XCTestCase {
         XCTAssertGreaterThan(simd_dot(simd_cross(b - a, c - a), SIMD3(0, 0, 1)), 0)
     }
 
+    /// A material whose name ends in `_untraced` is drawn but left out of the rays' triangles
+    /// (the hangar's inside skin: the outside already stops the light); others are traced.
+    func testUntracedMaterials() throws {
+        let inside = try StructureModel(glb: glb(material: "concrete_untraced", colour: [1, 1, 1, 1],
+                                                 translation: [0, 0, 0], collider: [10, 0, 0]))
+        XCTAssertEqual(inside.mesh.triangleCount, 1)
+        XCTAssertTrue(inside.mesh.vertices.allSatisfy { !$0.traced })
+        XCTAssertEqual(inside.mesh.vertices.first?.material, .concrete)
+        let outside = try StructureModel(glb: glb(material: "concrete.untraced_not", colour: [1, 1, 1, 1],
+                                                  translation: [0, 0, 0], collider: [10, 0, 0]))
+        XCTAssertTrue(outside.mesh.vertices.allSatisfy(\.traced))
+    }
+
     func testCollidersAreWallsNotTriangles() throws {
         let model = try StructureModel(glb: glb(material: "concrete", colour: [1, 1, 1, 1], translation: [0, 0, 0],
                                                 collider: [10, 0, -4]))
@@ -136,24 +149,29 @@ final class StructureModelTests: XCTestCase {
         XCTAssertThrowsError(try StructureModel(glb: Data("not a model".utf8)))
     }
 
-    /// The airfield's fuel tank, as built by models/avgas_tank.py.
+    /// The airfield's fuel tank, as built by models/avgas_station.py from two Meshy models:
+    /// the tank in its dike and the dispenser, each baked to its own texture set, joined by
+    /// a galvanised outlet pipe with a red valve.
     func testAvgasTankModel() throws {
         let model = try StructureModel.named("avgas-tank")
-        XCTAssertGreaterThan(model.mesh.triangleCount, 2000)
-        XCTAssertLessThan(model.mesh.triangleCount, 20000)
+        XCTAssertGreaterThan(model.mesh.triangleCount, 9000)
+        XCTAssertLessThan(model.mesh.triangleCount, 14000)
         let materials = Set(model.mesh.vertices.map(\.material))
-        XCTAssertEqual(materials, [.paint, .concrete, .steel, .galvanised, .rubber])
+        XCTAssertEqual(materials, [.textured, .galvanised, .paint])
+        XCTAssertEqual(model.textureSets.count, 2)
+        XCTAssertTrue(model.lamps.isEmpty)
         let p = model.mesh.vertices.map(\.position)
         let lo = p.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
         let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
-        // A 9.2 × 5.2 m dike, the dispenser in front of it (+v), the vent cap about 4.2 m up,
-        // footings 0.4 m down.
+        // A 9.2 × 5.2 m dike, the dispenser in front of it (+v), the platform's rail about
+        // 4.4 m up, footings 0.4 m down.
         XCTAssertEqual(lo.x, -4.6, accuracy: 0.05)
         XCTAssertEqual(hi.x, 4.6, accuracy: 0.05)
         XCTAssertEqual(lo.y, -2.6, accuracy: 0.05)
         XCTAssertGreaterThan(hi.y, 4.0)
         XCTAssertLessThan(hi.y, 5.0)
-        XCTAssertEqual(hi.z, 4.2, accuracy: 0.1)
+        XCTAssertGreaterThan(hi.z, 4.0)
+        XCTAssertLessThan(hi.z, 4.7)
         XCTAssertEqual(lo.z, -0.4, accuracy: 0.01)
         for v in model.mesh.vertices { XCTAssertEqual(simd_length(v.normal), 1, accuracy: 1e-3) }
         // The dike and the dispenser fend the walker off.
@@ -337,6 +355,30 @@ final class StructureModelTests: XCTestCase {
         XCTAssertLessThan(max(abs(lo.x), abs(hi.x), abs(lo.y), abs(hi.y)), 1.5)
     }
 
+    /// The wheeled fire extinguisher cart, as built by models/extinguisher_cart.py from Meshy's
+    /// model: a prop's budget of triangles, drawn from its own baked maps, standing on the floor
+    /// about 1.35 m tall, with one collider round it (too tall to step over).
+    func testExtinguisherCartModel() throws {
+        let model = try StructureModel.named("extinguisher-cart")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 3000)
+        XCTAssertLessThan(model.mesh.triangleCount, 6000)
+        XCTAssertEqual(Set(model.mesh.vertices.map(\.material)), [.textured])
+        XCTAssertEqual(model.textureSets.count, 1)
+        XCTAssertTrue(model.lamps.isEmpty)
+        let p = model.mesh.vertices.map(\.position)
+        let lo = p.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(lo.z, 0, accuracy: 0.005)
+        XCTAssertEqual(hi.z, 1.35, accuracy: 0.03)
+        XCTAssertLessThan(max(hi.x - lo.x, hi.y - lo.y), 0.8)
+        XCTAssertLessThan(abs(lo.x + hi.x), 0.02)
+        XCTAssertLessThan(abs(lo.y + hi.y), 0.02)
+        XCTAssertEqual(model.colliders.count, 1)
+        let c = model.colliders[0]
+        XCTAssertEqual(Double(c.hi.x - c.lo.x), Double(hi.x - lo.x), accuracy: 0.02)
+        XCTAssertEqual(Double(c.hi.y - c.lo.y), Double(hi.y - lo.y), accuracy: 0.02)
+    }
+
     func testStructuresNameTheirModel() throws {
         let tank = Structure(id: "fuel-tank-1", kind: "fuel-tank", x: 0, y: 0, heading: 0, elevation: 0, slope: 0,
                              zones: [], properties: ["model": "avgas-tank"])
@@ -350,7 +392,8 @@ final class StructureModelTests: XCTestCase {
     /// pivot (node origin) at its joint and its parent the part it hangs from.
     func testRobotMacaqueParts() throws {
         let model = try StructureModel.named("robot-macaque")
-        XCTAssertEqual(model.parts.count, 22)
+        XCTAssertEqual(model.parts.count, 21)
+        XCTAssertFalse(model.parts.contains { $0.name == "battery" }, "no battery pack for now")
         XCTAssertTrue(model.boxes.isEmpty)
         // Ranges tile the vertices.
         var next = 0
@@ -377,4 +420,134 @@ final class StructureModelTests: XCTestCase {
         let head = try part("head")
         XCTAssertTrue(model.mesh.vertices[head.vertices].contains { $0.material == .lamp })
     }
+
+    /// The head is the Meshy-generated one, split into flat colours: its eyes are orange lens
+    /// rings lit like the LEDs (lamp_orange), round a near-black lens, and it turns about the
+    /// same neck joint as before.
+    func testRobotMacaqueMeshyHead() throws {
+        let model = try StructureModel.named("robot-macaque")
+        let head = try XCTUnwrap(model.parts.first { $0.name == "head" })
+        XCTAssertEqual(head.pivot.x, 0, accuracy: 1e-4)
+        XCTAssertEqual(head.pivot.y, -0.47, accuracy: 1e-4)
+        XCTAssertEqual(head.pivot.z, 1.07, accuracy: 1e-4)
+        let vertices = model.mesh.vertices[head.vertices]
+        let orange = vertices.filter { $0.material == .lamp && $0.colour.x > 0.9 && $0.colour.y > 0.2 && $0.colour.y < 0.5 && $0.colour.z < 0.1 }
+        XCTAssertGreaterThan(orange.count, 100, "orange lens rings")
+        // Both eyes, either side of the midline.
+        XCTAssertTrue(orange.contains { $0.position.x > 0.03 })
+        XCTAssertTrue(orange.contains { $0.position.x < -0.03 })
+        XCTAssertTrue(vertices.contains { $0.material == .paint && $0.colour.max() < 0.03 }, "lens")
+    }
+
+    /// The arms are one Meshy arm cut at the elbow, wrist and knuckles, each piece laid on its
+    /// old bone, and mirrored for the right: old pivots and parents, Meshy's textures.
+    func testRobotMacaqueMeshyArms() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
+            // Blender (x, y, z) is the structure's (u, −v, up).
+            for (name, pivot, parent) in [("upper_arm", SIMD3<Float>(0.20 * s, -0.28, 0.94), "chest"),
+                                          ("forearm", SIMD3<Float>(0.22 * s, -0.20, 0.54), side + "upper_arm"),
+                                          ("hand", SIMD3<Float>(0.21 * s, -0.30, 0.13), side + "forearm"),
+                                          ("fingers", SIMD3<Float>(0.215 * s, -0.425, 0.035), side + "hand")] {
+                let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
+                XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
+                XCTAssertEqual(part.parent, parent, part.name)
+                let vertices = model.mesh.vertices[part.vertices]
+                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" || name == "fingers" ? "arm" : "leg")", part.name)
+                // Nothing below the ground in the rest pose.
+                XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
+            }
+            // Palms down: the fingers curl towards the palm, so their tips reach lower than their
+            // knuckle end; and the thumb (the hand's widest reach sideways) is on the inner side.
+            let hand = try XCTUnwrap(model.parts.first { $0.name == side + "hand" })
+            let fingers = try XCTUnwrap(model.parts.first { $0.name == side + "fingers" })
+            let digits = model.mesh.vertices[fingers.vertices].sorted { $0.position.y < $1.position.y }   // −v is forward
+            let fifth = digits.count / 5
+            let tips = digits.prefix(fifth).map(\.position.z).min() ?? 0
+            let knuckles = digits.suffix(fifth).map(\.position.z).min() ?? 0
+            XCTAssertLessThan(tips, knuckles - 0.005, "\(side)fingers: palm down")
+            let inner = model.mesh.vertices[hand.vertices].map { $0.position.x * s }.min() ?? 0
+            let fingersInner = model.mesh.vertices[fingers.vertices].map { $0.position.x * s }.min() ?? 0
+            XCTAssertLessThan(inner, fingersInner - 0.03, "\(side)hand: thumb inside")
+        }
+    }
+
+    /// The legs are one Meshy hind leg cut at the knee, ankle and toes, each piece on its old
+    /// bone, and mirrored: old pivots and parents, Meshy's textures, the sole flat on the ground
+    /// (its underside facing down) and the big toe on the inner side.
+    /// The chest's neck socket is capped: no hollow ring shows behind the head.
+    func testRobotMacaqueMeshyNeckCapped() throws {
+        let model = try StructureModel.named("robot-macaque")
+        let chest = try XCTUnwrap(model.parts.first { $0.name == "chest" })
+        let cap = model.mesh.vertices[chest.vertices].filter {
+            simd_length(SIMD2<Float>($0.position.x, $0.position.y + 0.294)) < 0.012 && $0.position.z > 1.14
+        }
+        XCTAssertFalse(cap.isEmpty, "neck socket capped")
+    }
+
+    func testRobotMacaqueMeshyLegs() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
+            for (name, pivot, parent) in [("thigh", SIMD3<Float>(0.16 * s, 0.26, 0.80), "pelvis"),
+                                          ("shank", SIMD3<Float>(0.19 * s, 0.10, 0.46), side + "thigh"),
+                                          ("foot", SIMD3<Float>(0.18 * s, 0.34, 0.13), side + "shank"),
+                                          ("toes", SIMD3<Float>(0.185 * s, 0.21, 0.03), side + "foot")] {
+                let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
+                XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
+                XCTAssertEqual(part.parent, parent, part.name)
+                let vertices = model.mesh.vertices[part.vertices]
+                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" || name == "fingers" ? "arm" : "leg")", part.name)
+                XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
+            }
+            let foot = try XCTUnwrap(model.parts.first { $0.name == side + "foot" })
+            let sole = model.mesh.vertices[foot.vertices].filter { $0.position.z < 0.012 }
+            XCTAssertGreaterThan(sole.count, 30, "\(side)foot: flat sole")
+            XCTAssertGreaterThan(sole.filter { $0.normal.z < -0.7 }.count, sole.count / 3, "\(side)foot: sole faces down")
+            // The toes are cut at the walker's toe joint, so they bend where they join the foot:
+            // nothing of the toes behind the pivot, nothing of the foot far ahead of it.
+            let toePart = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
+            let toePivot = Float(toePart.pivot.y)
+            XCTAssertLessThan(model.mesh.vertices[toePart.vertices].map(\.position.y).max() ?? 1, toePivot + 0.005, "\(side)toes behind joint")
+            XCTAssertGreaterThan(model.mesh.vertices[foot.vertices].map(\.position.y).min() ?? -1, toePivot - 0.005, "\(side)foot ahead of toe joint")
+            // The big toe reaches furthest to the inside.
+            let toes = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
+            let xs = model.mesh.vertices[toes.vertices].map { $0.position.x * s }
+            let mid = Float(toes.pivot.x) * s
+            XCTAssertGreaterThan(mid - (xs.min() ?? mid), (xs.max() ?? mid) - mid, "\(side)toes: big toe inside")
+        }
+    }
+
+    /// The torso is the Meshy-generated one, cut at the old joints into pelvis, abdomen and
+    /// chest: each its old pivot and parent, each drawn from Meshy's own textures.
+    func testRobotMacaqueMeshyTorso() throws {
+        let model = try StructureModel.named("robot-macaque")
+        for (name, pivot, parent) in [("pelvis", SIMD3<Float>(0, 0.27, 0.82), nil),
+                                      ("abdomen", SIMD3<Float>(0, 0.17, 0.86), "pelvis"),
+                                      ("chest", SIMD3<Float>(0, -0.09, 0.90), "abdomen")] as [(String, SIMD3<Float>, String?)] {
+            let part = try XCTUnwrap(model.parts.first { $0.name == name }, name)
+            XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-4, name)
+            XCTAssertEqual(part.parent, parent, name)
+            let vertices = model.mesh.vertices[part.vertices]
+            XCTAssertTexturedBy(model, vertices, "meshy_torso", name)
+        }
+    }
+}
+
+/// A part drawn from its Meshy group's textures (models/meshy_textures.py): nearly all of its
+/// vertices textured by the set named `set`, which reads base colour, normal and metal-rough maps.
+func XCTAssertTexturedBy(_ model: StructureModel, _ vertices: ArraySlice<BuildingMesh.Vertex>, _ set: String,
+                         _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+    let textured = vertices.filter { $0.material == .textured }
+    XCTAssertGreaterThan(Double(textured.count) / Double(max(vertices.count, 1)), 0.9, "\(name): textured", file: file, line: line)
+    let sets = Set(textured.map(\.textureSet))
+    XCTAssertEqual(sets.map { model.textureSets[$0].name }, [set], name, file: file, line: line)
+    if let k = sets.first {
+        let s = model.textureSets[k]
+        XCTAssertNotNil(s.baseColor, name, file: file, line: line)
+        XCTAssertNotNil(s.normal, name, file: file, line: line)
+        XCTAssertNotNil(s.metallicRoughness, name, file: file, line: line)
+    }
+    // Texture coordinates inside Meshy's atlas.
+    XCTAssertTrue(textured.allSatisfy { $0.texcoord.x >= -0.01 && $0.texcoord.x <= 1.01 && $0.texcoord.y >= -0.01 && $0.texcoord.y <= 1.01 },
+                  name, file: file, line: line)
 }

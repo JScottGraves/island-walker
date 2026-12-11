@@ -1,7 +1,11 @@
-"""Builds the airfield's avgas tank in Blender, saves it as models/avgas-tank.blend and exports
-it for the engine.
+"""Builds the airfield's first avgas tank in Blender, saves it as models/avgas-tank.blend and
+exports it for the engine.
 
     blender -b --factory-startup --python models/avgas_tank.py
+
+Superseded by models/avgas_station.py (Meshy's tank and dispenser, the model the game ships),
+which uses this file's helpers (box, cylinder, pipe, mats). Running this one puts the
+procedural tank back in place of it: the fallback, as the hangar built in code is.
 
 A small above-ground fuel farm for a general-aviation strip: a horizontal steel tank of about
 26,000 litres (7,000 US gal) of 100LL on two saddles, inside a concrete containment dike

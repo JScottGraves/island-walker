@@ -241,6 +241,8 @@ public final class TerrainRenderer {
     /// The walker's body, drawn where `walkerPose` puts it (nil: not drawn).
     let walkerBody: WalkerBodyRenderer
     public var walkerPose: WalkerBodyPose?
+    /// The walker's shadow rays against its own triangles (nil without ray tracing).
+    let walkerShadows: WalkerShadowCaster?
     /// The scattered trees' trunks on the CPU, for the walker (nil without scattered trees).
     public let treeTrunks: TreeTrunks?
     /// Grasses and sedges near the walker (nil with `--cover off` or without community maps).
@@ -495,8 +497,9 @@ public final class TerrainRenderer {
         buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
                                          colorFormat: shadeFormat, depthFormat: depthFormat,
                                          rayTraced: shadows == .rayTraced, structures: structures)
-        walkerBody = try WalkerBodyRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
+        walkerBody = try WalkerBodyRenderer(device: device, queue: queue, library: library, constants: constants, colorFormat: shadeFormat,
                                             depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
+        walkerShadows = shadows == .rayTraced ? try WalkerShadowCaster(device: device, queue: queue, library: library) : nil
         floodlights = Floodlights(structures: structures)
         if !floodlights.lamps.isEmpty {
             if shadows == .rayTraced {
@@ -1401,10 +1404,10 @@ public final class TerrainRenderer {
             jitter: SIMD4(jitter.x, jitter.y, Float(renderScale), 0))
         setLamps(&u)
         // The walker's body: this frame's matrices (and last frame's, for its motion) and its
-        // boxes for the sun and lamp rays.
+        // parts placed for the sun and lamp rays.
         let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
         if walkerPose == nil { walkerBody.matrices.previous = nil }
-        let walkerShadow = WalkerBodyRenderer.shadow(walkerPose)
+        walkerShadows?.update(cmd, pose: walkerPose)
         u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
@@ -1515,7 +1518,7 @@ public final class TerrainRenderer {
                 var origin = buildings.accelOrigin
                 rays.setBytes(&origin, length: 12, index: 5)
             }
-            rays.setWalkerShadow(walkerShadow, index: 7)
+            walkerShadows?.bind(rays, raysIndex: 7, accelIndex: 8)
             // The terrain at one pixel per 2×2 block, then the rest where those disagree.
             var pass: UInt32 = 0
             rays.setBytes(&pass, length: 4, index: 2)
@@ -1534,7 +1537,7 @@ public final class TerrainRenderer {
             enc.setComputePipelineState(lampLightPipeline)
             enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             enc.setTextures([surface, targets.depth, lamp, masks], range: 0..<4)
-            enc.setWalkerShadow(walkerShadow, index: 7)
+            walkerShadows?.bind(enc, raysIndex: 7, accelIndex: 8)
             if let buildings, let accel = buildings.accel {
                 enc.setAccelerationStructure(accel, bufferIndex: 4)
                 var origin = buildings.accelOrigin

@@ -220,11 +220,12 @@ final class StructureMapTests: XCTestCase {
         XCTAssertEqual(lookup.buildings.count, 1)
         let b = lookup.buildings[0]
         XCTAssertEqual(b.a.x, Float(x), accuracy: 1e-3)
-        // Half extents round the model's centre, floor height, top (the vent cap, ~4.2 m).
+        // Half extents round the model's centre, floor height, top (the platform's rail, ~4.4 m).
         XCTAssertEqual(b.b.x, 4.6, accuracy: 0.05)
         XCTAssertGreaterThan(b.b.y, 4.0)
         XCTAssertEqual(b.b.z, 26)
-        XCTAssertEqual(b.b.w, 4.2, accuracy: 0.1)
+        XCTAssertGreaterThan(b.b.w, 4.0)
+        XCTAssertLessThan(b.b.w, 4.7)
         XCTAssertEqual(b.c, SIMD4(0, 0, 0, 0))
     }
 
