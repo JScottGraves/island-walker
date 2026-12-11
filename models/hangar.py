@@ -250,7 +250,7 @@ def unwrap(ob, eaves):
         bmesh.update_edit_mesh(me)
         bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.002)
     bpy.ops.object.mode_set(mode="OBJECT")
-    density(ob)
+    return density(ob)
 
 
 def sheets(ob):
@@ -265,11 +265,13 @@ def sheets(ob):
 
 def density(ob):
     """Prints each sheet's size on the building: its area, how much of the sheet its islands
-    fill, and centimetres a texel (overall, and the median over the building's area)."""
+    fill, and centimetres a texel (overall, and the median over the building's area).
+    Returns each sheet's median texel (m)."""
     me = ob.data
     me.calc_loop_triangles()
     uv = me.uv_layers.active.data
     rows = [[] for _ in SHEETS]
+    medians = []
     for t in me.loop_triangles:
         a, b, c = (me.vertices[v].co for v in t.vertices)
         p, q, r = (uv[k].uv for k in t.loops)
@@ -280,11 +282,13 @@ def density(ob):
         cm = np.sqrt(w / np.maximum(f, 1e-12)) / SIZE * 100
         order = np.argsort(cm)
         median = cm[order][np.searchsorted(np.cumsum(w[order]), w.sum() / 2)]
+        medians.append(float(median) / 100)
         print(f"sheet {name}: {w.sum():.0f} m², {f.sum() * 100:.0f}% of the sheet, "
               f"{math.sqrt(w.sum() / f.sum()) / SIZE * 100:.2f} cm a texel (median {median:.2f})")
+    return medians
 
 
-def bake(hi_ob, lo_ob, cage=0.15):
+def bake(hi_ob, lo_ob, texel, cage=0.15):
     """Bakes base colour, metal-rough and normal from the high mesh onto the low one's UVs,
     every sheet at once (each its own bake material and target), and writes them as JPEG;
     returns their paths, by sheet."""
@@ -295,9 +299,12 @@ def bake(hi_ob, lo_ob, cage=0.15):
     scene.render.bake.use_selected_to_active = True
     scene.render.bake.cage_extrusion = cage
     scene.render.bake.max_ray_distance = cage * 2
-    scene.render.bake.margin = 6
+    scene.render.bake.margin = 16    # the relief's parallax reads past an island's edge
     os.makedirs(TEX, exist_ok=True)
-    paths = {sheet: {k: os.path.join(TEX, f"{NAME}-{sheet.replace('_', '-')}-{k}.jpg") for k in ("base", "mr", "normal")}
+    # The metal-rough map carries the relief's height in its red channel: PNG, as JPEG's
+    # half-resolution chroma would blur it and bleed the roughness into it.
+    paths = {sheet: {k: os.path.join(TEX, f"{NAME}-{sheet.replace('_', '-')}-{k}.{'png' if k == 'mr' else 'jpg'}")
+                     for k in ("base", "mr", "normal")}
              for sheet in SHEETS}
 
     srcs = high_maps(hi_ob)
@@ -322,7 +329,9 @@ def bake(hi_ob, lo_ob, cage=0.15):
         o.select_set(o in (hi_ob, lo_ob))
     bpy.context.view_layer.objects.active = lo_ob
 
-    for key in ("base", "mr", "normal"):
+    # The normal map first: the metal-rough map's red channel is the relief, from it.
+    heights, depth = None, 0.0
+    for key in ("base", "normal", "mr"):
         ims = []
         for sheet, target in zip(SHEETS, targets):
             im = bpy.data.images.new(f"{NAME}-{sheet}-{key}", SIZE, SIZE, alpha=False, float_buffer=(key != "base"))
@@ -336,21 +345,75 @@ def bake(hi_ob, lo_ob, cage=0.15):
             hnt.links.new(srcs[key].outputs["Color"], emit.inputs["Color"])
             hnt.links.new(emit.outputs[0], hout.inputs["Surface"])
             bpy.ops.object.bake(type="EMIT")
-        for sheet, im in zip(SHEETS, ims):
+        baked = []
+        for k, (sheet, im) in enumerate(zip(SHEETS, ims)):
             px = np.empty(SIZE * SIZE * 4, np.float32)
             im.pixels.foreach_get(px)
             px = px.reshape(SIZE, SIZE, 4)
+            baked.append(px)
             if key == "mr":
-                px[:, :, 0] = 1.0    # red unused
+                px[:, :, 0] = heights[k]    # the relief's height (glTF leaves red unused)
+                # Roughness and metal in 32 steps (no visible banding): the PNG half the size.
+                px[:, :, 1:3] = np.round(np.clip(px[:, :, 1:3], 0, 1) * 31) / 31
             write(px, paths[sheet][key], "sRGB" if key == "base" else "Non-Color")
             bpy.data.images.remove(im)
         print(f"bake: {key}")
+        if key == "normal":
+            heights, depth = relief(baked, texel)
     hnt.links.new(bsdf_link, hout.inputs["Surface"])
     hnt.nodes.remove(emit)
     lo_ob.data.materials.clear()
     for m in bake_mats:
         bpy.data.materials.remove(m)
-    return paths
+    return paths, depth
+
+
+RELIEF_CLIP = (0.02, 0.98)  # the heights' range: these quantiles of the integrated relief
+RELIEF_MAX = 0.05           # metres: the deepest the relief is allowed
+RELIEF_SCALE = 0.2          # metres: relief broader than this is left to the mesh (high-pass);
+                            # broader, a big triangle's slight tilt integrates into a ramp
+
+
+def relief(normals, texel):
+    """The relief's height from the baked normal maps: each sheet's tangent-space normals
+    give the surface's slope along u and v (−x/z, −y/z, in metres a metre), integrated over
+    the sheet (Frankot–Chellappa, by FFT) and high-passed past RELIEF_SCALE, so only the fine
+    relief the game mesh lacks is left (corrugations, seams, frames, pitting). Meshy's full
+    mesh carries little more than the game mesh itself: its corrugations are mostly in the
+    normal map. Returns each sheet's height (1 = outermost, over RELIEF_CLIP of the relief,
+    all sheets alike) and the depth that spans (m)."""
+    rel = []
+    for px, size in zip(normals, texel):
+        n = px[:, :, :3] * 2.0 - 1.0
+        nz = np.maximum(n[:, :, 2], 0.25)
+        valid = px[:, :, :3].sum(axis=2) > 0.01           # texels the bake reached (and its margin)
+        p = np.where(valid, np.clip(-n[:, :, 0] / nz, -1, 1), 0.0) * size    # dh per texel along u (m)
+        q = np.where(valid, np.clip(-n[:, :, 1] / nz, -1, 1), 0.0) * size    # along v (rows)
+        rows, cols = p.shape
+        wy = 2 * np.pi * np.fft.fftfreq(rows)[:, None]
+        wx = 2 * np.pi * np.fft.fftfreq(cols)[None, :]
+        w2 = wx * wx + wy * wy
+        w2[0, 0] = 1.0
+        sigma = RELIEF_SCALE / size
+        keep = 1.0 - np.exp(-w2 * sigma * sigma / 2)      # high-pass: 1 − a Gaussian of RELIEF_SCALE
+        H = (-1j * wx * np.fft.fft2(p) - 1j * wy * np.fft.fft2(q)) / w2 * keep
+        H[0, 0] = 0.0
+        h = np.real(np.fft.ifft2(H))
+        rel.append((h, valid))
+    every = np.concatenate([h[ok] for h, ok in rel])
+    lo, hi = np.quantile(every, RELIEF_CLIP)
+    if hi - lo > RELIEF_MAX:                              # shrink about the middle
+        mid = np.median(every)
+        lo, hi = mid - RELIEF_MAX / 2, mid + RELIEF_MAX / 2
+    depth = float(hi - lo)
+    heights = []
+    for name, (h, ok) in zip(SHEETS, rel):
+        t = np.clip((h - lo) / max(depth, 1e-6), 0.0, 1.0)
+        t[~ok] = 0.5
+        heights.append(t.astype(np.float32))
+        print(f"relief {name}: mean height {t[ok].mean():.2f}")
+    print(f"relief: {lo * 100:.2f} .. {hi * 100:.2f} cm, depth {depth * 100:.2f} cm")
+    return heights, depth
 
 
 def write(px, path, colorspace):
@@ -358,8 +421,12 @@ def write(px, path, colorspace):
     im.colorspace_settings.name = colorspace
     im.pixels.foreach_set(np.ascontiguousarray(px, np.float32).ravel())
     im.filepath_raw = path
-    im.file_format = "JPEG"
-    im.save(filepath=path, quality=88)
+    if path.endswith(".png"):
+        im.file_format = "PNG"
+        im.save(filepath=path)
+    else:
+        im.file_format = "JPEG"
+        im.save(filepath=path, quality=88)
     bpy.data.images.remove(im)
 
 
@@ -505,7 +572,7 @@ def build(meshy_blend, target=TARGET, maps=None):
     fit = high(hi_ob)
     fit["eaves"] = eaves(hi_ob)
     lo_ob = low(hi_ob, target)
-    unwrap(lo_ob, fit["eaves"])
+    texel = unwrap(lo_ob, fit["eaves"])
     # Shading first: the normal map is baked against the low mesh's own normals.
     bpy.context.view_layer.objects.active = lo_ob
     for o in bpy.context.scene.objects:
@@ -516,9 +583,13 @@ def build(meshy_blend, target=TARGET, maps=None):
     for p in lo_ob.data.polygons:
         if p.center.z < fit["eaves"] + 0.3 or abs(p.normal.z) < 0.3 and abs(p.center.y) > DEPTH / 2 - 0.8:
             p.use_smooth = False
-    paths = bake(hi_ob, lo_ob)
+    paths, depth = bake(hi_ob, lo_ob, texel)
     for sheet in SHEETS:
-        lo_ob.data.materials.append(material(sheet, paths[sheet]))
+        m = material(sheet, paths[sheet])
+        # The engine's parallax reads the height from the metal-rough map's red channel
+        # when its material says how deep it goes (glTF extras: reliefDepth, metres).
+        m["reliefDepth"] = round(depth, 4)
+        lo_ob.data.materials.append(m)
     sheets(lo_ob)
     lo_ob.data.attributes.remove(lo_ob.data.attributes["sheet"])
     hm = hi_ob.data

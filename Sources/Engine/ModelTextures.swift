@@ -36,6 +36,8 @@ final class ModelTextures {
         var layers: SIMD4<Int32>
         /// Layer: emissive (−1: none); the rest spare.
         var layers2: SIMD4<Int32>
+        /// x: the relief's depth (m) in the metal-rough map's red, 0: none; the rest spare.
+        var relief = SIMD4<Float>(repeating: 0)
     }
 
     /// Every model's images and texture sets gathered into one, set indices offset per model.
@@ -75,7 +77,8 @@ final class ModelTextures {
                        params: SIMD4(s.metallicFactor, s.roughnessFactor, s.occlusionStrength, s.alphaCutoff ?? -1),
                        layers: SIMD4(layer(s.baseColor, .baseColor), layer(s.normal, .normal),
                                      layer(s.metallicRoughness, .metallicRoughness), layer(s.occlusion, .occlusion)),
-                       layers2: SIMD4(layer(s.emissive, .emissive), 0, 0, 0))
+                       layers2: SIMD4(layer(s.emissive, .emissive), 0, 0, 0),
+                       relief: SIMD4(s.reliefDepth ?? 0, 0, 0, 0))
             }
             return (layers, gpu)
         }

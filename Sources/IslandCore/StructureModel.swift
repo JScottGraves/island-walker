@@ -86,6 +86,10 @@ public struct StructureModel: Sendable {
         /// MASK's cutoff (alpha below it isn't drawn); nil when opaque. BLEND is drawn opaque.
         public var alphaCutoff: Float?
         public var doubleSided = false
+        /// How deep the relief goes (m), from the material's glTF extras (reliefDepth): its
+        /// height is the metal-rough map's red (1 = outermost), drawn with parallax up close.
+        /// nil: no relief (glTF leaves the red unused).
+        public var reliefDepth: Float?
 
         public init(name: String) { self.name = name }
 
@@ -360,6 +364,7 @@ public struct StructureModel: Sendable {
             }
             if m.alphaMode == "MASK" { set.alphaCutoff = Float(m.alphaCutoff ?? 0.5) }
             set.doubleSided = m.doubleSided ?? false
+            if let d = m.extras?.reliefDepth, d > 0, set.metallicRoughness != nil { set.reliefDepth = Float(d) }
             let lead = infos.first { imageOf($0) != nil } ?? nil
             uvSource[k] = (lead?.texCoordSet ?? 0, lead?.uvTransform ?? matrix_identity_float3x3)
             setOf[k] = textureSets.count
@@ -669,7 +674,9 @@ struct GLTF: Decodable {
         }
         struct EmissiveStrength: Decodable { var emissiveStrength: Double? }
         struct Extensions: Decodable { var KHR_materials_emissive_strength: EmissiveStrength? }
+        struct Extras: Decodable { var reliefDepth: Double? }
         var name: String?
+        var extras: Extras?
         var pbrMetallicRoughness: PBR?
         var normalTexture: ScaledTexture?
         var occlusionTexture: ScaledTexture?

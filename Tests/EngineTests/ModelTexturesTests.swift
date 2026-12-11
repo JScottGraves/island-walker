@@ -53,7 +53,10 @@ final class ModelTexturesTests: XCTestCase {
         XCTAssertEqual(sets[1].layers, SIMD4(repeating: -1))
         XCTAssertEqual(sets[1].layers2.x, -1)
         XCTAssertEqual(sets[1].params.w, -1)
-        XCTAssertEqual(MemoryLayout<ModelTextures.SetGPU>.stride, 80, "TextureSetGPU in MSL")
+        // The relief's depth (Material_0's extras), 0 where there's none.
+        XCTAssertEqual(sets[0].relief.x, 0.025, accuracy: 1e-6)
+        XCTAssertEqual(sets[1].relief.x, 0)
+        XCTAssertEqual(MemoryLayout<ModelTextures.SetGPU>.stride, 96, "TextureSetGPU in MSL")
     }
 
     /// Two models' sets join one library, the second's moved past the first's.

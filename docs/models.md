@@ -247,6 +247,30 @@ is coarser than the bake, as the first 2048² texturing was (4 cm); a higher-res
 texture from Meshy did the job here. Not used. Past this, sharper still needs more sheets
 (memory), compressed textures (BC7/ASTC, an engine change) or tiling detail maps.
 
+**Relief (parallax).** Each sheet's metal-rough map carries the relief's height in its red
+channel (glTF leaves it unused, so it costs no memory), and its material's glTF extras say
+how deep it goes (`reliefDepth`, metres; `export.py` writes custom properties as extras).
+`StructureModel` reads it into `TextureSet.reliefDepth`, and only sets with it get parallax:
+the walker, the cart and the avgas station are unchanged. The height doesn't come from Meshy's
+full mesh: baked against the game mesh (high-poly position minus low-poly position along the
+normal), its 4M triangles turned out to stand within a centimetre or two of the game mesh
+nearly everywhere, the corrugations being mostly in its normal map. So `relief()` integrates
+the baked tangent-space normal map instead (slopes −x/z, −y/z, Frankot–Chellappa by FFT),
+high-passed past 20 cm (broader, a big triangle's slight tilt integrates into a ramp), and
+spans the 2nd–98th percentile, at most 5 cm. The map is a PNG: JPEG's half-resolution chroma
+would blur the height and bleed the roughness into it; roughness and metal go in 32 steps to
+halve its size, and the bake's margin is 16 texels, as parallax reads past an island's edge.
+The .glb went from 18.6 to 33.5 MB.
+
+In the building shader (`modelRelief`), a pixel smaller than 5 mm follows the view ray into
+the height (up to 16 steps, interleaved-gradient jitter, its run held to 2.5× the depth),
+samples every map where it meets, and marches from there toward the sun and the strongest lamp
+for the relief's own shadow; troughs see less sky. It fades out continuously by 15 mm a pixel,
+with the ground's parallax settings: P and `--parallax off` switch it off too. Honestly, the
+gain is small: Meshy's normal map is soft and its fine diagonal grain is in the base colour,
+not the height, so the panel frames and seams shift and shade a little up close (the door
+leaves most) and the corrugations deepen a little; past 15 m nothing changes.
+
 ### Two Meshy models as one: the avgas station
 
 The fuel tank beside the hangar is Meshy's tank in its dike (625k triangles) and Meshy's
