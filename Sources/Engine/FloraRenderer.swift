@@ -70,6 +70,9 @@ final class FloraRenderer {
     static let lodBuckets = Flora.lods + 1
     /// One bucket per (plant, variant, LOD), plus floragen's scale figure.
     static let plantBuckets = Plant.allCases.count * Flora.variants * lodBuckets
+    /// The plants with baked impostors: all but the Blender-modelled shrubs and mats, which
+    /// come last in Plant order and never draw past LOD1 (FloraShaders: kFloraImpostorPlants).
+    static let impostorPlants = Plant.allCases.filter { !$0.modelled }.count
     static let buckets = plantBuckets + 1
     /// Instances per bucket.
     static let capacity = 4096
@@ -358,7 +361,8 @@ final class FloraRenderer {
         bark = try FloraRenderer.textureArray(device: device, images: textures.bark)
         biomes = try FloraRenderer.biomeTextures(device: device, maps: maps)
         (impostorAlbedo, impostorNormal) = try FloraRenderer.bakeImpostors(
-            device: device, library: library, vertices: vb, indices: ib, meshes: lod0, extents: extents, cards: cards, bark: bark)
+            device: device, library: library, vertices: vb, indices: ib,
+            meshes: Array(lod0.prefix(FloraRenderer.impostorPlants * Flora.variants)), extents: extents, cards: cards, bark: bark)
         patchQuad = table[FloraRenderer.lodBuckets - 1]
         let patches = try FloraRenderer.bakePatches(device: device, library: library, vertices: vb, indices: ib, meshes: lod0,
                                                     extents: extents, cards: cards, bark: bark)
@@ -913,6 +917,13 @@ final class FloraRenderer {
         return out + FloraRenderer.scatterTables()
     }
 
+    /// float4s of cumulative shares per community and layer (FloraParams.canopyShare): room
+    /// for 4 × this many plants, the last slot kept for the always-pick sentinel.
+    static let shareVectors = 4
+    /// Where the plant sizes start in `scatterTables` (after the densities and both layers'
+    /// shares).
+    static var plantTableStart: Int { Communities.table.count * (1 + 2 * shareVectors) }
+
     /// FloraParams' tables after `counts` (community, canopyShare, shrubShare, plant): the
     /// densities, cumulative shares and plant sizes the scatter picks with. TreeTrunks picks
     /// from the same numbers on the CPU.
@@ -920,18 +931,19 @@ final class FloraRenderer {
         var out: [SIMD4<Float>] = []
         for e in Communities.table { out.append(SIMD4(Float(e.canopy), Float(e.shrubs), 0, 0)) }
         func cumulative(_ shares: [(plant: Plant, share: Double)]) -> [SIMD4<Float>] {
-            var c = [Float](repeating: 0, count: 8)
+            let n = 4 * shareVectors
+            var c = [Float](repeating: 0, count: n)
             for plant in Plant.allCases {
                 c[plant.rawValue] = Float(shares.first { $0.plant == plant }?.share ?? 0)
             }
             var sum: Float = 0
-            for i in 0..<8 {
+            for i in 0..<n {
                 sum += c[i]
                 c[i] = sum
             }
             // A layer with no stems never picks; one with stems always does.
-            if sum > 0 { c[7] = 2 }
-            return [SIMD4(c[0], c[1], c[2], c[3]), SIMD4(c[4], c[5], c[6], c[7])]
+            if sum > 0 { c[n - 1] = 2 }
+            return (0..<shareVectors).map { SIMD4(c[4 * $0], c[4 * $0 + 1], c[4 * $0 + 2], c[4 * $0 + 3]) }
         }
         for e in Communities.table { out += cumulative(e.canopyShares) }
         for e in Communities.table { out += cumulative(e.shrubShares) }

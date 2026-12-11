@@ -52,6 +52,11 @@ public enum Flora {
             return TreeFern(height: h).build(seed: seed, lod: lod)
         case .naupaka:
             return Shrub(height: h, width: h * 1.8).build(seed: seed, lod: lod)
+        case .naio, .mao, .ilima, .pohuehue, .akulikuli:
+            // Modelled in Blender; the model ships with the app, so a failure is a build fault.
+            do { return try PlantModel.mesh(plant, variant: variant, lod: lod) } catch {
+                fatalError("\(error)")
+            }
         }
     }
 

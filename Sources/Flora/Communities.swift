@@ -15,11 +15,15 @@ public enum Communities {
 
     /// In the bundle's biome channel order (Look.communities, Vegetation.Community).
     public static let table: [Entry] = [
-        // Naupaka dense along the shore, ʻaʻaliʻi sparse behind it.
+        // Naupaka in a mix of strand shrubs (naio, maʻo, ʻilima, a little ʻaʻaliʻi) over
+        // pōhuehue and ʻākulikuli mats, as on Oʻahu's remaining native dunes (Kaʻena,
+        // Mokulēʻia): naupaka 275 stems/ha where it was 792.
         Entry(channel: "biome-strand", canopy: 0, canopyShares: [],
-              shrubs: 900, shrubShares: [(.naupaka, 0.88), (.aalii, 0.12)]),
+              shrubs: 1100, shrubShares: [(.naupaka, 0.25), (.naio, 0.1), (.mao, 0.08), (.ilima, 0.15),
+                                          (.aalii, 0.06), (.pohuehue, 0.22), (.akulikuli, 0.14)]),
+        // Rock and raised reef: low salt-sprayed naupaka, ʻākulikuli in the pockets, ʻilima.
         Entry(channel: "biome-rocky-shore", canopy: 0, canopyShares: [],
-              shrubs: 250, shrubShares: [(.naupaka, 1)]),
+              shrubs: 300, shrubShares: [(.naupaka, 0.45), (.akulikuli, 0.3), (.ilima, 0.15), (.pohuehue, 0.1)]),
         // Sedges are ground cover (step 3).
         Entry(channel: "biome-marsh", canopy: 0, canopyShares: [], shrubs: 0, shrubShares: []),
         Entry(channel: "biome-dry-forest", canopy: 120,
