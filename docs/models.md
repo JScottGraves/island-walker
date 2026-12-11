@@ -422,7 +422,11 @@ stretch a box past the part.
 The arms are one Meshy arm (`models/meshy-arms.blend`), generated hanging straight, cut at its
 elbow and wrist centres and across the knuckles; each piece is turned onto its old bone (elbow
 hinge along x, palm down, fingers forward on the ground) about its old joint, and the whole arm
-mirrored for the right (`MESHY_ARMS`).
+mirrored for the right (`MESHY_ARMS`). The shoulder joint is the chest socket's centre
+(`SOCKET`, 5 cm behind and 2.6 cm above the procedural `SHOULDER`): the whole arm is moved
+back 5 cm with it (the hands land 5 cm further back, the arm keeps its slant and reach) and
+the upper arm's shaft lengthened 1.4 cm, so the ball on top is centred in the socket and
+turns about its own centre (`ShoulderSocketTests` checks ball, socket and joint coincide).
 The legs are one Meshy hind leg (`models/meshy-legs.blend`), standing straight, cut at its
 knee and ankle centres and across the toes' roots: thigh and shank on their old bones (kneecap
 forward), the foot and toes scaled 0.85 so the ankle keeps its height with the sole flat on the

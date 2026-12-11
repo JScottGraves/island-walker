@@ -82,6 +82,10 @@ HIP = Vector((0.16, -0.26, 0.80))
 KNEE = Vector((0.19, -0.10, 0.46))
 ANKLE = Vector((0.18, -0.34, 0.13))
 NECK_BASE = Vector((0, 0.36, 1.00))
+# The Meshy arms' shoulder joint: the centre of the round socket on the Meshy chest's side
+# (circle fitted to its rim, about 1 cm out from the rim's face), where the arm's ball
+# (r 5 cm) sits and turns. 5 cm behind and 2.6 cm above SHOULDER, the procedural joint.
+SOCKET = Vector((0.20, 0.230, 0.966))
 HEAD_JOINT = Vector((0, 0.47, 1.07))
 
 M = {}
@@ -756,12 +760,16 @@ def meshy_arms():
     the elbow, a wrist ball, a hand with separate fingers; 6,597 triangles), scaled 1.1 and cut
     at the elbow and wrist centres and across the knuckles; each piece turned onto its old bone
     (elbow hinge along x, palm down, fingers forward on the ground) about its old joint, and
-    mirrored for the right arm."""
+    mirrored for the right arm. Then the whole arm moved back 5 cm, with the shoulder joint, to
+    the chest socket (SOCKET), and the upper arm's shaft lengthened 1.4 cm so the ball's centre
+    is the socket's: the ball turns in it about its own centre, and the arm keeps its slant
+    and reach (the hands land 5 cm further back)."""
+    back = Vector((0, SOCKET.y - SHOULDER.y, 0))
     for s, prefix in ((1, "l_"), (-1, "r_")):
-        sh = Vector((SHOULDER.x * s, SHOULDER.y, SHOULDER.z))
-        el = Vector((ELBOW.x * s, ELBOW.y, ELBOW.z))
-        wr = Vector((WRIST.x * s, WRIST.y, WRIST.z))
-        fg = Vector((0.215 * s, WRIST.y + 0.125, 0.035))
+        sh = Vector((SOCKET.x * s, SOCKET.y, SOCKET.z))
+        el = Vector((ELBOW.x * s, ELBOW.y, ELBOW.z)) + back
+        wr = Vector((WRIST.x * s, WRIST.y, WRIST.z)) + back
+        fg = Vector((0.215 * s, WRIST.y + 0.125, 0.035)) + back
         meshy_part("meshy-arms.blend", f"{prefix}upper_arm", sh, parent="chest")
         meshy_part("meshy-arms.blend", f"{prefix}forearm", el, parent=f"{prefix}upper_arm")
         meshy_part("meshy-arms.blend", f"{prefix}hand", wr, parent=f"{prefix}forearm")

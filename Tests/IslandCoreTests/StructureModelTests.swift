@@ -440,15 +440,16 @@ final class StructureModelTests: XCTestCase {
     }
 
     /// The arms are one Meshy arm cut at the elbow, wrist and knuckles, each piece laid on its
-    /// old bone, and mirrored for the right: old pivots and parents, Meshy's textures.
+    /// old bone (moved back 5 cm with the shoulder to the chest socket), and mirrored for the
+    /// right: those pivots and parents, Meshy's textures.
     func testRobotMacaqueMeshyArms() throws {
         let model = try StructureModel.named("robot-macaque")
         for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
             // Blender (x, y, z) is the structure's (u, −v, up).
-            for (name, pivot, parent) in [("upper_arm", SIMD3<Float>(0.20 * s, -0.28, 0.94), "chest"),
-                                          ("forearm", SIMD3<Float>(0.22 * s, -0.20, 0.54), side + "upper_arm"),
-                                          ("hand", SIMD3<Float>(0.21 * s, -0.30, 0.13), side + "forearm"),
-                                          ("fingers", SIMD3<Float>(0.215 * s, -0.425, 0.035), side + "hand")] {
+            for (name, pivot, parent) in [("upper_arm", SIMD3<Float>(0.20 * s, -0.23, 0.966), "chest"),
+                                          ("forearm", SIMD3<Float>(0.22 * s, -0.15, 0.54), side + "upper_arm"),
+                                          ("hand", SIMD3<Float>(0.21 * s, -0.25, 0.13), side + "forearm"),
+                                          ("fingers", SIMD3<Float>(0.215 * s, -0.375, 0.035), side + "hand")] {
                 let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
                 XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
                 XCTAssertEqual(part.parent, parent, part.name)
