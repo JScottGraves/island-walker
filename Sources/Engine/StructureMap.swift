@@ -422,16 +422,50 @@ float structureNoise(float2 q, thread float2 &gradient) {
     return mix(a, b, u.y);
 }
 
+// The strip's edges against the natural ground wander in lobes ~25 m across and patches
+// ~9 m (−0.5…0.5; × 34 m: typically ±8 m, at most ±17 m), not along the zones' boxes.
+float structureEdgeLobes(float2 xy) {
+    return 0.75 * structureNoise(xy / 26.0 + 1.7) + 0.25 * structureNoise(xy / 9.0 + 5.3) - 0.5;
+}
+
 // How much of the ground at xy is a structure's mown grass (0…1): all of its graded
-// grass zones, thinning out over a couple of metres across their outer edge with a ragged,
-// mower-cut line instead of a ruled one. 0 on pavement and away from structures.
+// grass zones, their outer edge wandering in lobes (structureEdgeLobes, × 16 m: ±8 m at
+// most, the strip's grass beside the runway being only ~26 m wide) and thinning out
+// over ±4–7 m with a ragged, mower-cut line, the scrub's soil eating in and the grass
+// spilling out. 0 on pavement and away from structures.
 float structureMownShare(StructureSample s, float2 xy) {
     if (s.structure < 0 || structurePaved(s.surface)) return 0.0;
-    if (s.surface != kSurfaceMownGrass && s.edge > 6.0) return 0.0;
+    if (s.surface != kSurfaceMownGrass && s.edge > 24.0) return 0.0;
     float ragged = 0.7 * structureNoise(xy / 1.7 + 3.1) + 0.3 * structureNoise(xy / 0.55 + 8.9) - 0.5;
     // An abandoned strip's edge has grown out into the scrub's and back: a wider, vaguer line.
-    float blur = 1.5 + 3.0 * (1.0 - s.upkeep);
-    return 1.0 - smoothstep(-blur, blur, s.edge + (2.4 + 3.0 * (1.0 - s.upkeep)) * ragged);
+    float blur = 4.0 + 3.0 * (1.0 - s.upkeep);
+    return 1.0 - smoothstep(-blur, blur, s.edge + 16.0 * structureEdgeLobes(xy) + (2.4 + 3.0 * (1.0 - s.upkeep)) * ragged);
+}
+
+// How much of the ground at xy is a structure's grass-only ground (0…1), and that
+// structure's upkeep: its cut-and-fill slopes and graded grass, where the rank grass grows
+// and no woody plants, with the edge against the natural ground feathered over 10–25 m in
+// lobes and patches (the rank grass spills out into the scrub, the scrub's bare soil eats
+// in), not ruled along the zone's box. The cover's blades, clusters and far layer all use
+// it, so they agree where the edge lies.
+float structureGrassShare(const device uchar *sm, float2 xy, thread float &upkeep) {
+    upkeep = 1.0;
+    uint2 bin = structureBin(sm, xy);
+    if (bin.y == 0u) return 0.0;
+    const device StructureZoneGPU *zones = structureZones(sm);
+    const device uint *indices = structureIndices(sm);
+    float best = 1e9;
+    for (uint k = 0u; k < bin.y; k++) {
+        StructureZoneGPU z = zones[indices[bin.x + k]];
+        if (int(z.c.y) != kPlantsGrassOnly) continue;
+        float d = structureBoxDistance(structureLocal(z, xy), z.b.xy);
+        if (d < best) { best = d; upkeep = z.d.w; }
+    }
+    if (best > 24.0) return 0.0;
+    if (best < -24.0) return 1.0;
+    // Over a ±7 m blur (never under ~3 m where the lobes crowd it); the lobes offset from
+    // the mown edge's, so the slopes' line isn't the lawn's.
+    return 1.0 - smoothstep(-7.0, 7.0, best + 34.0 * structureEdgeLobes(xy + 517.0));
 }
 
 uint structureHash(int2 c, uint salt) {

@@ -12,13 +12,13 @@ final class CoverFarLayerTests: XCTestCase {
     static let probeSource = """
     struct FarProbe {
         float4 w0, w1, w2;
-        float4 a;       // lawn share, upkeep, plants, slope tan
+        float4 a;       // lawn share, upkeep, grass-only share, slope tan
         float4 b;       // shade, height above the sea, cos zenith, footprint
     };
     kernel void farProbe(const device FarProbe *probes [[buffer(0)]], device float4 *out [[buffer(1)]],
                          uint i [[thread_position_in_grid]]) {
         FarProbe q = probes[i];
-        CoverLayer c = coverFarLayer(float2(1234.5, 5678.9) + float(i) * 13.0, q.w0, q.w1, q.w2, q.a.x, q.a.y, int(q.a.z),
+        CoverLayer c = coverFarLayer(float2(1234.5, 5678.9) + float(i) * 13.0, q.w0, q.w1, q.w2, q.a.x, q.a.y, q.a.z,
                                      q.a.w, q.b.x, q.b.y, q.b.z, q.b.w);
         out[i] = float4(c.cover, c.albedo.g, c.height, float(c.species));
     }
@@ -31,11 +31,11 @@ final class CoverFarLayerTests: XCTestCase {
 
         /// One community's weight 1 (Look.communities order), seen at cosZenith with a big
         /// footprint (patches at their mean).
-        init(community: Int? = nil, cosZenith: Float, lawn: Float = 0, upkeep: Float = 1, plants: Int = 0) {
+        init(community: Int? = nil, cosZenith: Float, lawn: Float = 0, upkeep: Float = 1, grass: Float = 0) {
             if let c = community {
                 if c < 4 { w0[c] = 1 } else if c < 8 { w1[c - 4] = 1 } else { w2[c - 8] = 1 }
             }
-            a = SIMD4(lawn, upkeep, Float(plants), 0)
+            a = SIMD4(lawn, upkeep, grass, 0)
             b = SIMD4(0, 10, cosZenith, 100)
         }
     }
@@ -81,18 +81,17 @@ final class CoverFarLayerTests: XCTestCase {
     }
 
     /// The strip: a mown lawn where kept, rank grass left alone (whatever community the
-    /// weights name around it), nothing on paving.
+    /// weights name around it). (Paving: its callers draw no layer there.)
     func testStructuresGrowWhatCoverGenerateGrows() throws {
         let dry = 3
         var probes: [Probe] = []
         for cz in slants {
-            probes.append(Probe(community: dry, cosZenith: cz, lawn: 1, upkeep: 1, plants: 1))
-            probes.append(Probe(community: dry, cosZenith: cz, lawn: 1, upkeep: 0, plants: 1))
-            probes.append(Probe(community: dry, cosZenith: cz, lawn: 0, upkeep: 0, plants: 2))
+            probes.append(Probe(community: dry, cosZenith: cz, lawn: 1, upkeep: 1, grass: 1))
+            probes.append(Probe(community: dry, cosZenith: cz, lawn: 1, upkeep: 0, grass: 1))
         }
         let got = try run(probes)
         for (k, cz) in slants.enumerated() {
-            let lawn = got[3 * k], rank = got[3 * k + 1], paved = got[3 * k + 2]
+            let lawn = got[2 * k], rank = got[2 * k + 1]
             XCTAssertEqual(Double(lawn.x), Far.coverage(Far.lawn, cosZenith: Double(cz)), accuracy: 0.01, "lawn at cos \(cz)")
             // Rank grass: the two species' τ and λ, by their shares.
             let b = Far.rankBunches, r = Far.rankRuns, s = Far.rankBunchShare
@@ -104,7 +103,6 @@ final class CoverFarLayerTests: XCTestCase {
             let c = max(Double(cz), 0.004), tangent = (1 - c * c).squareRoot() / c
             let rankCover = 1 - exp(-(s * tb + (1 - s) * tr + (s * lb + (1 - s) * lr) * tangent))
             XCTAssertEqual(Double(rank.x), rankCover, accuracy: 0.01, "rank at cos \(cz)")
-            XCTAssertEqual(paved.x, 0, "paving at cos \(cz)")
             // Lawn green, not kawelu straw: the lawn's tips are greener than the dry forest's would be.
             XCTAssertGreaterThan(lawn.y, 0)
         }
@@ -114,8 +112,12 @@ final class CoverFarLayerTests: XCTestCase {
     func testNeglectedSlopesGrowThick() throws {
         let dry = 3
         let cz: Float = 0.05
-        let got = try run([Probe(community: dry, cosZenith: cz, plants: 0),
-                           Probe(community: dry, cosZenith: cz, upkeep: 0, plants: 1)])
+        let got = try run([Probe(community: dry, cosZenith: cz, grass: 0),
+                           Probe(community: dry, cosZenith: cz, upkeep: 0, grass: 1),
+                           Probe(community: dry, cosZenith: cz, upkeep: 0, grass: 0.5)])
         XCTAssertGreaterThan(got[1].x, got[0].x + 0.1)
+        // Across the slopes' feathered edge (structureGrassShare) it thins out in between.
+        XCTAssertGreaterThan(got[2].x, got[0].x + 0.03)
+        XCTAssertLessThan(got[2].x, got[1].x - 0.03)
     }
 }

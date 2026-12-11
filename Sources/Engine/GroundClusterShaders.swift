@@ -76,12 +76,14 @@ kernel void clusterGenerate(const device uint *generate [[buffer(1)]],
     float e = t.cellMetres;
     float2 grad = float2(levelHeight(t, pages, tiles, 0, p + float2(e, 0.0)) - levelHeight(t, pages, tiles, 0, p - float2(e, 0.0)),
                          levelHeight(t, pages, tiles, 0, p + float2(0.0, e)) - levelHeight(t, pages, tiles, 0, p - float2(0.0, e))) / (2.0 * e);
-    float shade = built.plants == kPlantsUntouched ? canopyCover.sample(linear, uv, level(0)).r : 0.0;
+    float shade = canopyCover.sample(linear, uv, level(0)).r;
+    float grassUpkeep;
+    float grass = structureGrassShare(structures, p, grassUpkeep);
     float aboveSea = levelHeight(t, pages, tiles, 0, p) - f.lods.z;
     // Seen from a little way up (cos 0.3): the patches still show, and a cluster stands for
     // its share of grass.
     CoverLayer c = coverFarLayer(p, w0.sample(linear, uv, level(0)), w1.sample(linear, uv, level(0)), w2.sample(linear, uv, level(0)),
-                                 lawn, built.structure >= 0 ? built.upkeep : 1.0, built.plants, length(grad), shade, aboveSea, 0.3, 0.0);
+                                 lawn, built.structure >= 0 ? built.upkeep : grassUpkeep, grass, length(grad), shade, aboveSea, 0.3, 0.0);
     if (floraRandom(h, 2) >= saturate(1.6 * c.cover) * cp.extra.y) return;
     uint index = atomic_fetch_add_explicit(&slotCounts[slot], 1u, memory_order_relaxed);
     if (index >= uint(cp.counts.y)) return;
@@ -220,6 +222,10 @@ vertex ClusterOut clusterVertex(uint vid [[vertex_id]], uint iid [[instance_id]]
 
 // The atlas's coverage, alpha-tested as the cards' coverage (its mips preserve it).
 constant float kClusterCutoff = 0.5;
+// A cluster's cards against the blades they're baked from (clusterFragment), measured on the
+// strip at 16:00 in sun and 17:30 in shade: its sunlight, its skylight.
+constant float kClusterSunlit = 0.58;
+constant float kClusterSky = 1.5;
 
 fragment uint4 clusterSurface(ClusterOut in [[stage_in]],
                               texture2d_array<float> atlas [[texture(22)]]) {
@@ -256,7 +262,12 @@ fragment float4 clusterFragment(ClusterOut in [[stage_in]], bool front [[front_f
     float3 toEye = normalize(u.cameraPosition - in.world);
     float3 card = dot(in.card, toEye) < 0.0 ? -in.card : in.card;
     float3 n = normalize(mix(in.ground, card, 0.5 * smoothstep(0.0, 0.45, t)));
-    float3 color = coverShade(u, albedo, n, t, in.world, in.position.xy, cloudShadows, tracedSun, skyVisibility, horizons, lampLit);
+    // The baked blades don't shade each other from the sun as a clump's do, and the cards
+    // face it more squarely than the blades' own sides (kClusterSunlit; the far layer's
+    // kCoverFarSunlit the same way), while the sky lights them a little less (kClusterSky).
+    albedo *= kClusterSky;
+    float3 color = coverShade(u, albedo, n, t, in.world, in.position.xy, cloudShadows, tracedSun, skyVisibility, horizons, lampLit,
+                              kClusterSunlit / kClusterSky);
     return finishSurface(u, skyView, clouds, cloudDistance, color, in.world, in.position.xy);
 }
 

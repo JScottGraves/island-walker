@@ -1823,27 +1823,34 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
         // blades thin out (coverRange: their full-density distance, their end, 1 if drawn) the
         // ground takes on what they hide of it, more the more slanting the view.
         // (Not where the far forest's canopy hides the ground altogether.)
-        if (communities && forest < 0.995) {
+        if (communities && forest < 0.995 && built.plants != kPlantsNone) {
             float2 uv = in.world.xy / u.cloudLayer.w;
-            float handoff = smoothstep(0.7 * coverRange.x, coverRange.y, d);
+            // Exactly as the blades thin out (coverCull's keep), so the two add up to the full
+            // field: started sooner, the layer brightens the ground between still-dense blades.
+            float handoff = smoothstep(coverRange.x, 0.94 * coverRange.y, d);
             if (coverRange.z <= 0.0) handoff = smoothstep(17.5, 50.0, d);
             if (handoff > 0.0) {
                 float3 toEyeDir = (u.cameraPosition - in.world) / max(d, 1e-3);
                 float cosZenith = saturate(dot(nGeometric, toEyeDir));
                 float slopeTan = sqrt(max(1.0 - nGeometric.z * nGeometric.z, 0.0)) / max(nGeometric.z, 0.05);
                 float footprint = d * 1.1547 / u.frame.y / max(cosZenith, 0.1);
-                float shade = wooded ? canopyCover.sample(linear, uv).r : 0.0;
+                float shade = canopyCover.sample(linear, uv).r;
+                float grassUpkeep;
+                float grass = structureGrassShare(structures, in.world.xy, grassUpkeep);
                 CoverLayer c = coverFarLayer(in.world.xy, groundWeights0.sample(linear, uv), groundWeights1.sample(linear, uv),
-                                             groundWeights2.sample(linear, uv), mown, built.structure >= 0 ? built.upkeep : 1.0,
-                                             built.plants, slopeTan, shade, h, cosZenith, footprint);
+                                             groundWeights2.sample(linear, uv), mown, built.structure >= 0 ? built.upkeep : grassUpkeep,
+                                             grass, slopeTan, shade, h, cosZenith, footprint);
                 if (c.cover > 0.0) {
-                    float3 grass = coverFarDetail(c, in.world.xy, cosZenith, footprint, u.cloudWind, u.cloudLayer.z);
+                    float3 grass = coverFarDetail(c, in.world.xy, cosZenith, footprint, u.cloudWind, u.cloudLayer.z,
+                                                 -toEyeDir, l, u.cameraPosition.z - in.world.z);
                     coverShown = c.cover * handoff;
                     coverAlbedo = grass * c.occlusion;
                     coverSunlit = c.sunlit;
                     albedo = mix(albedo, coverAlbedo, coverShown);
-                    // The soil's relief and its self-shadowing are under the grass.
-                    n = normalize(mix(n, nGeometric, coverShown));
+                    // The soil's relief and its self-shadowing are under the grass, and the
+                    // blades stand upright whatever the slope: lit as the blades are, mostly
+                    // from above, not as the ground they stand on.
+                    n = normalize(mix(n, normalize(mix(nGeometric, float3(0.0, 0.0, 1.0), 0.75)), coverShown));
                     groundSun = mix(groundSun, 1.0, coverShown);
                     groundLamp = mix(groundLamp, 1.0, coverShown);
                 }
