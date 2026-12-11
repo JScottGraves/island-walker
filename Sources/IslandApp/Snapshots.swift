@@ -431,7 +431,7 @@ enum Snapshots {
                                  s.floraInstances, Double(s.floraTriangles) / 1e6,
                                  s.shadowCasters.map { String(format: "%d/%.1fM", $0.instances, Double($0.triangles) / 1e6) }
                                      .joined(separator: " ")))
-                    if s.coverBlades != (0, 0) { print("  cover blades \(s.coverBlades.0) + \(s.coverBlades.1)") }
+                    if s.coverBlades != (0, 0) { print("  cover blades \(s.coverBlades.0) + \(s.coverBlades.1), clusters \(s.coverClusters)") }
                     print("  ocean nodes \(s.oceanNodes)")
                     timings += String(format: "%@,%@,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f\n", view.name,
                                       hour.map { String($0) } ?? "reference",

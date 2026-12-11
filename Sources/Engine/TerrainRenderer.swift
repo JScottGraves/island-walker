@@ -267,6 +267,8 @@ public final class TerrainRenderer {
         public var floraTriangles = 0
         /// `snapshot` only: ground-cover blades drawn (LOD0, LOD1).
         public var coverBlades = (0, 0)
+        /// Blade clusters drawn (GroundCover.Clusters).
+        public var coverClusters = 0
         /// Sea nodes drawn.
         public var oceanNodes = 0
         /// `snapshot` only: trees drawn into each shadow map, and their triangles.
@@ -374,7 +376,7 @@ public final class TerrainRenderer {
         self.shadows = shadows
         let options = MTLCompileOptions()
         options.preserveInvariance = true  // the depth prepass and shading pass must agree
-        let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource
+        let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource + groundClusterShaderSource
                                                  + oceanShaderSource + surfLipShaderSource + buildingShaderSource
                                                  + floodlightShaderSource, options: options)
         let constants = MTLFunctionConstantValues()
@@ -936,6 +938,7 @@ public final class TerrainRenderer {
             stats.floraTriangles = counts.triangles
             stats.shadowCasters = flora?.casterCounts() ?? []
             stats.coverBlades = groundCover?.lastDrawn ?? (0, 0)
+            stats.coverClusters = groundCover?.lastClusters ?? 0
         }
         let passes = (0..<TerrainRenderer.timedPasses.count).compactMap { _ in queue.makeCommandBuffer() }
         if passes.count == TerrainRenderer.timedPasses.count {
