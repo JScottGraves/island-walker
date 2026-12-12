@@ -178,6 +178,17 @@ void coverFarAdd(int s, float density, float t, float patchiness, float patchMea
     if (k > best) { best = k; o.species = s; o.kind = s; }
 }
 
+// The crest band's ʻuki (kCoverCrestCommunity) in place of a share `toCrest` of the
+// communities' weights: blades, clusters and the far layer all grow the same there.
+void coverCrestWeights(thread float4 &a, thread float4 &b, thread float4 &c, float toCrest) {
+    if (toCrest <= 0.0) return;
+    float total = dot(a, 1.0) + dot(b, 1.0) + dot(c.xyz, float3(1.0));
+    a *= 1.0 - toCrest; b *= 1.0 - toCrest; c *= 1.0 - toCrest;
+    float add = toCrest * total;
+    int k = kCoverCrestIndex;
+    if (k < 4) a[k] += add; else if (k < 8) b[k - 4] += add; else c[k - 8] += add;
+}
+
 // `grass`: the share of a structure's grass-only ground (structureGrassShare), where only
 // the grasses grow, left alone as thick as the strip's rank grass; `shade` the canopy's,
 // over the rest.
@@ -345,8 +356,6 @@ kernel void coverClear(const device uint *generate [[buffer(1)]],
 // One candidate per grid cell of each tile entering the ring: a blade, or none. Kept until
 // the tile leaves the ring. Density is the community's × slope window × wetness × canopy
 // shade × patches; stems of trees and shrubs are kept clear.
-// Share of blades and clusters left in the cracks where the ground is half bare rock.
-constant float kCoverCracks = 0.4;
 
 kernel void coverGenerate(constant Uniforms &u [[buffer(0)]],
                           const device uint *generate [[buffer(1)]],
@@ -417,11 +426,11 @@ kernel void coverGenerate(constant Uniforms &u [[buffer(0)]],
     int community = floraPickCommunity(a, b, c, floraRandom(h, 2));
     if (community < 0 && !lawn && !rank) return;
     float4 cc = community >= 0 ? kCoverCommunity[community] : float4(0.0);
-    // None on bare rock (RockCover, as the plants and the ground textures have it) but tufts
-    // in its cracks. Not on a structure's ground, which keeps its own grass.
+    // None on bare rock (RockCover.grassCleared, as the clusters and the far layer have it)
+    // but tufts wherever the ground still shows mostly green. Not on a structure's ground, which keeps its own grass.
     if (built.structure < 0) {
         float2 rock = groundRock(t, pages, tiles, rockMap, baseSurface(t, pages, tiles, p), p);
-        if (rockClears(rock.x, floraRandom(h, 18), kCoverCracks)) return;
+        if (floraRandom(h, 18) < grassCleared(rock.x)) return;
         // On the crest band, where no tree stands, the summits' ʻuki tussocks take over from
         // the forest's sedge, unless it is dry (its grass stays, among ʻaʻaliʻi).
         if (community >= 0 && floraRandom(h, 19) < rock.y * (1.0 - a.w)) cc = kCoverCrestCommunity;
@@ -545,7 +554,10 @@ kernel void coverCull(constant Uniforms &u [[buffer(0)]],
     if (rank >= threshold) return;
     float grow = max(smoothstep(0.0, 1.0, (threshold - rank) / kCoverGrowBand), 0.01);
     float height = mix(sa.x, sa.y, saturate(s.a.z - 0.5)) * s.a.z * mix(1.0, 0.65, far) * grow;
-    float rough = levelHeight(t, pages, tiles, min(2, t.levels - 1), s.a.xy);
+    // The 10 m data, not a coarser level's: on a rounded hilltop those lie metres below the
+    // ground drawn, and the blades close by, near the frustum's floor, fell out of view (a
+    // bare ring round the walker). The same four reads either way.
+    float rough = levelHeight(t, pages, tiles, 0, s.a.xy);
     float3 centre = float3(s.a.xy, rough + 0.5 * height) - u.cameraPosition;
     float radius = height + 0.5;
     for (int i = 0; i < 6; i++) {

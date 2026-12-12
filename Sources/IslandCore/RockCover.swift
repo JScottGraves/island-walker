@@ -42,6 +42,14 @@ public enum RockCover {
         r < smoothstep(0.15, 0.85, rock) * (1 + (1 - 2 * abs(rock - 0.5)) * (1 - 2 * cracks))
     }
 
+    /// Share of grass and sedge (blades, clusters and the far grass layer alike) that gives
+    /// way to rock of cover `rock`: none until the ground shows mostly rock, all of it on bare
+    /// rock. Gentler than the trees' and shrubs' (`clears`): where the ground texture is still
+    /// mostly green, tufts grow on it.
+    public static func grassCleared(rock: Double) -> Double {
+        smoothstep(0.45, 1.0, rock)
+    }
+
     /// Distance (m) over which `knife` looks for the ground falling away: the crest bands
     /// RockCover lays bare are about this wide. At 10 m the refined islands' flutes make
     /// sharp little spurs all over the walls (their 99th-percentile curvature is 2.4 times
@@ -90,6 +98,11 @@ public enum RockCover {
         float face = smoothstep(1.0, 2.2, slope);
         float dryFlank = 2.0 * max(propensity - 0.5, 0.0) * smoothstep(0.45, 1.0, slope);
         return saturate(knife * (0.45 + 0.85 * propensity) + face * (0.1 + 0.8 * propensity) + 0.4 * dryFlank);
+    }
+
+    // RockCover.grassCleared: the share of grass and sedge bare rock clears.
+    float grassCleared(float rock) {
+        return smoothstep(0.45, 1.0, rock);
     }
 
     // RockCover.crestBand: narrow crests and windswept ridgetops, where low cover replaces trees.

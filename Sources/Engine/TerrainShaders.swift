@@ -793,12 +793,16 @@ GroundTexel groundOnPlane(texture2d_array<float> albedo, texture2d_array<float> 
 // Writes the shading normal through `n`.
 float3 groundTexture(texture2d_array<float> albedo, texture2d_array<float> normal, texture2d<float> w0,
                      texture2d<float> w1, texture2d<float> w2, float3 q, float uvScale, float above, float slope,
-                     float rock, thread float3 &n, float3 dqx, float3 dqy, float3 v, float3 l, float3 lampL, float dist,
+                     float2 rock, thread float3 &n, float3 dqx, float3 dqy, float3 v, float3 l, float3 lampL, float dist,
                      float jitter, constant ParallaxParams &px, thread float &sun, thread float &lamp) {
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float2 p = q.xy;
     float2 uv = p * uvScale;
     float4 a = w0.sample(linear, uv), b = w1.sample(linear, uv), c = w2.sample(linear, uv);
+    // The wet crest band's (RockCover.crestBand) mossy cloud-shrubland ground under its ʻuki,
+    // where far off the uluhe mat covers it (terrainFragment): the band stays green underfoot.
+    // Taken over quickly across the band's edge, so few pixels pay for a second layer.
+    coverCrestWeights(a, b, c, smoothstep(0.2, 0.55, rock.y * (1.0 - a.w)));
     float w[kGroundLayers] = { a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y, c.z };
     GroundMix m;
     m.first = 0; m.second = 1;
@@ -817,7 +821,7 @@ float3 groundTexture(texture2d_array<float> albedo, texture2d_array<float> norma
     m.sand = (1.0 - max(smoothstep(1.0, 3.0, above), smoothstep(0.1, 0.25, slope))) * saturate(2.0 * (a.x + a.y));
     // Bare rock where RockCover puts it (the vertices' `rock`), and a little on any face
     // steeper than ~55°, where nothing roots.
-    m.rock = max(rock, 0.3 * smoothstep(0.4, 0.7, slope));
+    m.rock = max(rock.x, 0.3 * smoothstep(0.4, 0.7, slope));
     // The parallax marches the relief that shows most: bare rock once it outweighs the
     // community beneath, so cliffs get depth even where the community has none.
     m.relief = m.rock > 0.5 ? kGroundRock : m.first;
@@ -1707,7 +1711,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             float jitter = fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
             float reliefSun = 1.0, reliefLamp = 1.0;
             float3 ground = groundTexture(groundAlbedo, groundNormal, groundWeights0, groundWeights1, groundWeights2,
-                                          in.world, 1.0 / u.cloudLayer.w, h, slope, in.rock.x, textured,
+                                          in.world, 1.0 / u.cloudLayer.w, h, slope, in.rock, textured,
                                           groundDx, groundDy, normalize(in.world - u.cameraPosition), l,
                                           lamps.toStrongest, d, jitter, parallax, reliefSun, reliefLamp);
             groundSun = mix(1.0, reliefSun, near);
@@ -1882,11 +1886,13 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                 float shade = canopyCover.sample(linear, uv).r;
                 float grassUpkeep;
                 float grass = structureGrassShare(structures, in.world.xy, grassUpkeep);
-                CoverLayer c = coverFarLayer(in.world.xy, groundWeights0.sample(linear, uv), groundWeights1.sample(linear, uv),
-                                             groundWeights2.sample(linear, uv), mown, built.structure >= 0 ? built.upkeep : grassUpkeep,
+                float4 cw0 = groundWeights0.sample(linear, uv), cw1 = groundWeights1.sample(linear, uv);
+                float4 cw2 = groundWeights2.sample(linear, uv);
+                // The crest band's ʻuki and the bare rock's gaps, as the blades and clusters have them.
+                if (built.structure < 0) coverCrestWeights(cw0, cw1, cw2, in.rock.y * (1.0 - cw0.w));
+                CoverLayer c = coverFarLayer(in.world.xy, cw0, cw1, cw2, mown, built.structure >= 0 ? built.upkeep : grassUpkeep,
                                              grass, slopeTan, shade, h, cosZenith, footprint);
-                // Grass only in the bare rock's cracks, as the blades (coverGenerate).
-                c.cover *= 1.0 - smoothstep(0.15, 0.85, in.rock.x);
+                if (built.structure < 0) c.cover *= 1.0 - grassCleared(in.rock.x);
                 if (c.cover > 0.0) {
                     float3 grass = coverFarDetail(c, in.world.xy, cosZenith, footprint, u.cloudWind, u.cloudLayer.z,
                                                  -toEyeDir, l, u.cameraPosition.z - in.world.z);

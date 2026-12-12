@@ -106,7 +106,9 @@ final class FloraSlopeTests: XCTestCase {
         let level0: [Float]
     }
 
-    static func terrain(device: MTLDevice) throws -> Terrain {
+    /// `coarseOffset`: metres added to level 1 alone, as the coarse levels' smoothing lowers
+    /// a rounded hilltop below the ground drawn there.
+    static func terrain(device: MTLDevice, coarseOffset: Double = 0) throws -> Terrain {
         let desc = MTLTextureDescriptor()
         desc.textureType = .type2DArray
         desc.pixelFormat = .r16Uint
@@ -127,7 +129,7 @@ final class FloraSlopeTests: XCTestCase {
                 for i in 0..<tileSize {
                     let x = (Double(ox + i) + 0.5) * spacing, y = (Double(oy + j) + 0.5) * spacing
                     let noise = slice < 4 ? 1.5 * (rng.unit() * 2 - 1) : 0
-                    let r = raw(groundHeight(x, y) + noise)
+                    let r = raw(groundHeight(x, y) + noise + (slice < 4 ? 0 : coarseOffset))
                     values[j * tileSize + i] = r
                     if slice < 4 { level0[(oy + j) * side + ox + i] = offset + scale * Float(r) }
                 }
@@ -307,6 +309,83 @@ final class FloraSlopeTests: XCTestCase {
         print("cover slope test: \(close) of \(count) blades kept close by, \(away) from afar")
         XCTAssertGreaterThan(close, count / 2)
         XCTAssertEqual(close, away)
+    }
+
+    func testBladesCloseByStayInViewWhereTheCoarseLevelsLieLow() throws {
+        // A rounded hilltop's coarse levels lie metres below the ground drawn on it; the cull
+        // tested blades against the view there, so those close by, near the frustum's floor,
+        // were dropped: a ring with no grass round the walker.
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource,
+                                             options: MTLCompileOptions())
+        let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "coverCull")))
+        // ʻUki tufts (the species that grows on the steepest ground) over the middle of the ground.
+        let species = Float(GroundCover.Species.allCases.count - 1)
+        var rng = SplitMix64(seed: 11)
+        let count = 20_000
+        var seeds: [SIMD4<Float>] = []
+        for _ in 0..<count {
+            seeds.append(SIMD4(Float(200 + 880 * rng.unit()), Float(200 + 880 * rng.unit()), 1, 0.5))
+            seeds.append(SIMD4(1, 0, 1, species + 0.1))
+        }
+        let seedBuffer = try XCTUnwrap(device.makeBuffer(bytes: seeds, length: seeds.count * 16, options: .storageModeShared))
+        var slotCount = UInt32(count)
+        // One frustum plane: everything above the eye's height less 12 m in view (a camera
+        // looking down a hill: blades a few metres off sit close to the frustum's floor).
+        let floorZ = Float(Self.groundHeight(0.5 * Self.cell * Double(Self.side), 0.5 * Self.cell * Double(Self.side))) - 10
+        var params = [SIMD4<Float>](repeating: .zero, count: 6)
+        params.append(SIMD4(50_000, 100_000, 1, 0))     // range: no thinning, no end, on the ground
+        params.append(SIMD4(1, Float(count), Float(count), 0))
+        params.append(SIMD4(0, 1440, 0, 0))
+        var hzbInfo = [SIMD4<Float>](repeating: .zero, count: 6)  // eye.w 0: no occlusion test
+        let hzbDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: 1, height: 1, mipmapped: false)
+        let hzb = try XCTUnwrap(device.makeTexture(descriptor: hzbDesc))
+        let uniformsSize = MemoryLayout<TerrainRenderer.Uniforms>.stride
+        let eyeOffset = try XCTUnwrap(MemoryLayout<TerrainRenderer.Uniforms>.offset(of: \.cameraPosition))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+
+        func kept(eye: SIMD3<Float>, terrain: Terrain) throws -> Int {
+            var terrain = terrain
+            params[0] = SIMD4(0, 0, 1, eye.z - floorZ)
+            let uniforms = try XCTUnwrap(device.makeBuffer(length: uniformsSize, options: .storageModeShared))
+            var e = eye
+            memcpy(uniforms.contents() + eyeOffset, &e, 12)
+            let drawCounts = try XCTUnwrap(device.makeBuffer(length: 8, options: .storageModeShared))
+            memset(drawCounts.contents(), 0, 8)
+            let blades = try XCTUnwrap(device.makeBuffer(length: 2 * count * 48, options: .storageModeShared))
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+            enc.setComputePipelineState(pipeline)
+            enc.setBuffer(uniforms, offset: 0, index: 0)
+            enc.setBytes(&slotCount, length: 4, index: 2)
+            enc.setBytes(&params, length: params.count * 16, index: 3)
+            enc.setBuffer(seedBuffer, offset: 0, index: 5)
+            enc.setBytes(&terrain.params, length: MemoryLayout<TerrainRenderer.TerrainParams>.stride, index: 6)
+            enc.setBuffer(terrain.pages, offset: 0, index: 7)
+            enc.setBytes(&terrain.detailParams, length: MemoryLayout<TerrainDetail.Params>.stride, index: 10)
+            enc.setBuffer(drawCounts, offset: 0, index: 11)
+            enc.setBuffer(blades, offset: 0, index: 12)
+            enc.setBytes(&hzbInfo, length: hzbInfo.count * 16, index: 13)
+            enc.setTexture(terrain.tiles, index: 0)
+            enc.setTexture(terrain.detail, index: 8)
+            enc.setTexture(hzb, index: 9)
+            enc.dispatchThreads(MTLSize(width: count, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            let n = drawCounts.contents().bindMemory(to: UInt32.self, capacity: 2)
+            return Int(n[0] + n[1])
+        }
+
+        let centre = 0.5 * Self.cell * Double(Self.side)
+        let h = Float(Self.groundHeight(centre, centre))
+        let eye = SIMD3(Float(centre), Float(centre), h + 2)
+        let level = try kept(eye: eye, terrain: Self.terrain(device: device))
+        let low = try kept(eye: eye, terrain: Self.terrain(device: device, coarseOffset: -8))
+        print("cover hilltop test: \(level) kept with the coarse level on the ground, \(low) with it 8 m low")
+        XCTAssertGreaterThan(level, count / 20)
+        XCTAssertEqual(low, level, "which blades are in view is the drawn ground's say, not the coarse levels'")
     }
 
     /// The walker's trunks (TerrainRenderer.trunks) take the same test on the CPU, on the
