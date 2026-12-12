@@ -1,6 +1,8 @@
 /// Metal source for fine terrain detail (plan §4.1, TerrainDetail): the surface below the
 /// bundle's 10 m grid, generated on the GPU into clipmap levels around the camera. Spliced
 /// into terrainShaderSource after the streamed-height functions it builds on.
+import IslandCore
+
 let detailShaderSource = """
 // One clipmap level: `size`² samples, sample j at world j × spacing (vertices of the
 // matching CDLOD level land on samples), stored at texel j mod size so moving the camera
@@ -241,6 +243,56 @@ BaseSurface baseSurface(constant TerrainParams &t, const device int *pages,
     return b;
 }
 
+""" + RockCover.metal + """
+// The bake's bare-rock propensity (RockCover.propensity, the bundle's "rock" channel) and
+// crest wind exposure (its "exposure" channel) at xy.
+float2 rockMaps(constant TerrainParams &t, texture2d<float> rockMap, float2 xy) {
+    constexpr sampler linear(filter::linear, address::clamp_to_edge);
+    return rockMap.sample(linear, xy / t.domainSize, level(0)).rg;
+}
+
+float rockPropensity(constant TerrainParams &t, texture2d<float> rockMap, float2 xy) {
+    return rockMaps(t, rockMap, xy).x;
+}
+
+// RockCover.knife on data level `level` (bilinear): along each axis how far the ground falls
+// on the lower side of a crest within r, over r, the two combined as a vector.
+float crestKnife(constant TerrainParams &t, const device int *pages, texture2d_array<ushort, access::read> tiles,
+                 int level, float2 xy, float r) {
+    float c = levelHeight(t, pages, tiles, level, xy);
+    float kx = max(0.0, min(c - levelHeight(t, pages, tiles, level, xy - float2(r, 0.0)),
+                            c - levelHeight(t, pages, tiles, level, xy + float2(r, 0.0)))) / r;
+    float ky = max(0.0, min(c - levelHeight(t, pages, tiles, level, xy - float2(0.0, r)),
+                            c - levelHeight(t, pages, tiles, level, xy + float2(0.0, r)))) / r;
+    return length(float2(kx, ky));
+}
+
+constant float kCrestRadius = \(RockCover.crestRadius);
+
+// Bare rock on the 10 m surface (RockCover): slope from the base surface b at xy, crests over
+// kCrestRadius. What every consumer near the camera reads, so plants, grass, ground textures
+// and fine relief agree on where the rock is.
+float baseRock(constant TerrainParams &t, const device int *pages, texture2d_array<ushort, access::read> tiles,
+               BaseSurface b, float2 xy, float propensity) {
+    return rockCover(propensity, length(b.gradient), crestKnife(t, pages, tiles, 0, xy, kCrestRadius));
+}
+
+// Bare rock (x) and crest band (y, RockCover.crestBand) on the 10 m surface, as baseRock,
+// sharing the crest's samples.
+float2 groundRock(constant TerrainParams &t, const device int *pages, texture2d_array<ushort, access::read> tiles,
+                  texture2d<float> rockMap, BaseSurface b, float2 xy) {
+    float2 m = rockMaps(t, rockMap, xy);
+    float crest = crestKnife(t, pages, tiles, 0, xy, kCrestRadius);
+    return float2(rockCover(m.x, length(b.gradient), crest), crestBand(crest, m.y));
+}
+
+// Whether a plant or blade at a hash `r` (0…1) gives way to rock: all of them on bare rock, a
+// few left in the cracks at middling cover (`cracks`: the share kept where cover is 0.5).
+// RockCover.clears on the CPU (the walker's tree trunks).
+bool rockClears(float rock, float r, float cracks) {
+    return r < smoothstep(0.15, 0.85, rock) * (1.0 + (1.0 - 2.0 * abs(rock - 0.5)) * (1.0 - 2.0 * cracks));
+}
+
 // Over this many metres outside a structure's graded box the generated relief comes back
 // (StructureMap: the edge distance), so a runway's shoulder doesn't end at a seam.
 constant float kGradeFade = 6.0;
@@ -254,7 +306,7 @@ constant float kGradeFade = 6.0;
 float detailHeight(constant TerrainParams &t, constant DetailParams &d, const device int *pages,
                    texture2d_array<ushort, access::read> tiles,
                    texture2d<float> rainMap, texture2d<float> drainageMap, texture2d<float> hardnessMap,
-                   const device uchar *structures, float2 xy, float lambdaMin) {
+                   texture2d<float> rockMap, const device uchar *structures, float2 xy, float lambdaMin) {
     StructureSample built = structureAt(structures, xy);
     bool nearGrade = built.structure >= 0 && built.edge < kGradeFade;
     if (nearGrade && built.edge <= 0.0) return built.gradeHeight;
@@ -275,6 +327,8 @@ float detailHeight(constant TerrainParams &t, constant DetailParams &d, const de
     float wet = smoothstep(1.0, 4.0, rain);
     float rock = saturate(steep + 0.5 * crest + 0.35 * (1.0 - wet) * smoothstep(0.03, 0.2, slope));
     rock *= mix(0.6, 1.0, saturate((hardness - 0.4) / 0.8)) * (1.0 - 0.8 * valleyFloor);
+    // The bare rock the ground textures and plants see (RockCover) is broken rock here too.
+    rock = max(rock, baseRock(t, pages, tiles, b, xy, rockPropensity(t, rockMap, xy)));
     // Above the beach, or on a sea cliff; fading out a few metres under water.
     float land = max(smoothstep(0.5, 4.0, above), steep) * smoothstep(-3.0, 0.0, above);
 
@@ -311,13 +365,14 @@ kernel void detailUpdate(uint2 gid [[thread_position_in_grid]],
                          texture2d<float> rainMap [[texture(2)]],
                          texture2d<float> drainageMap [[texture(3)]],
                          texture2d<float> hardnessMap [[texture(4)]],
+                         texture2d<float> rockMap [[texture(5)]],
                          const device uchar *structures [[buffer(20)]]) {
     int n = d.size;
     if (int(gid.x) >= n || int(gid.y) >= n) return;
     DetailLevel L = d.level[u.level];
     int2 j = L.origin + wrapIndex(int2(gid) - L.origin, n);
     if (u.oldValid != 0 && all(j >= u.oldOrigin) && all(j < u.oldOrigin + n)) return;
-    float h = detailHeight(t, d, pages, tiles, rainMap, drainageMap, hardnessMap, structures,
+    float h = detailHeight(t, d, pages, tiles, rainMap, drainageMap, hardnessMap, rockMap, structures,
                            float2(j) * L.spacing, 2.0 * L.spacing);
     detail.write(float4(h, 0.0, 0.0, 0.0), gid, uint(u.level));
 }

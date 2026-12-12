@@ -143,19 +143,23 @@ public final class TerrainHeights: @unchecked Sendable {
         return cache[key]!.values[(cy - ty * t) * t + (cx - tx * t)]
     }
 
-    /// The smooth surface under the fine detail at (x, y), and its gradient (rise per metre):
-    /// Catmull-Rom through the level-0 samples, as the shaders' baseSurface. The scattered
-    /// trees' slope and sea tests read it, the same wherever the camera is.
-    public func baseSurface(x: Double, y: Double) -> (height: Double, gradient: SIMD2<Double>) {
+    /// The smooth surface under the fine detail at (x, y), its gradient (rise per metre) and
+    /// curvature (sum of second differences, m; < 0 on crests): Catmull-Rom through the level-0
+    /// samples, as the shaders' baseSurface. The scattered trees' slope, sea and rock tests
+    /// read it, the same wherever the camera is.
+    public func baseSurface(x: Double, y: Double) -> (height: Double, gradient: SIMD2<Double>, curvature: Double) {
         lock.lock()
         defer { lock.unlock() }
         return Self.baseSurface(x: x, y: y, cellMetres: tiles.cellMetres) { sample($0, $1) }
     }
 
+    /// The level-0 sample spacing, metres.
+    public var cellMetres: Double { tiles.cellMetres }
+
     /// `baseSurface` over any level-0 samples (`sample(i, j)`, metres; sample k at the centre
     /// of cell k).
     public static func baseSurface(x: Double, y: Double, cellMetres: Double,
-                                   sample: (Int, Int) -> Float) -> (height: Double, gradient: SIMD2<Double>) {
+                                   sample: (Int, Int) -> Float) -> (height: Double, gradient: SIMD2<Double>, curvature: Double) {
         let sx = x / cellMetres - 0.5, sy = y / cellMetres - 0.5
         let x0 = Int(sx.rounded(.down)), y0 = Int(sy.rounded(.down))
         let fx = Float(sx - Double(x0)), fy = Float(sy - Double(y0))
@@ -169,14 +173,20 @@ public final class TerrainHeights: @unchecked Sendable {
         }
         let wx = weights(fx), wy = weights(fy), dx = slopes(fx), dy = slopes(fy)
         var height: Float = 0, gradient = SIMD2<Float>.zero
+        var p = [[Float]](repeating: [0, 0, 0, 0], count: 4)
         for j in 0..<4 {
-            let row = SIMD4(sample(x0 - 1, y0 - 1 + j), sample(x0, y0 - 1 + j), sample(x0 + 1, y0 - 1 + j),
-                            sample(x0 + 2, y0 - 1 + j))
+            for i in 0..<4 { p[j][i] = sample(x0 - 1 + i, y0 - 1 + j) }
+            let row = SIMD4(p[j][0], p[j][1], p[j][2], p[j][3])
             height += wy[j] * simd_dot(wx, row)
             gradient.x += wy[j] * simd_dot(dx, row)
             gradient.y += dy[j] * simd_dot(wx, row)
         }
-        return (Double(height), SIMD2<Double>(gradient) / cellMetres)
+        let c11 = p[1][0] + p[1][2] + p[0][1] + p[2][1] - 4 * p[1][1]
+        let c12 = p[1][1] + p[1][3] + p[0][2] + p[2][2] - 4 * p[1][2]
+        let c21 = p[2][0] + p[2][2] + p[1][1] + p[3][1] - 4 * p[2][1]
+        let c22 = p[2][1] + p[2][3] + p[1][2] + p[3][2] - 4 * p[2][2]
+        let bottom = c11 + (c12 - c11) * fx, top = c21 + (c22 - c21) * fx
+        return (Double(height), SIMD2<Double>(gradient) / cellMetres, Double(bottom + (top - bottom) * fy))
     }
 
     /// Height in metres at world position (x, y), bilinear between level-0 samples.

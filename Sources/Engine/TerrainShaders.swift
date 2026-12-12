@@ -179,6 +179,9 @@ struct VOut {
     // How convex the ground is over ~20 m (the baked heights' Laplacian × 20 m, so about the
     // change of slope across it): > 0 on ribs and crests, < 0 in gullies and flutes.
     float ridge;
+    // Bare rock and crest band (vertexRock): the ground textures, far albedo, pali mat, forest
+    // shading and far grass read them.
+    float2 rock;
 };
 
 // A node as the terrain draws it: TerrainNode plus the slot of the vertex pool its baked
@@ -205,6 +208,7 @@ struct BakedVertex {
     float2 slope0;          // central differences one grid step apart, at morph 0
     float2 slope1;          // and fully morphed
     half4 shade;            // ridge at morph 0 and fully morphed, then sky visibility at each
+    half4 rock;             // bare rock (vertexRock) at morph 0 and fully morphed, then the crest band
 };
 
 // How convex the ground is over ~20 m (the baked heights' Laplacian × 20 m, so about the
@@ -216,6 +220,29 @@ float terrainRidge(constant TerrainParams &t, const device int *pages,
     float around = levelHeight(t, pages, tiles, 0, xy + float2(r, 0.0)) + levelHeight(t, pages, tiles, 0, xy - float2(r, 0.0))
                  + levelHeight(t, pages, tiles, 0, xy + float2(0.0, r)) + levelHeight(t, pages, tiles, 0, xy - float2(0.0, r));
     return -(around - 4.0 * c) / r;
+}
+
+// Bare rock (RockCover) at a vertex `spacing` metres from its neighbours, for the pixels
+// between them: as everything near the camera reads it (baseRock) where the vertices are no
+// further apart than the 10 m samples; further out, slope over the vertices' spacing and
+// crests over at least that, on the data level that holds it, so a crest between two of them
+// shows in both rather than in whichever lands on it, at the share of the ground its rock
+// band (~kCrestRadius) takes up.
+float2 vertexRock(constant TerrainParams &t, const device int *pages, texture2d_array<ushort, access::read> tiles,
+                  texture2d<float> rockMap, float2 xy, float spacing) {
+    if (spacing <= 1.01 * t.cellMetres) return groundRock(t, pages, tiles, rockMap, baseSurface(t, pages, tiles, xy), xy);
+    float2 maps = rockMaps(t, rockMap, xy);
+    float p = maps.x;
+    int m = clamp(int(round(log2(spacing / t.cellMetres))), 0, t.levels - 1);
+    float e = levelHeight(t, pages, tiles, m, xy + float2(spacing, 0.0)), w = levelHeight(t, pages, tiles, m, xy - float2(spacing, 0.0));
+    float n = levelHeight(t, pages, tiles, m, xy + float2(0.0, spacing)), s = levelHeight(t, pages, tiles, m, xy - float2(0.0, spacing));
+    float slope = length(float2(e - w, n - s)) / (2.0 * spacing);
+    float r = max(kCrestRadius, spacing);
+    int k = clamp(int(floor(log2(r / (4.0 * t.cellMetres)))), 0, t.levels - 1);
+    float faces = rockCover(p, slope, 0.0), crest = crestKnife(t, pages, tiles, k, xy, r);
+    float share = min(1.0, kCrestRadius / r);
+    float exposed = crestBand(0.0, maps.y);
+    return float2(faces + (rockCover(p, slope, crest) - faces) * share, exposed + (crestBand(crest, maps.y) - exposed) * share);
 }
 
 // Height and slope (central differences one grid step apart) of the surface a LOD-`lod`
@@ -241,7 +268,8 @@ kernel void terrainBake(uint3 gid [[thread_position_in_grid]],
                         device BakedVertex *pool [[buffer(4)]],
                         texture2d_array<ushort, access::read> tiles [[texture(0)]],
                         texture2d<float> skyVisibility [[texture(1)]],
-                        texture2d_array<float, access::read> detail [[texture(2)]]) {
+                        texture2d_array<float, access::read> detail [[texture(2)]],
+                        texture2d<float> rockMap [[texture(3)]]) {
     TerrainDrawNode node = nodes[gid.z];
     uint row = uint(node.quads + 1);
     if (gid.x >= row || gid.y >= row) return;
@@ -261,6 +289,9 @@ kernel void terrainBake(uint3 gid [[thread_position_in_grid]],
     v.shade = half4(terrainRidge(t, pages, tiles, xy), terrainRidge(t, pages, tiles, xy1),
                     skyVisibility.sample(linear, xy / t.domainSize, level(0)).r,
                     skyVisibility.sample(linear, xy1 / t.domainSize, level(0)).r);
+    // Fully morphed, the vertex is the next LOD's, twice as far from its neighbours.
+    float2 rock0 = vertexRock(t, pages, tiles, rockMap, xy, spacing), rock1 = vertexRock(t, pages, tiles, rockMap, xy1, 2.0 * spacing);
+    v.rock = half4(rock0.x, rock1.x, rock0.y, rock1.y);
     pool[uint(node.slot) * kBakeSlot + gid.y * row + gid.x] = v;
 }
 
@@ -313,6 +344,7 @@ vertex VOut terrainVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
         o.horizon0 = o.horizon1 = o.horizon2 = o.horizon3 = float4(0.0);
     }
     o.ridge = shade.x * keep + shade.y * morph;
+    o.rock = float2(v.rock.xz) * keep + float2(v.rock.yw) * morph;
     return o;
 }
 
@@ -756,12 +788,12 @@ GroundTexel groundOnPlane(texture2d_array<float> albedo, texture2d_array<float> 
 
 // The textured ground at q: the two communities weighing most there (the weights carry the
 // ecotone noise already; a little more breaks the bilinear ramps between 80 m texels into
-// patches), slope-weighted rock as in terrainAlbedo, sand at the waterline. Flat ground is
+// patches), bare rock (RockCover) as in terrainAlbedo, sand at the waterline. Flat ground is
 // laid top down; steep ground on the vertical planes it faces, blended over narrow bands.
 // Writes the shading normal through `n`.
 float3 groundTexture(texture2d_array<float> albedo, texture2d_array<float> normal, texture2d<float> w0,
                      texture2d<float> w1, texture2d<float> w2, float3 q, float uvScale, float above, float slope,
-                     thread float3 &n, float3 dqx, float3 dqy, float3 v, float3 l, float3 lampL, float dist,
+                     float rock, thread float3 &n, float3 dqx, float3 dqy, float3 v, float3 l, float3 lampL, float dist,
                      float jitter, constant ParallaxParams &px, thread float &sun, thread float &lamp) {
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float2 p = q.xy;
@@ -783,7 +815,9 @@ float3 groundTexture(texture2d_array<float> albedo, texture2d_array<float> norma
     // Sand where the far albedo has it, a band just above the waterline on gentle slopes,
     // but only along the shore: dry forest on a low plain stands on its own soil.
     m.sand = (1.0 - max(smoothstep(1.0, 3.0, above), smoothstep(0.1, 0.25, slope))) * saturate(2.0 * (a.x + a.y));
-    m.rock = smoothstep(0.4, 0.7, slope) * (0.2 + 0.6 * (1.0 - exposure(p)));
+    // Bare rock where RockCover puts it (the vertices' `rock`), and a little on any face
+    // steeper than ~55°, where nothing roots.
+    m.rock = max(rock, 0.3 * smoothstep(0.4, 0.7, slope));
     // The parallax marches the relief that shows most: bare rock once it outweighs the
     // community beneath, so cliffs get depth even where the community has none.
     m.relief = m.rock > 0.5 ? kGroundRock : m.first;
@@ -1034,14 +1068,14 @@ CanopyTexel canopyMat(float3 p, float3 n, float3 l, float footprint) {
 // Uluhe and moss bright yellow-green on the less steep facets (rib crests, flute tops,
 // ledges); wet basalt with moss dark blue-grey-green on the steepest faces and in the
 // gullies; fine streaks down the fall line, a few metres across and tens long, so the wall
-// reads fluted. Returns the albedo (linear) and, through `occlusion`, the gullies' shade.
+// reads fluted; bare rock (RockCover, `rockCover`) on its knife-edge crest and sheerest faces. Returns the albedo (linear) and, through `occlusion`, the gullies' shade.
 // Albedos under the photo's light: its bright facets are ~sRGB 120–150, 150–170, 60–80 as
 // seen, under overcast light the albedo is darker than that.
 constant float3 kWallBright = float3(0.105, 0.150, 0.040);   // sRGB 92, 108, 56
 constant float3 kWallDark = float3(0.030, 0.042, 0.030);     // sRGB 48, 57, 48
 constant float3 kWallRock = float3(0.040, 0.044, 0.040);     // sRGB 56, 59, 56
 
-float3 paliWall(float3 p, float3 n, float ridge, float footprint, thread float &occlusion) {
+float3 paliWall(float3 p, float3 n, float ridge, float rockCover, float footprint, thread float &occlusion) {
     float steep = 1.0 - n.z;
     // Streaks: noise stretched along the fall line, two scales, filtered by footprint.
     float2 down = length(n.xy) > 1e-3 ? normalize(n.xy) : float2(1.0, 0.0);
@@ -1061,7 +1095,7 @@ float3 paliWall(float3 p, float3 n, float ridge, float footprint, thread float &
     dark = saturate(dark + 0.15);
     float3 green = mix(kWallBright, kWallDark, dark);
     // Bare wet rock shows on the steepest, most concave faces.
-    float rock = saturate((steep - 0.65) * 3.0) * saturate(0.6 - ridge * 3.0 + streak);
+    float rock = max(saturate((steep - 0.65) * 3.0) * saturate(0.6 - ridge * 3.0 + streak), rockCover);
     occlusion = saturate(0.85 + ridge * 1.2) * mix(1.0, 0.75, smoothstep(0.5, 0.9, steep));
     return mix(green, kWallRock, rock * 0.8);
 }
@@ -1663,7 +1697,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
         // The waterline's sand band only along the shore (strand and rocky shore weights),
         // as groundTexture has it: dry forest on a low plain stands on its own soil.
         float shore = communities ? saturate(2.0 * dot(groundWeights0.sample(linear, in.world.xy / u.cloudLayer.w).xy, float2(1.0))) : 1.0;
-        albedo = terrainAlbedo(in.world.xy, max(h, 3.0 * (1.0 - shore)), slope, u.maxHeight, canopy);
+        albedo = terrainAlbedo(in.world.xy, max(h, 3.0 * (1.0 - shore)), slope, u.maxHeight, canopy, in.rock.x);
         float d = distance(u.cameraPosition, in.world);
         float near = communities && !builtGround ? 1.0 - smoothstep(kGroundNear, kGroundFar, d) : 0.0;
         if (near > 0.0) {
@@ -1673,7 +1707,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             float jitter = fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
             float reliefSun = 1.0, reliefLamp = 1.0;
             float3 ground = groundTexture(groundAlbedo, groundNormal, groundWeights0, groundWeights1, groundWeights2,
-                                          in.world, 1.0 / u.cloudLayer.w, h, slope, textured,
+                                          in.world, 1.0 / u.cloudLayer.w, h, slope, in.rock.x, textured,
                                           groundDx, groundDy, normalize(in.world - u.cameraPosition), l,
                                           lamps.toStrongest, d, jitter, parallax, reliefSun, reliefLamp);
             groundSun = mix(1.0, reliefSun, near);
@@ -1701,18 +1735,27 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             float2 uv = in.world.xy / u.cloudLayer.w;
             // The share of the far albedo that is plants: terrainAlbedo's soil and rock aren't.
             // Ferns and shrubs grow over nearly all of the soil streaks on a pali wall and most
-            // of what the far albedo shows as rock: the Koʻolau's walls are green to the crest,
-            // bare red showing only in a few slides and on the sharpest rock.
+            // of what the far albedo shows as rock: the Koʻolau's walls are green nearly to the
+            // crest, bare red showing in a few slides, the rock (RockCover) on the knife-edges
+            // and sheerest faces left bare.
             float bare = exposure(in.world.xy);
             float soil = smoothstep(0.15, 0.35, slope) * (0.12 + 0.65 * bare);
-            float rock = smoothstep(0.4, 0.7, slope) * (0.2 + 0.6 * (1.0 - bare));
-            ForestCover f = forestCover(groundWeights0.sample(linear, uv), groundWeights1.sample(linear, uv),
+            float rock = in.rock.x, band = in.rock.y;
+            float4 weights0 = groundWeights0.sample(linear, uv);
+            ForestCover f = forestCover(weights0, groundWeights1.sample(linear, uv),
                                         groundWeights2.sample(linear, uv), in.world.xy, slope,
-                                        (1.0 - 0.15 * soil) * (1.0 - 0.3 * rock));
+                                        (1.0 - 0.15 * soil) * (1.0 - rock));
+            // The crest band (RockCover.crestBand) has no trees: where it is wet, the summits'
+            // low uluhe fern mat closes over it (its ʻuki among the blades); dry crests keep
+            // their ʻaʻaliʻi shrubs and grass, about half the cover, over soil and rock.
+            float dryBand = band * weights0.w, wetBand = band - dryBand;
+            f.mat = max(f.mat, wetBand);
+            f.cover = mix(f.cover, 0.92 * (1.0 - rock), wetBand) * (1.0 - 0.5 * dryBand);
+            if (wetBand > 0.5) f.spacing = kMatSpacing;
             // Past the slope no canopy tree stands on (40°, FloraRenderer.params) the ground is
             // the wall's, whatever community the weights name.
             f.mat = max(f.mat, smoothstep(0.2, 0.28, slope));
-            f.cover = max(f.cover, 0.9 * smoothstep(0.2, 0.28, slope) * (1.0 - 0.3 * rock));
+            f.cover = max(f.cover, 0.9 * smoothstep(0.2, 0.28, slope) * (1.0 - rock));
             // Under the trees drawn one by one (to floraRange.x) the canopy is theirs; the
             // pali mat has no meshes past the ground textures.
             float treesEnd = floraRange.x > 0.0 ? smoothstep(floraRange.x - 100.0, floraRange.x, d) : 1.0;
@@ -1721,6 +1764,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
             // Open woodland on gentle ground keeps its soil between stands, by crown cover.
             forest = mix(f.cover, smoothstep(0.05, 0.3, f.cover), f.mat)
                 * mix(treesEnd, smoothstep(30.0, 120.0, d), f.mat);
+            // Nothing grows on the bare rock: the trees and patches give way to it too.
+            forest *= 1.0 - smoothstep(0.2, 0.9, rock);
             // The mat is the pali's fern green, whatever soil the far albedo shows beneath.
             matGreen = f.mat;
             if (forest > 0.0) {
@@ -1735,7 +1780,7 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                 wallMix = smoothstep(0.35, 0.65, f.mat);
                 if (wallMix > 0.0) {
                     float wallOcclusion;
-                    wallAlbedo = paliWall(in.world, n, in.ridge, footprint, wallOcclusion);
+                    wallAlbedo = paliWall(in.world, n, in.ridge, rock, footprint, wallOcclusion);
                     CanopyTexel m = canopyMat(in.world, n, l, footprint);
                     m.albedo = 0.85 + 0.3 * (m.albedo - 1.0);
                     m.occlusion *= wallOcclusion;
@@ -1840,6 +1885,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                 CoverLayer c = coverFarLayer(in.world.xy, groundWeights0.sample(linear, uv), groundWeights1.sample(linear, uv),
                                              groundWeights2.sample(linear, uv), mown, built.structure >= 0 ? built.upkeep : grassUpkeep,
                                              grass, slopeTan, shade, h, cosZenith, footprint);
+                // Grass only in the bare rock's cracks, as the blades (coverGenerate).
+                c.cover *= 1.0 - smoothstep(0.15, 0.85, in.rock.x);
                 if (c.cover > 0.0) {
                     float3 grass = coverFarDetail(c, in.world.xy, cosZenith, footprint, u.cloudWind, u.cloudLayer.z,
                                                  -toEyeDir, l, u.cameraPosition.z - in.world.z);

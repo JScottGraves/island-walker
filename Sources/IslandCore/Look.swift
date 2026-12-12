@@ -135,12 +135,21 @@ public enum Look {
     /// and the island's top. Steep pali are mostly green, with red soil streaks and black
     /// basalt breaking through in patches (`exposure`) on the steeper spurs and flute walls.
     /// `canopy`, from the plant-community maps, replaces the plain height-graded green.
-    public static func albedo(x: Double, y: Double, above: Double, slope: Double, maxHeight: Double, canopy: RGB? = nil) -> RGB {
+    /// `rockCover` (RockCover) lays bare rock where the runtime does; without it, as the CPU
+    /// views have no 10 m surface, rock breaks through on the steepest ground between the
+    /// `exposure` patches.
+    public static func albedo(x: Double, y: Double, above: Double, slope: Double, maxHeight: Double, canopy: RGB? = nil,
+                              rockCover: Double? = nil) -> RGB {
         let grass = canopy ?? grassLow.mix(grassHigh, Swift.min(1, Swift.max(0, above / Swift.max(maxHeight, 1))))
         let bare = exposure(x: x, y: y)
         var a = grass.mix(cliffGreen, smoothstep(0.2, 0.45, slope))
-        a = a.mix(soil, smoothstep(0.15, 0.35, slope) * (0.12 + 0.65 * bare))
-        a = a.mix(rock, smoothstep(0.4, 0.7, slope) * (0.2 + 0.6 * (1 - bare)))
+        if let r = rockCover {
+            a = a.mix(soil, smoothstep(0.15, 0.35, slope) * (0.12 + 0.65 * bare) * (1 - r))
+            a = a.mix(rock, Swift.max(r, 0.3 * smoothstep(0.4, 0.7, slope)))
+        } else {
+            a = a.mix(soil, smoothstep(0.15, 0.35, slope) * (0.12 + 0.65 * bare))
+            a = a.mix(rock, smoothstep(0.4, 0.7, slope) * (0.2 + 0.6 * (1 - bare)))
+        }
         // Beach: a narrow band just above the waterline on gentle slopes only.
         return sand.mix(a, Swift.max(smoothstep(1, 3, above), smoothstep(0.1, 0.25, slope)))
     }
@@ -257,7 +266,7 @@ public enum Look {
             return mix(color, float3(newPeak), g);
         }
 
-        // Mirrors Look.albedo and Look.skyColor.
+        // Mirrors Look.albedo (with rockCover) and Look.skyColor.
         float exposureBlobs(float2 p) {
             float a = sin(p.x / 170.0 + 1.7 * sin(p.y / 230.0));
             float b = sin(p.y / 190.0 + 1.3 * sin(p.x / 260.0));
@@ -270,12 +279,13 @@ public enum Look {
         }
 
         // canopy: the plant-community colour (rgb) and whether there is one (a).
-        float3 terrainAlbedo(float2 p, float above, float slope, float maxHeight, float4 canopy) {
+        // rock: bare rock's share (RockCover), from the terrain's vertices.
+        float3 terrainAlbedo(float2 p, float above, float slope, float maxHeight, float4 canopy, float rock) {
             float3 grass = mix(mix(kGrassLow, kGrassHigh, saturate(above / max(maxHeight, 1.0))), canopy.rgb, canopy.a);
             float bare = exposure(p);
             float3 a = mix(grass, kCliffGreen, smoothstep(0.2, 0.45, slope));
-            a = mix(a, kSoil, smoothstep(0.15, 0.35, slope) * (0.12 + 0.65 * bare));
-            a = mix(a, kRock, smoothstep(0.4, 0.7, slope) * (0.2 + 0.6 * (1.0 - bare)));
+            a = mix(a, kSoil, smoothstep(0.15, 0.35, slope) * (0.12 + 0.65 * bare) * (1.0 - rock));
+            a = mix(a, kRock, max(rock, 0.3 * smoothstep(0.4, 0.7, slope)));
             return mix(kSand, a, max(smoothstep(1.0, 3.0, above), smoothstep(0.1, 0.25, slope)));
         }
 

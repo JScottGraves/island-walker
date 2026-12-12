@@ -138,10 +138,12 @@ public struct TreeTrunks: Sendable {
         return (plant, height)
     }
 
-    /// The trunks within `radius` of (x, y). `ground` gives the height and the slope (rise per
-    /// metre) where a tree would stand: none in the sea or on ground steeper than it takes.
+    /// The trunks within `radius` of (x, y). `ground` gives the height, the slope (rise per
+    /// metre), the bare rock and the crest band (RockCover) where a tree would stand: none in the
+    /// sea, on ground steeper than it takes, or where the rock or the band clears it
+    /// (floraGroundTakes).
     public func trunks(x: Double, y: Double, radius: Double,
-                       ground: (Double, Double) -> (height: Double, slope: Double)) -> [Trunk] {
+                       ground: (Double, Double) -> (height: Double, slope: Double, rock: Double, band: Double)) -> [Trunk] {
         var out: [Trunk] = []
         for canopy in [true, false] {
             let size = canopy ? Communities.canopyCell : Communities.shrubCell
@@ -158,6 +160,7 @@ public struct TreeTrunks: Sendable {
                     let g = ground(px, py)
                     let steepest = Double(tables[FloraRenderer.plantTableStart + plant.rawValue].w)
                     if g.height < Double(seaLevel) + 0.5 || g.slope > steepest { continue }
+                    if RockCover.clears(rock: g.rock, band: g.band, r: Double(Self.random(h, 12)), canopy: canopy) { continue }
                     out.append(Trunk(x: px, y: py, radius: trunk * Double(height) / plant.referenceHeight, plant: plant,
                                      height: Double(height)))
                 }

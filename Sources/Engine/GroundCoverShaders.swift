@@ -345,6 +345,9 @@ kernel void coverClear(const device uint *generate [[buffer(1)]],
 // One candidate per grid cell of each tile entering the ring: a blade, or none. Kept until
 // the tile leaves the ring. Density is the community's × slope window × wetness × canopy
 // shade × patches; stems of trees and shrubs are kept clear.
+// Share of blades and clusters left in the cracks where the ground is half bare rock.
+constant float kCoverCracks = 0.4;
+
 kernel void coverGenerate(constant Uniforms &u [[buffer(0)]],
                           const device uint *generate [[buffer(1)]],
                           device atomic_uint *slotCounts [[buffer(2)]],
@@ -363,6 +366,7 @@ kernel void coverGenerate(constant Uniforms &u [[buffer(0)]],
                           texture2d<float> b0 [[texture(5)]],
                           texture2d<float> b1 [[texture(6)]],
                           texture2d<float> b2 [[texture(7)]],
+                          texture2d<float> rockMap [[texture(10)]],
                           const device uchar *structures [[buffer(20)]],
                           uint3 gid [[thread_position_in_grid]]) {
     if (gid.z >= uint(cp.counts.w) || gid.x >= uint(kCoverGrid) || gid.y >= uint(kCoverGrid)) return;
@@ -413,6 +417,15 @@ kernel void coverGenerate(constant Uniforms &u [[buffer(0)]],
     int community = floraPickCommunity(a, b, c, floraRandom(h, 2));
     if (community < 0 && !lawn && !rank) return;
     float4 cc = community >= 0 ? kCoverCommunity[community] : float4(0.0);
+    // None on bare rock (RockCover, as the plants and the ground textures have it) but tufts
+    // in its cracks. Not on a structure's ground, which keeps its own grass.
+    if (built.structure < 0) {
+        float2 rock = groundRock(t, pages, tiles, rockMap, baseSurface(t, pages, tiles, p), p);
+        if (rockClears(rock.x, floraRandom(h, 18), kCoverCracks)) return;
+        // On the crest band, where no tree stands, the summits' ʻuki tussocks take over from
+        // the forest's sedge, unless it is dry (its grass stays, among ʻaʻaliʻi).
+        if (community >= 0 && floraRandom(h, 19) < rock.y * (1.0 - a.w)) cc = kCoverCrestCommunity;
+    }
     if (mown) cc = float4(0.0, kCoverLawnDensity, 0.0, 1.0);
     // Rank grass: kawelu bunches among ʻakiʻaki, thick but patchy; in cracks a dense line.
     if (rank) cc = float4(floraRandom(h, 15) < 0.55 ? 1.0 : 0.0, weeds > 0.0 ? 60.0 : kCoverRankDensity, weeds > 0.0 ? 0.0 : 0.22, 1.0);

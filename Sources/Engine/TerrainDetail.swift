@@ -13,14 +13,21 @@ public struct DetailMaps: Sendable {
     public var drainage: Grid?
     /// Rock hardness (erodibility divisor; ~0.4 soft to ~1.25 dike-hardened).
     public var hardness: Grid?
+    /// Bare-rock propensity 0…1 (`RockCover.propensity`; the bundle's "rock" channel).
+    public var rock: Grid?
+    /// Crest wind exposure 0…1 (the bundle's "exposure" channel), for the crest band
+    /// (`RockCover.crestBand`).
+    public var exposure: Grid?
     /// Ground colour from the native plant communities (`Look.canopyMap`).
     public var canopy: ColourMap?
     /// The communities' weight maps in Look.communities order (all the same size), for the
     /// ground textures; empty when the bundle has none.
     public var communities: [Grid]
 
-    public init(rain: Grid? = nil, drainage: Grid? = nil, hardness: Grid? = nil, canopy: ColourMap? = nil,
-                communities: [Grid] = []) {
+    public init(rain: Grid? = nil, drainage: Grid? = nil, hardness: Grid? = nil, rock: Grid? = nil, exposure: Grid? = nil,
+                canopy: ColourMap? = nil, communities: [Grid] = []) {
+        self.rock = rock
+        self.exposure = exposure
         self.rain = rain
         self.drainage = drainage
         self.hardness = hardness
@@ -67,7 +74,13 @@ final class TerrainDetail {
     let levels: Int
     let cellMetres: Double
     let texture: MTLTexture
+    /// rain, drainage, hardness and rock (bound at 2…5 wherever the detail is generated).
     let maps: [MTLTexture]
+    /// The bare-rock propensity (r) and crest exposure (g) map (`maps[3]`): the plants' and
+    /// grass's scatters read it too.
+    var rockMap: MTLTexture { maps[3] }
+    /// Propensity where the bundle has no rock channel.
+    static let rockFallback: Float = 0.35
     let pipeline: MTLComputePipelineState
     /// The structure map: graded zones are flattened to their grade line.
     let structures: MTLBuffer
@@ -119,11 +132,34 @@ final class TerrainDetail {
             }
             return tex
         }
+        // Propensity and exposure in one two-channel texture (the size of the rock grid), so
+        // every consumer of the rock reads the crest band with the same sample.
+        func uploadRock(_ rock: Grid?) throws -> MTLTexture {
+            let r = rock ?? Grid(width: maps?.exposure?.width ?? 1, height: maps?.exposure?.height ?? 1, cellSize: 1,
+                                 fill: Self.rockFallback)
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Float, width: r.width, height: r.height, mipmapped: false)
+            d.usage = [.shaderRead]
+            d.storageMode = .shared
+            guard let tex = device.makeTexture(descriptor: d) else { throw RendererError.setup("detail maps") }
+            let e = maps.flatMap { Self.rockExposure($0) }
+            var values = [Float](repeating: 0, count: 2 * r.count)
+            for i in 0..<r.count {
+                values[2 * i] = r.values[i]
+                values[2 * i + 1] = e?.values[i] ?? 0
+            }
+            values.withUnsafeBytes { raw in
+                tex.replace(region: MTLRegionMake2D(0, 0, r.width, r.height), mipmapLevel: 0,
+                            withBytes: raw.baseAddress!, bytesPerRow: r.width * 8)
+            }
+            return tex
+        }
         // Without a drainage map, hollows in the 10 m surface still smooth valley floors.
         self.maps = [
             try upload(maps?.rain, fallback: 2),
             try upload(maps?.drainage, fallback: 0, transform: { log10(Swift.max($0, 1)) }),
             try upload(maps?.hardness, fallback: 0.8),
+            // A bundle baked before the rock channel: middling, as on a mesic island.
+            try uploadRock(maps?.rock),
         ]
 
         let empty = Level(origin: .zero, spacing: 1, valid: 0)
@@ -136,6 +172,22 @@ final class TerrainDetail {
         params = p
         readable = Array(repeating: (.zero, .zero), count: Swift.max(levels, 1))
         generation = Array(repeating: 0, count: Swift.max(levels, 1))
+    }
+
+    /// The crest exposure on the rock propensity's grid (the rock map's second channel), or
+    /// nil without an exposure channel.
+    static func rockExposure(_ maps: DetailMaps) -> Grid? {
+        guard let e = maps.exposure else { return nil }
+        let w = maps.rock?.width ?? e.width, h = maps.rock?.height ?? e.height
+        guard w != e.width || h != e.height else { return e }
+        var out = Grid(width: w, height: h, cellSize: e.cellSize * Double(e.width) / Double(w))
+        for y in 0..<h {
+            for x in 0..<w {
+                out.values[y * w + x] = e.sample(x: (Double(x) + 0.5) * Double(e.width) / Double(w) - 0.5,
+                                                 y: (Double(y) + 0.5) * Double(e.height) / Double(h) - 0.5)
+            }
+        }
+        return out
     }
 
     func level(_ k: Int) -> Level {
@@ -195,7 +247,7 @@ final class TerrainDetail {
         enc.setBuffer(pages, offset: 0, index: 3)
         enc.setTexture(streamer.tiles, index: 0)
         enc.setTexture(texture, index: 1)
-        enc.setTextures(maps, range: 2..<5)
+        enc.setTextures(maps, range: 2..<6)
         enc.setBuffer(structures, offset: 0, index: StructureLookup.bufferIndex)
         let n = Self.size
         var stamps: [(Int, Int, SIMD2<Int32>)] = []

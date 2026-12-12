@@ -34,6 +34,7 @@ final class TerrainBakeTests: XCTestCase {
         var h0: Float, h1: Float
         var slope0: SIMD2<Float>, slope1: SIMD2<Float>
         var shade: SIMD4<Float16>
+        var rock: SIMD2<Float16>
     }
 
     func testBakedVerticesHoldTheLiveSurfaceAtBothEndsOfTheMorph() throws {
@@ -115,6 +116,7 @@ final class TerrainBakeTests: XCTestCase {
             enc.setTexture(tiles, index: 0)
             enc.setTexture(sky, index: 1)
             enc.setTexture(detail, index: 2)
+            enc.setTexture(sky, index: 3)   // any 1×1 map stands in for the rock propensity
             enc.dispatchThreads(MTLSize(width: 65, height: 65, depth: nodes.count),
                                 threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
             enc.endEncoding()

@@ -351,6 +351,7 @@ final class GroundCoverRenderer {
             enc.setBytes(&floraParams, length: floraParams.count * 16, index: 8)
             enc.setBytes(&haveFlora, length: 4, index: 9)
             enc.setTextures(weights + [canopyCover], range: 1..<5)
+            enc.setTexture(detail.rockMap, index: 10)
             let biomes = flora?.biomes ?? weights
             enc.setTextures(biomes, range: 5..<8)
             let g = GroundCover.tileGrid
@@ -440,6 +441,7 @@ final class GroundCoverRenderer {
             enc.setComputePipelineState(c.generatePipeline)
             enc.setBytes(&floraParams, length: floraParams.count * 16, index: 8)
             enc.setTextures(weights + [canopyCover], range: 1..<5)
+            enc.setTexture(detail.rockMap, index: 10)
             let g = GroundCover.Clusters.tileGrid
             enc.dispatchThreads(MTLSize(width: g, height: g, depth: generate.count),
                                 threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))

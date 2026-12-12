@@ -15,6 +15,10 @@ func usage() -> Never {
            islandgen --import HEIGHT.r32 --cell METRES --bundle DIR [--sea-level M] [--out DIR] [--refine N] [--fine FILE] [--structures on|off] [refine options]
              write a square float32 heightfield, such as the real Oahu DEM, as an island bundle (height, rain and plant communities; heights kept as they are,
              or refined N times finer with --refine), and with --out a biomes.png preview and biomes.json
+           islandgen --add-rock BUNDLE [BUNDLE ...]
+             add (or replace) the bare-rock propensity channel of existing island bundles, from their mai, exposure and hardness
+           islandgen --rock-preview BUNDLE OUT.png [X0,Y0,X1,Y1]
+             map where the runtime lays bare rock (red) and the crest band (green; RockCover) over a hillshade, optionally in a window (metres)
            islandgen [--seed N] [--size N] [--steps N] [--domain METRES] [--deposition G] [--slope-exponent N] [--reference-slope S] [--critical-slope S] [--knickpoint-slope S] [--waterfall-retreat R] [--headwall-retreat R] [--waterfall-min-q Q] [--land-exponent P] [--coast-slope A] [--rift-descent D] [--saddle-fill M] [--pond-time F] [--pond-hardness H] [--pond-share S] [--wave-retreat R] [--leeward-waves S] [--uplift U] [--flexure M] [--flexure-distance M] [--sea-shelf on|off] [--refine N] [--bundle DIR] [--structures on|off] [--profile] [--out DIR]
       --seed    random seed (default 1)
       --size    grid samples per side (default 1024)
@@ -58,6 +62,9 @@ func usage() -> Never {
       --gentle-roughness   amplitude ratio between its successive octaves (default 0.5)
       --channel-start      drainage area in m² where the detail start fading into a channel bed (default 1e5)
       --channel-full       drainage area in m² where the channel bed is smooth (default 1e7)
+      --crest-sharpen      share of the gap to the flanks' V that narrow steep crests are raised by when refining (default 1.3; 0 off)
+      --crest-tip --crest-max --crest-width FULL,NONE --crest-slope START,FULL   crest sharpening shape (defaults 2 m, 45 m, 200,450 m, 0.25,0.55)
+      --notch --notch-wavelength   RMS height and longest wavelength (m) of notches along sharpened crests (defaults 8, 200)
       --bundle             write the island bundle (tiled, mip-mapped maps for the runtime) to DIR
       --flexure-distance   distance inland in metres at which flexure reaches its full height (default 1500)
       --headwall-retreat   retreat of every face steeper than 0.6, m/yr at 3 m/yr rain; 0 disables (default 0)
@@ -73,11 +80,12 @@ func parsed<T>(_ value: T?) -> T {
     return value
 }
 
-/// Plant community weights plus moisture and exposure, as bundle channels.
-func vegetationChannels(_ v: Vegetation.Result) -> [(name: String, grid: Grid)] {
+/// Plant community weights plus moisture, exposure and bare-rock propensity, as bundle channels.
+func vegetationChannels(_ v: Vegetation.Result, hardness: Grid?) -> [(name: String, grid: Grid)] {
     var channels: [(name: String, grid: Grid)] = Vegetation.Community.allCases.map { (name: $0.channel, grid: v.weight($0)) }
     channels.append((name: "mai", grid: v.mai))
     channels.append((name: "exposure", grid: v.exposure))
+    channels.append((name: "rock", grid: Vegetation.rockPropensity(v, hardness: hardness)))
     return channels
 }
 
@@ -116,6 +124,19 @@ func parseRefine(_ flag: String, _ value: String) -> Bool {
     case "--roughness": refineParams.roughness = parsed(Double(value))
     case "--channel-start": refineParams.channelStart = parsed(Double(value))
     case "--channel-full": refineParams.channelFull = parsed(Double(value))
+    case "--crest-sharpen": refineParams.crestSharpen = parsed(Double(value))
+    case "--crest-tip": refineParams.crestTip = parsed(Double(value))
+    case "--crest-max": refineParams.crestMax = parsed(Double(value))
+    case "--crest-width":
+        let v = value.split(separator: ",").compactMap { Double($0) }
+        guard v.count == 2 else { usage() }
+        refineParams.crestWidth = (v[0], v[1])
+    case "--crest-slope":
+        let v = value.split(separator: ",").compactMap { Double($0) }
+        guard v.count == 2 else { usage() }
+        refineParams.crestSlope = (v[0], v[1])
+    case "--notch": refineParams.notchAmplitude = parsed(Double(value))
+    case "--notch-wavelength": refineParams.notchWavelength = parsed(Double(value))
     default: return false
     }
     return true
@@ -175,6 +196,89 @@ if args.first == "--shelf" {
             print("\(path): \(error)"); exit(1)
         }
     }
+    exit(0)
+}
+
+// Rock mode: adds the bare-rock propensity channel to existing bundles from their moisture,
+// exposure and (where they have it) hardness channels, without baking them again.
+if args.first == "--add-rock" {
+    args.removeFirst()
+    guard !args.isEmpty else { usage() }
+    for path in args {
+        do {
+            let bundle = try IslandBundle(url: URL(fileURLWithPath: path))
+            let mai = try bundle.grid("mai"), exposure = try bundle.grid("exposure")
+            let hardness = try? bundle.grid("hardness", level: (try bundle.channel("hardness")).size > 1024 ? 1 : 0)
+            let v = Vegetation.Result(weights: [], mai: mai, exposure: exposure)
+            try bundle.adding("rock", grid: Vegetation.rockPropensity(v, hardness: hardness))
+            print("\(path): added rock \(mai.width)² at \(mai.cellSize) m\(hardness == nil ? " (no hardness)" : "")")
+        } catch {
+            print("\(path): \(error)"); exit(1)
+        }
+    }
+    exit(0)
+}
+
+// Rock preview: where RockCover lays bare rock on a bundle's island (red over a hillshade), as
+// the runtime computes it, with the share of land it covers. Optionally a window X0,Y0,X1,Y1 (m).
+if args.first == "--rock-preview" {
+    args.removeFirst()
+    guard args.count >= 2 else { usage() }
+    let bundle = try IslandBundle(url: URL(fileURLWithPath: args.removeFirst()))
+    let out = URL(fileURLWithPath: args.removeFirst())
+    let channel = try bundle.channel("height")
+    let level = channel.size > 4096 ? 1 : 0
+    let h = try bundle.grid("height", level: level)
+    let full = try bundle.grid("height", level: 0)
+    let rock = try bundle.grid("rock")
+    let exposure = try? bundle.grid("exposure")
+    let domain = Double(channel.size) * channel.cellMetres
+    let window = args.first.map { $0.split(separator: ",").compactMap { Double($0) } } ?? [0, 0, domain, domain]
+    guard window.count == 4 else { usage() }
+    let sea = Float(bundle.manifest.seaLevel)
+    func bilinear(_ g: Grid, _ x: Double, _ y: Double) -> Double {
+        Double(g.sample(x: x / g.cellSize - 0.5, y: y / g.cellSize - 0.5))
+    }
+    let side = Swift.min(2048, Int(((window[2] - window[0]) / full.cellSize).rounded()))
+    let step = (window[2] - window[0]) / Double(side)
+    var view = Grid(width: side, height: side, cellSize: step)
+    var cover = view, crestBand = view
+    var land = 0.0, bare = 0.0, total = 0.0, banded = 0.0
+    for j in 0..<side {
+        for i in 0..<side {
+            let x = window[0] + (Double(i) + 0.5) * step, y = window[1] + (Double(j) + 0.5) * step
+            let z = bilinear(level == 0 ? h : full, x, y)
+            view[i, j] = Float(z)
+            guard z > Double(sea) else { continue }
+            let e = full.cellSize
+            let slope = hypot(bilinear(full, x + e, y) - bilinear(full, x - e, y), bilinear(full, x, y + e) - bilinear(full, x, y - e)) / (2 * e)
+            let crest = RockCover.knife(x: x, y: y, radius: RockCover.crestRadius) { bilinear(full, $0, $1) }
+            let p = Double(rock.sample(x: x / domain * Double(rock.width) - 0.5, y: y / domain * Double(rock.height) - 0.5))
+            let c = RockCover.cover(propensity: p, slope: slope, crest: crest)
+            cover[i, j] = Float(c)
+            let ex = exposure.map { Double($0.sample(x: x / domain * Double($0.width) - 0.5, y: y / domain * Double($0.height) - 0.5)) } ?? 0
+            let b = RockCover.crestBand(crest: crest, exposure: ex)
+            crestBand[i, j] = Float(b)
+            land += 1; total += c; banded += b; if c > 0.5 { bare += 1 }
+        }
+    }
+    var image = Preview.hillshade(view, seaLevel: sea)
+    for j in 0..<side {
+        for i in 0..<side {
+            let c = Double(cover[i, j]), b = 0.7 * Double(crestBand[i, j]) * (1 - c)
+            let o = ((side - 1 - j) * side + i) * 3
+            // The crest band's low cover in yellow-green, the rock in red over it.
+            image.rgb[o] = UInt8(Double(image.rgb[o]) * (1 - b) + 170 * b)
+            image.rgb[o + 1] = UInt8(Double(image.rgb[o + 1]) * (1 - b) + 220 * b)
+            image.rgb[o + 2] = UInt8(Double(image.rgb[o + 2]) * (1 - b) + 40 * b)
+            image.rgb[o] = UInt8(Swift.min(255, Double(image.rgb[o]) * (1 - c) + 230 * c))
+            image.rgb[o + 1] = UInt8(Double(image.rgb[o + 1]) * (1 - 0.8 * c))
+            image.rgb[o + 2] = UInt8(Double(image.rgb[o + 2]) * (1 - 0.8 * c))
+        }
+    }
+    try Preview.write(image, to: out)
+    print(String(format: "rock: mean cover %.4f of land, %.4f of land over half bare; crest band %.4f of land",
+                 total / Swift.max(land, 1), bare / Swift.max(land, 1), banded / Swift.max(land, 1)))
     exit(0)
 }
 
@@ -268,7 +372,7 @@ if args.first == "--import" {
                                                   clouds: clouds, vegetation: vegetation,
                                                   windDirection: params.climate.windDirection, seed: params.seed, out: outURL)
     }
-    let channels: [(name: String, grid: Grid)] = [("height", height), ("rain", rain)] + vegetationChannels(vegetation)
+    let channels: [(name: String, grid: Grid)] = [("height", height), ("rain", rain)] + vegetationChannels(vegetation, hardness: nil)
     let bundle = try IslandBundle.write(channels, seaLevel: Double(seaLevel),
                                         to: URL(fileURLWithPath: bundleDir, isDirectory: true))
     try StructureManifest(structures: importStructures).write(to: bundle.url.appendingPathComponent(StructureManifest.fileName))
@@ -475,7 +579,7 @@ if refineFactor > 1 {
     refineParams.seed = params.seed
     let refineStart = Date()
     let fine = Refine.refine(island.unshelved, drainageArea: island.drainageArea, seaLevel: sea, params: refineParams,
-                             seaFloor: island.height)
+                             seaFloor: island.height, hardness: island.hardness)
     print(String(format: "refined to %d² at %.1f m in %.1f s", fine.width, fine.cellSize, Date().timeIntervalSince(refineStart)))
     try Preview.writeRaw(fine, to: out.appendingPathComponent("height-fine.r32"))
     bundleHeight = fine
@@ -495,7 +599,7 @@ if let bundleDir {
         ("drainage", island.drainageArea),
         ("hardness", island.hardness),
         ("clouds-trades", clouds),
-    ] + vegetationChannels(vegetation)
+    ] + vegetationChannels(vegetation, hardness: island.hardness)
     let bundle = try IslandBundle.write(channels, seaLevel: Double(sea), to: URL(fileURLWithPath: bundleDir, isDirectory: true))
     try StructureManifest(structures: structures).write(to: bundle.url.appendingPathComponent(StructureManifest.fileName))
     let h = try bundle.channel("height")

@@ -1,4 +1,5 @@
 import Flora
+import IslandCore
 
 /// Metal source for the native trees (docs/flora.md §4–5, FloraRenderer): the GPU scatter
 /// that builds each frame's instances from a world-space hash grid and the biome weights,
@@ -102,17 +103,38 @@ float floraGround(constant TerrainParams &t, constant DetailParams &d, texture2d
     return h;
 }
 
+// Canopy trees and stand cards leave no more than this share standing in half-bare rock;
+// shrubs and the subcanopy root in its cracks.
+constant float kCanopyCracks = \(RockCover.canopyCracks), kShrubCracks = \(RockCover.shrubCracks);
+
+// Whether the ground at xy takes a plant on bare rock and the crest band (RockCover, on the
+// smooth surface under the fine detail, of slope `slope`): a hash `r` picks which plants give
+// way, all of them on bare rock and all but a few of them (kCanopyCracks, kShrubCracks)
+// where it is half rock. Canopy trees and stand cards also give way to the crest band
+// (RockCover.crestBand), where shrubs and the low cover grow instead. Six reads, so the
+// scatter makes this test only on plants in view (floraCandidate leaves it to its callers).
+// TerrainRenderer.trunks makes the same test on the CPU (TerrainHeights.baseSurface).
+bool floraRockTakes(constant TerrainParams &t, const device int *pages, texture2d_array<ushort, access::read> tiles,
+                    texture2d<float> rockMap, float2 xy, float slope, float r, bool canopy) {
+    float2 m = rockMaps(t, rockMap, xy);
+    float crest = crestKnife(t, pages, tiles, 0, xy, kCrestRadius);
+    if (canopy && r < crestBand(crest, m.y)) return false;
+    return !rockClears(rockCover(m.x, slope, crest), r, canopy ? kCanopyCracks : kShrubCracks);
+}
+
 // Whether the ground at xy takes a plant: above the sea and no steeper than `steepest` (tan).
 // Read on the smooth surface under the fine detail (baseSurface), the same wherever the
 // camera is. The drawn level's triangles changed with the plant's distance (finer close up,
 // coarser and morphing further out), and plants on ground near their steepest slope came
 // and went as the walker moved: whole trees popping in close by, mostly on the pali.
-// TerrainRenderer.trunks makes the same test on the CPU (TerrainHeights.baseSurface).
+// Its slope through `slope`, for floraRockTakes.
 bool floraGroundTakes(constant TerrainParams &t, const device int *pages, texture2d_array<ushort, access::read> tiles,
-                      float2 xy, float seaLevel, float steepest) {
+                      float2 xy, float seaLevel, float steepest, thread float &slope) {
     BaseSurface b = baseSurface(t, pages, tiles, xy);
-    return b.height >= seaLevel + 0.5 && length(b.gradient) <= steepest;
+    slope = length(b.gradient);
+    return b.height >= seaLevel + 0.5 && slope <= steepest;
 }
+
 
 // Picks index i with probability weights[i] / sum, for a uniform r in [0, 1).
 int floraPickCommunity(float4 w0, float4 w1, float4 w2, float r) {
@@ -187,8 +209,9 @@ bool floraPick(constant FloraParams &f, texture2d<float> biome0, texture2d<float
 bool floraCandidate(constant Uniforms &u, constant FloraParams &f, constant TerrainParams &t,
                     constant DetailParams &d, const device int *pages, texture2d_array<ushort, access::read> tiles,
                     texture2d_array<float, access::read> detail, texture2d<float> biome0, texture2d<float> biome1,
-                    texture2d<float> biome2, const device uchar *structures, bool canopy, int2 cell, float range,
-                    thread FloraInstance &inst, thread int &plantOut, thread int &variantOut) {
+                    texture2d<float> biome2, texture2d<float> rockMap, const device uchar *structures, bool canopy,
+                    int2 cell, float range, thread FloraInstance &inst, thread int &plantOut, thread int &variantOut,
+                    thread float2 &rockTest) {
     uint h;
     float2 xy = floraCellPosition(f, canopy, cell, h);
     float2 rel = xy - u.cameraPosition.xy;
@@ -198,7 +221,10 @@ bool floraCandidate(constant Uniforms &u, constant FloraParams &f, constant Terr
     if (!floraPick(f, biome0, biome1, biome2, structures, canopy, xy, h, plant, height)) return false;
     float4 info = f.plant[plant];
 
-    if (!floraGroundTakes(t, pages, tiles, xy, f.lods.z, info.w)) return false;
+    float slope;
+    if (!floraGroundTakes(t, pages, tiles, xy, f.lods.z, info.w, slope)) return false;
+    // The rock's test (floraRockTakes) is the caller's, once the plant is in view.
+    rockTest = float2(slope, floraRandom(h, 12));
     float2 gradient;
     // Standing on the terrain level drawn at this distance: the CDLOD rings go by 3D distance
     // from the camera to the ground, so the height above it counts (a coarse level's height
@@ -336,6 +362,7 @@ kernel void floraScatter(constant Uniforms &u [[buffer(0)]],
                          texture2d<float> biome0 [[texture(2)]],
                          texture2d<float> biome1 [[texture(3)]],
                          texture2d<float> biome2 [[texture(4)]],
+                         texture2d<float> rockMap [[texture(7)]],
                          uint2 gid [[thread_position_in_grid]]) {
     bool canopy = layer == 0;
     int side = int(canopy ? f.counts.x : f.counts.y);
@@ -346,8 +373,9 @@ kernel void floraScatter(constant Uniforms &u [[buffer(0)]],
     int plant, variant;
     // Looked at a little past the range, so plants leaving it can fade out.
     float reach = range * (1.0 + 2.0 * kLodHysteresis);
-    if (!floraCandidate(u, f, t, d, pages, tiles, detail, biome0, biome1, biome2, structures, canopy, cell, reach,
-                        inst, plant, variant)) return;
+    float2 rockTest;
+    if (!floraCandidate(u, f, t, d, pages, tiles, detail, biome0, biome1, biome2, rockMap, structures, canopy, cell, reach,
+                        inst, plant, variant, rockTest)) return;
     float height = inst.height;
 
     // Frustum test on a sphere round the plant. Plants out of view keep their state
@@ -359,6 +387,7 @@ kernel void floraScatter(constant Uniforms &u [[buffer(0)]],
     }
     // Hidden behind nearer trees or terrain last frame: like out of view.
     if (floraOccluded(hzbInfo, hzb, centre + u.cameraPosition, radius)) return;
+    if (!floraRockTakes(t, pages, tiles, rockMap, inst.position.xy, rockTest.x, rockTest.y, canopy)) return;
     // LOD boundaries by distance, pushed out for big plants (screen-size bias).
     float dist = length(centre);
     float bias = sqrt(clamp(height / 12.0, 0.4, 2.0));
@@ -497,6 +526,7 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
                          texture2d<float> biome0 [[texture(2)]],
                          texture2d<float> biome1 [[texture(3)]],
                          texture2d<float> biome2 [[texture(4)]],
+                         texture2d<float> rockMap [[texture(7)]],
                          uint2 gid [[thread_position_in_grid]]) {
     bool canopy = layer == 0;
     int side = int(canopy ? s.extent.x : s.extent.y);
@@ -504,8 +534,9 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
     int2 cell = int2(canopy ? s.origins.xy : s.origins.zw) + int2(gid);
     FloraInstance inst;
     int plant, variant;
-    if (!floraCandidate(u, f, t, d, pages, tiles, detail, biome0, biome1, biome2, structures, canopy, cell,
-                        canopy ? s.extent.z : s.extent.w, inst, plant, variant)) return;
+    float2 rockTest;
+    if (!floraCandidate(u, f, t, d, pages, tiles, detail, biome0, biome1, biome2, rockMap, structures, canopy, cell,
+                        canopy ? s.extent.z : s.extent.w, inst, plant, variant, rockTest)) return;
     float3 centre = float3(inst.position) + float3(0.0, 0.0, 0.55 * inst.height) - u.cameraPosition;
     float radius = 0.65 * inst.height + 1.0;
     uint capacity = uint(f.counts.z);
@@ -521,6 +552,11 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
         float z = dot(k.z.xyz, centre) + k.z.w;
         float deep = radius / k.info.y;
         if (abs(x) > 1.0 + across || abs(y) > 1.0 + across || z < -deep || z > 1.0 + deep) continue;
+        // The rock's test once the plant falls in some cascade.
+        if (rockTest.y >= 0.0) {
+            if (!floraRockTakes(t, pages, tiles, rockMap, inst.position.xy, rockTest.x, rockTest.y, canopy)) return;
+            rockTest.y = -1.0;
+        }
         int fine, coarse;
         float p = floraCasterLods(dist, c, fine, coarse);
         if (plant >= kFloraImpostorPlants) { fine = min(fine, 1); coarse = min(coarse, 1); }
@@ -1344,6 +1380,7 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
                          texture2d<float> biome0 [[texture(2)]],
                          texture2d<float> biome1 [[texture(3)]],
                          texture2d<float> biome2 [[texture(4)]],
+                         texture2d<float> rockMap [[texture(7)]],
                          texture2d<float> hzb [[texture(5)]],
                          uint2 gid [[thread_position_in_grid]]) {
     int side = int(pp.grid.z);
@@ -1399,7 +1436,8 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
     float2 gradient;
     float ground = floraGround(t, d, detail, pages, tiles, xy, length(rel), gradient);
     // Walls steeper than 40° are the canopy shading's: a card there stands off the slope.
-    if (!floraGroundTakes(t, pages, tiles, xy, f.lods.z, 0.84)) return;
+    float slope;
+    if (!floraGroundTakes(t, pages, tiles, xy, f.lods.z, 0.84, slope)) return;
 
     FloraInstance inst;
     float scale = 0.85 + 0.3 * floraRandom(h, 4);
@@ -1417,6 +1455,7 @@ kernel void floraPatches(constant Uniforms &u [[buffer(0)]],
         if (dot(f.planes[i].xyz, centre) + f.planes[i].w < -radius) return;
     }
     if (floraOccluded(hzbInfo, hzb, centre + u.cameraPosition, radius)) return;
+    if (!floraRockTakes(t, pages, tiles, rockMap, xy, slope, floraRandom(h, 13), true)) return;
     // Seen, a coarser card spans more ground: none where any of it is sea, nor where much
     // of it is wall (the pali keep their mat). It follows a plane through the ground across
     // it, tilting along the screen (floraPatchVertex); what it cannot follow it is not drawn
