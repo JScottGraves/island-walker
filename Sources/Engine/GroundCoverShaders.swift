@@ -554,7 +554,10 @@ kernel void coverCull(constant Uniforms &u [[buffer(0)]],
     if (rank >= threshold) return;
     float grow = max(smoothstep(0.0, 1.0, (threshold - rank) / kCoverGrowBand), 0.01);
     float height = mix(sa.x, sa.y, saturate(s.a.z - 0.5)) * s.a.z * mix(1.0, 0.65, far) * grow;
-    float rough = levelHeight(t, pages, tiles, min(2, t.levels - 1), s.a.xy);
+    // The 10 m data, not a coarser level's: on a rounded hilltop those lie metres below the
+    // ground drawn, and the blades close by, near the frustum's floor, fell out of view (a
+    // bare ring round the walker). The same four reads either way.
+    float rough = levelHeight(t, pages, tiles, 0, s.a.xy);
     float3 centre = float3(s.a.xy, rough + 0.5 * height) - u.cameraPosition;
     float radius = height + 0.5;
     for (int i = 0; i < 6; i++) {
