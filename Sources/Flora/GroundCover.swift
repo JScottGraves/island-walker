@@ -88,6 +88,10 @@ public enum GroundCover {
         Community(channel: "biome-montane", species: .uki, density: 30, patchiness: 0.4, cover: 0.3),
     ]
 
+    /// The community whose cover the crest band grows (RockCover.crestBand): the cloud
+    /// shrubland's ʻuki tussocks, as on the windswept summits.
+    public static let crestCommunity = communities.firstIndex { $0.channel == "biome-cloud-shrubland" }!
+
     /// The cover past the blades (terrainFragment's coverFarLayer): how much of the ground
     /// the grasses hide, worked out from the blades' own size and density so the layer carries
     /// on what they show where they end. Seen from above a community hides its `cover`; seen
@@ -400,6 +404,8 @@ public enum GroundCover {
         constant float3 kCoverTip[\(n)] = { \(tips.joined(separator: ", ")) };
         constant float3 kCoverRoot[\(n)] = { \(roots.joined(separator: ", ")) };
         constant float4 kCoverCommunity[\(communities.count)] = { \(c.joined(separator: ", ")) };  // species, blades/m², patchiness, cover
+        constant int kCoverCrestIndex = \(crestCommunity);  // the crest band's community (crestCommunity)
+        constant float4 kCoverCrestCommunity = \(c[crestCommunity]);
         constant float kCoverTile = \(f(tileSize));
         constant int kCoverGrid = \(tileGrid);
         constant float kCoverFarPerBlade[\(n)] = { \(perBlade.joined(separator: ", ")) };  // far layer: λ per blade/m² (GroundCover.Far)

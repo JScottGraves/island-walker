@@ -118,7 +118,7 @@ final class TreeTrunkTests: XCTestCase {
                                 seed: 7, domain: domain, seaLevel: 0)
         var found: [TreeTrunks.Trunk] = []
         for k in 0..<20 {
-            found += trunks.trunks(x: 300 + Double(k) * 150, y: 1700, radius: 10, ground: { _, _ in (50, 0) })
+            found += trunks.trunks(x: 300 + Double(k) * 150, y: 1700, radius: 10, ground: { _, _ in (50, 0, 0, 0) })
         }
         XCTAssertFalse(found.isEmpty)
         for t in found {
@@ -127,6 +127,25 @@ final class TreeTrunkTests: XCTestCase {
             XCTAssertLessThan(t.radius, 0.8)
         }
         // In the sea, none.
-        XCTAssertTrue(trunks.trunks(x: 1000, y: 1700, radius: 10, ground: { _, _ in (-2, 0) }).isEmpty)
+        XCTAssertTrue(trunks.trunks(x: 1000, y: 1700, radius: 10, ground: { _, _ in (-2, 0, 0, 0) }).isEmpty)
+    }
+
+    /// None on bare rock; on the crest band only the shrubs' (floraGroundTakes).
+    func testTrunksGiveWayToRockAndTheCrestBand() {
+        let domain = 4000.0
+        let trunks = TreeTrunks(maps: Self.maps(side: 96, domain: domain), structures: StructureLookup(structures: [], upkeep: 0),
+                                seed: 7, domain: domain, seaLevel: 0)
+        func all(_ rock: Double, _ band: Double) -> [TreeTrunks.Trunk] {
+            (0..<40).flatMap { k in
+                trunks.trunks(x: 200 + Double(k) * 90, y: 1700, radius: 12, ground: { _, _ in (50, 0, rock, band) })
+            }
+        }
+        let open = all(0, 0)
+        XCTAssertTrue(all(1, 0).isEmpty, "bare rock")
+        let crest = all(0, 1)
+        XCTAssertFalse(crest.isEmpty)
+        XCTAssertLessThan(crest.count, open.count)
+        // What stands on the band (the shrub layer) stood there anyway.
+        for t in crest { XCTAssertTrue(open.contains(t)) }
     }
 }

@@ -59,6 +59,7 @@ kernel void clusterGenerate(const device uint *generate [[buffer(1)]],
                             texture2d<float> w1 [[texture(2)]],
                             texture2d<float> w2 [[texture(3)]],
                             texture2d<float> canopyCover [[texture(4)]],
+                            texture2d<float> rockMap [[texture(10)]],
                             const device uchar *structures [[buffer(20)]],
                             uint3 gid [[thread_position_in_grid]]) {
     if (gid.z >= uint(cp.counts.w) || gid.x >= uint(kClusterGrid) || gid.y >= uint(kClusterGrid)) return;
@@ -70,6 +71,13 @@ kernel void clusterGenerate(const device uint *generate [[buffer(1)]],
     float2 p = (float2(cell) + float2(floraRandom(h, 0), floraRandom(h, 1))) * step;
     StructureSample built = structureAt(structures, p);
     if (built.plants == kPlantsNone) return;
+    // Bare rock and the crest band (RockCover) as the blades have them (coverGenerate).
+    float crest = 0.0;
+    if (built.structure < 0) {
+        float2 rock = groundRock(t, pages, tiles, rockMap, baseSurface(t, pages, tiles, p), p);
+        if (rockClears(rock.x, floraRandom(h, 8), kCoverCracks)) return;
+        crest = rock.y;
+    }
     float lawn = structureMownShare(built, p);
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
     float2 uv = p / t.domainSize;
@@ -82,7 +90,17 @@ kernel void clusterGenerate(const device uint *generate [[buffer(1)]],
     float aboveSea = levelHeight(t, pages, tiles, 0, p) - f.lods.z;
     // Seen from a little way up (cos 0.3): the patches still show, and a cluster stands for
     // its share of grass.
-    CoverLayer c = coverFarLayer(p, w0.sample(linear, uv, level(0)), w1.sample(linear, uv, level(0)), w2.sample(linear, uv, level(0)),
+    float4 a = w0.sample(linear, uv, level(0)), b = w1.sample(linear, uv, level(0)), cw = w2.sample(linear, uv, level(0));
+    float toCrest = crest * (1.0 - a.w);
+    if (toCrest > 0.0) {
+        // The crest band's ʻuki (kCoverCrestCommunity) in place of the forest's cover.
+        float total = dot(a, 1.0) + dot(b, 1.0) + dot(cw.xyz, float3(1.0));
+        a *= 1.0 - toCrest; b *= 1.0 - toCrest; cw *= 1.0 - toCrest;
+        int k = kCoverCrestIndex;
+        float add = toCrest * total;
+        if (k < 4) a[k] += add; else if (k < 8) b[k - 4] += add; else cw[k - 8] += add;
+    }
+    CoverLayer c = coverFarLayer(p, a, b, cw,
                                  lawn, built.structure >= 0 ? built.upkeep : grassUpkeep, grass, length(grad), shade, aboveSea, 0.3, 0.0);
     if (floraRandom(h, 2) >= saturate(1.6 * c.cover) * cp.extra.y) return;
     uint index = atomic_fetch_add_explicit(&slotCounts[slot], 1u, memory_order_relaxed);

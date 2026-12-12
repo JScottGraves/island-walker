@@ -104,6 +104,12 @@ public enum Vegetation {
         /// Wind exposure of crests in 0...1.
         public var exposure: Grid
 
+        public init(weights: [Grid], mai: Grid, exposure: Grid) {
+            self.weights = weights
+            self.mai = mai
+            self.exposure = exposure
+        }
+
         public func weight(_ c: Community) -> Grid { weights[c.rawValue] }
 
         /// Share of land area per community.
@@ -220,6 +226,26 @@ public enum Vegetation {
             }
         }
         return Result(weights: weights, mai: mai, exposure: exposure)
+    }
+
+    /// Bare-rock propensity (`RockCover.propensity`) on the result's grid: from its moisture and
+    /// exposure, and from `hardness` where the island has one (a generated island; sampled by
+    /// position if it is on another grid).
+    public static func rockPropensity(_ v: Result, hardness: Grid?) -> Grid {
+        var out = v.mai
+        let w = out.width, rows = out.height
+        for y in 0..<rows {
+            for x in 0..<w {
+                let i = y * w + x
+                let hard = hardness.map { g -> Double in
+                    Double(g.sample(x: (Double(x) + 0.5) * Double(g.width) / Double(w) - 0.5,
+                                    y: (Double(y) + 0.5) * Double(g.height) / Double(rows) - 0.5))
+                }
+                out.values[i] = Float(RockCover.propensity(mai: Double(v.mai.values[i]), exposure: Double(v.exposure.values[i]),
+                                                           hardness: hard))
+            }
+        }
+        return out
     }
 
     /// `rain` resampled onto `height`'s grid, carried downwind with an exponential kernel

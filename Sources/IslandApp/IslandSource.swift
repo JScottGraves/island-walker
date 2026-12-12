@@ -61,7 +61,7 @@ enum IslandSource {
         let domain = (try? bundle.channel("height")).map { Double($0.size) * $0.cellMetres } ?? 0
         let canopy = domain > 0 ? Look.canopyMap(weights: weights, domain: domain) : nil
         let communities = Look.communities.compactMap { weights[$0.channel] }
-        return DetailMaps(rain: map("rain"), drainage: map("drainage"), hardness: map("hardness"), canopy: canopy,
+        return DetailMaps(rain: map("rain"), drainage: map("drainage"), hardness: map("hardness"), rock: map("rock"), exposure: map("exposure"), canopy: canopy,
                           communities: communities.count == Look.communities.count ? communities : [])
     }
 

@@ -28,8 +28,9 @@ public final class TerrainRenderer {
         var pad: Int32 = 0
     }
 
-    /// One baked vertex (TerrainShaders' BakedVertex): two heights, two slopes, four halves.
-    static let bakedVertexBytes = 32
+    /// One baked vertex (TerrainShaders' BakedVertex): two heights, two slopes, six halves
+    /// (padded to 8 bytes).
+    static let bakedVertexBytes = 40
     /// Vertices per slot of the pool: a full node's grid.
     static let vertexSlot = (nodeQuads + 1) * (nodeQuads + 1)
     /// Slots the pool starts with: a long view draws about 100 nodes, so this keeps those
@@ -245,6 +246,12 @@ public final class TerrainRenderer {
     let walkerShadows: WalkerShadowCaster?
     /// The scattered trees' trunks on the CPU, for the walker (nil without scattered trees).
     public let treeTrunks: TreeTrunks?
+    /// The bake's bare-rock propensity (DetailMaps.rock) for the trunks' rock test, and the
+    /// terrain's width in metres.
+    let rockPropensity: Grid?
+    /// Crest exposure on the propensity's grid, as the GPU reads it (TerrainDetail.rockExposure).
+    let rockExposure: Grid?
+    let terrainDomain: Double
     /// Grasses and sedges near the walker (nil with `--cover off` or without community maps).
     let groundCover: GroundCoverRenderer?
     /// The sea: FFT waves on a clipmap out to the horizon, over the terrain's sea floor.
@@ -541,6 +548,9 @@ public final class TerrainRenderer {
                                 seed: TerrainDetail.seed(of: overview), seaLevel: terrain.seaLevel,
                                 domainSize: Float(terrain.domainMetres), structures: structureBuffer)
             : nil
+        rockPropensity = detailMaps?.rock
+        rockExposure = detailMaps.flatMap { TerrainDetail.rockExposure($0) }
+        terrainDomain = terrain.domainMetres
         if let floraMaps, !floraSpecimens {
             treeTrunks = TreeTrunks(maps: floraMaps, structures: structureMap, seed: TerrainDetail.seed(of: overview),
                                     domain: terrain.domainMetres, seaLevel: terrain.seaLevel)
@@ -762,7 +772,16 @@ public final class TerrainRenderer {
             // The surface the scatter tests the ground on (floraGroundTakes), the same however
             // far the camera is.
             let base = self.heights.baseSurface(x: px, y: py)
-            return (base.height, simd_length(base.gradient))
+            let slope = simd_length(base.gradient)
+            func sample(_ g: Grid?, fallback: Float) -> Double {
+                guard let g else { return Double(fallback) }
+                return Double(g.sample(x: px / self.terrainDomain * Double(g.width) - 0.5, y: py / self.terrainDomain * Double(g.height) - 0.5))
+            }
+            let crest = RockCover.knife(x: px, y: py, radius: RockCover.crestRadius) { self.heights.height(x: $0, y: $1) }
+            let rock = RockCover.cover(propensity: sample(self.rockPropensity, fallback: TerrainDetail.rockFallback),
+                                       slope: slope, crest: crest)
+            let band = RockCover.crestBand(crest: crest, exposure: sample(self.rockExposure, fallback: 0))
+            return (base.height, slope, rock, band)
         } ?? []
     }
 
@@ -1324,6 +1343,7 @@ public final class TerrainRenderer {
         enc.setTexture(streamer.tiles, index: 0)
         enc.setTexture(skyVisibility, index: 1)
         enc.setTexture(detail.texture, index: 2)
+        enc.setTexture(detail.rockMap, index: 3)
         let row = TerrainRenderer.nodeQuads + 1
         enc.dispatchThreads(MTLSize(width: row, height: row, depth: plan.bake.count),
                             threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))

@@ -1049,6 +1049,7 @@ final class FloraRenderer {
         enc.setTexture(tiles, index: 0)
         enc.setTexture(detail.texture, index: 1)
         enc.setTextures(biomes, range: 2..<5)
+        enc.setTexture(detail.rockMap, index: 7)
         let group = MTLSize(width: 8, height: 8, depth: 1)
         for layer in 0..<2 {
             var l = UInt32(layer)
@@ -1153,6 +1154,7 @@ final class FloraRenderer {
         enc.setTexture(tiles, index: 0)
         enc.setTexture(detail.texture, index: 1)
         enc.setTextures(biomes, range: 2..<5)
+        enc.setTexture(detail.rockMap, index: 7)
         let group = MTLSize(width: 8, height: 8, depth: 1)
         for layer in 0..<2 {
             var l = UInt32(layer)

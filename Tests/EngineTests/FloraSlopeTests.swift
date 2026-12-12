@@ -1,4 +1,5 @@
 import Metal
+import simd
 import XCTest
 import Flora
 import IslandCore
@@ -24,12 +25,15 @@ final class FloraSlopeTests: XCTestCase {
                            texture2d<float> biome0 [[texture(2)]],
                            texture2d<float> biome1 [[texture(3)]],
                            texture2d<float> biome2 [[texture(4)]],
+                           texture2d<float> rockMap [[texture(5)]],
                            uint2 gid [[thread_position_in_grid]]) {
         if (int(gid.x) >= grid.w || int(gid.y) >= grid.w) return;
         FloraInstance inst;
         int plant = -1, variant = 0;
-        bool grows = floraCandidate(u, f, t, d, pages, tiles, detail, biome0, biome1, biome2, structures, grid.z == 0,
-                                    grid.xy + int2(gid), 1e5, inst, plant, variant);
+        float2 rockTest;
+        bool grows = floraCandidate(u, f, t, d, pages, tiles, detail, biome0, biome1, biome2, rockMap, structures, grid.z == 0,
+                                    grid.xy + int2(gid), 1e5, inst, plant, variant, rockTest)
+            && floraRockTakes(t, pages, tiles, rockMap, inst.position.xy, rockTest.x, rockTest.y, grid.z == 0);
         out[gid.y * uint(grid.w) + gid.x] = float4(grows ? float(plant) : -1.0, grows ? inst.position.z : 0.0, 0.0, 0.0);
     }
 
@@ -42,7 +46,47 @@ final class FloraSlopeTests: XCTestCase {
         BaseSurface b = baseSurface(t, pages, tiles, points[i]);
         out[i] = float4(b.height, b.gradient, 0.0);
     }
+
+    kernel void rockProbe(constant TerrainParams &t [[buffer(2)]],
+                          const device int *pages [[buffer(4)]],
+                          device float4 *out [[buffer(5)]],
+                          constant float2 *points [[buffer(6)]],
+                          texture2d_array<ushort, access::read> tiles [[texture(0)]],
+                          texture2d<float> rockMap [[texture(1)]],
+                          uint i [[thread_position_in_grid]]) {
+        BaseSurface b = baseSurface(t, pages, tiles, points[i]);
+        out[i] = float4(groundRock(t, pages, tiles, rockMap, b, points[i]), length(b.gradient),
+                        crestKnife(t, pages, tiles, 0, points[i], kCrestRadius));
+    }
     """
+
+    /// A rock map (TerrainDetail's maps[3]): propensity rising east, exposure rising north.
+    static let rockSide = 16
+    static func rockValues() -> (propensity: Grid, exposure: Grid) {
+        var p = Grid(width: rockSide, height: rockSide, cellSize: cell * Double(side) / Double(rockSide))
+        var e = p
+        for j in 0..<rockSide {
+            for i in 0..<rockSide {
+                p[i, j] = Float(0.2 + 0.7 * Double(i) / Double(rockSide - 1))
+                e[i, j] = Float(0.8 * Double(j) / Double(rockSide - 1))
+            }
+        }
+        return (p, e)
+    }
+
+    static func rockTexture(device: MTLDevice) throws -> MTLTexture {
+        let (p, e) = rockValues()
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Float, width: rockSide, height: rockSide, mipmapped: false)
+        d.storageMode = .shared
+        let tex = try XCTUnwrap(device.makeTexture(descriptor: d))
+        var values = [Float]()
+        for k in 0..<p.count { values += [p.values[k], e.values[k]] }
+        values.withUnsafeBytes {
+            tex.replace(region: MTLRegionMake2D(0, 0, rockSide, rockSide), mipmapLevel: 0, withBytes: $0.baseAddress!,
+                        bytesPerRow: rockSide * 8)
+        }
+        return tex
+    }
 
     static let cell = 10.0, side = 128, tileSize = 64
     static let offset: Float = -100, scale: Float = 0.05
@@ -126,6 +170,7 @@ final class FloraSlopeTests: XCTestCase {
                                              options: MTLCompileOptions())
         let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "slopeProbe")))
         let biomes = try FloraRenderer.biomeTextures(device: device, maps: maps)
+        let rock = try Self.rockTexture(device: device)
         let structureBuffer = try lookup.makeBuffer(device: device)
         var params = [SIMD4<Float>](repeating: .zero, count: 6)
         params.append(SIMD4(Float(Communities.canopyCell), Float(Communities.shrubCell), 0, 0))
@@ -162,6 +207,7 @@ final class FloraSlopeTests: XCTestCase {
             enc.setTexture(terrain.tiles, index: 0)
             enc.setTexture(terrain.detail, index: 1)
             enc.setTextures(biomes, range: 2..<5)
+            enc.setTexture(rock, index: 5)
             enc.dispatchThreads(MTLSize(width: Int(n), height: Int(n), depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
             enc.endEncoding()
@@ -298,5 +344,67 @@ final class FloraSlopeTests: XCTestCase {
             XCTAssertEqual(cpu.gradient.x, Double(gpu[k].y), accuracy: 1e-3, "x slope at \(p)")
             XCTAssertEqual(cpu.gradient.y, Double(gpu[k].z), accuracy: 1e-3, "y slope at \(p)")
         }
+    }
+
+    /// The walker's trunks give way to rock and the crest band as the scatter's plants do:
+    /// RockCover's cover, crest band and knife on the CPU against the shader's groundRock.
+    func testCPURockMatchesTheShaders() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        var terrain = try Self.terrain(device: device)
+        let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + Self.probeSource,
+                                             options: MTLCompileOptions())
+        let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "rockProbe")))
+        let rock = try Self.rockTexture(device: device)
+        var rng = SplitMix64(seed: 9)
+        let points = (0..<2000).map { _ in SIMD2<Float>(Float(60 + 1160 * rng.unit()), Float(60 + 1160 * rng.unit())) }
+        let pointBuffer = try XCTUnwrap(device.makeBuffer(bytes: points, length: points.count * 8, options: .storageModeShared))
+        let out = try XCTUnwrap(device.makeBuffer(length: points.count * 16, options: .storageModeShared))
+        let cmd = try XCTUnwrap(device.makeCommandQueue()?.makeCommandBuffer())
+        let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+        enc.setComputePipelineState(pipeline)
+        enc.setBytes(&terrain.params, length: MemoryLayout<TerrainRenderer.TerrainParams>.stride, index: 2)
+        enc.setBuffer(terrain.pages, offset: 0, index: 4)
+        enc.setBuffer(out, offset: 0, index: 5)
+        enc.setBuffer(pointBuffer, offset: 0, index: 6)
+        enc.setTexture(terrain.tiles, index: 0)
+        enc.setTexture(rock, index: 1)
+        enc.dispatchThreads(MTLSize(width: points.count, height: 1, depth: 1),
+                            threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        let gpu = out.contents().bindMemory(to: SIMD4<Float>.self, capacity: points.count)
+        let side = Self.side, level0 = terrain.level0, domain = Self.cell * Double(side)
+        // levelHeight: bilinear on the level-0 samples, which sit at cell centres.
+        func height(_ x: Double, _ y: Double) -> Double {
+            let fx = x / Self.cell - 0.5, fy = y / Self.cell - 0.5
+            let i = Int(fx.rounded(.down)), j = Int(fy.rounded(.down))
+            let tx = fx - Double(i), ty = fy - Double(j)
+            func at(_ a: Int, _ b: Int) -> Double {
+                Double(level0[Swift.min(Swift.max(b, 0), side - 1) * side + Swift.min(Swift.max(a, 0), side - 1)])
+            }
+            return (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - ty) + (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * ty
+        }
+        let (propensity, exposure) = Self.rockValues()
+        var rocky = 0, banded = 0
+        for (k, p) in points.enumerated() {
+            let x = Double(p.x), y = Double(p.y)
+            let base = TerrainHeights.baseSurface(x: x, y: y, cellMetres: Self.cell) { i, j in
+                level0[Swift.min(Swift.max(j, 0), side - 1) * side + Swift.min(Swift.max(i, 0), side - 1)]
+            }
+            let crest = RockCover.knife(x: x, y: y, radius: RockCover.crestRadius, height: height)
+            func sample(_ g: Grid) -> Double {
+                Double(g.sample(x: x / domain * Double(g.width) - 0.5, y: y / domain * Double(g.height) - 0.5))
+            }
+            let cover = RockCover.cover(propensity: sample(propensity), slope: simd_length(base.gradient), crest: crest)
+            let band = RockCover.crestBand(crest: crest, exposure: sample(exposure))
+            XCTAssertEqual(crest, Double(gpu[k].w), accuracy: 2e-3, "crest at \(p)")
+            XCTAssertEqual(cover, Double(gpu[k].x), accuracy: 0.02, "rock at \(p)")
+            XCTAssertEqual(band, Double(gpu[k].y), accuracy: 0.02, "crest band at \(p)")
+            if cover > 0.1 { rocky += 1 }
+            if band > 0.1 { banded += 1 }
+        }
+        XCTAssertGreaterThan(rocky, 100, "the steep ground shows rock")
+        XCTAssertGreaterThan(banded, 100, "the exposed ground is crest band")
     }
 }
