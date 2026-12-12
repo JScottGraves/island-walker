@@ -88,4 +88,24 @@ final class RockCoverTests: XCTestCase {
         let half = (0..<n).filter { !RockCover.clears(rock: 0, band: 0.5, r: (Double($0) + 0.5) / Double(n), canopy: true) }.count
         XCTAssertEqual(Double(half) / Double(n), 0.5, accuracy: 0.01)
     }
+
+    /// Grass and sedge give way only where the ground shows mostly rock: on a crest whose
+    /// ground texture is still mostly green the blades stay, as the far grass beyond them does
+    /// (the same share thins both), so no bare ring opens round the walker.
+    func testGrassStaysUntilTheGroundIsMostlyRock() {
+        XCTAssertEqual(RockCover.grassCleared(rock: 0), 0)
+        XCTAssertEqual(RockCover.grassCleared(rock: 0.4), 0, "mostly green ground keeps all its grass")
+        XCTAssertLessThan(RockCover.grassCleared(rock: 0.6), 0.25)
+        XCTAssertEqual(RockCover.grassCleared(rock: 1), 1, "bare rock has none")
+        var last = 0.0
+        for r in stride(from: 0.0, through: 1, by: 0.05) {
+            let c = RockCover.grassCleared(rock: r)
+            XCTAssertGreaterThanOrEqual(c, last)
+            last = c
+            // Never more than the shrubs give way.
+            let n = 2000
+            let shrubsCleared = Double((0..<n).filter { RockCover.clears(rock: r, r: (Double($0) + 0.5) / Double(n), cracks: RockCover.shrubCracks) }.count) / Double(n)
+            XCTAssertLessThanOrEqual(c, shrubsCleared + 0.01, "at rock \(r)")
+        }
+    }
 }
