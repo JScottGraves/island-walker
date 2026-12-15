@@ -126,6 +126,7 @@ final class IslandGenTests: XCTestCase {
         let area = Realism.drainageArea(coarse, seaLevel: 0)
         var p = Refine.Params()
         p.factor = 8
+        p.shoreSmoothing = 0  // reshapes the low shore (testRefineSmoothsTheCoastline)
         let plain = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p)
         let fine = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p, seaFloor: shelved)
         var shallow = 0, sea = 0
@@ -143,6 +144,55 @@ final class IslandGenTests: XCTestCase {
         let x = 8 * 8 - Int(300 / fine.cellSize), y = 8 * 8
         XCTAssertLessThan(fine[x, y], -4)
         XCTAssertGreaterThan(fine[x, y], -15)
+    }
+
+    /// A coast running at a slant across the 78 m grid: the bilinear waterline zigzags cell by
+    /// cell (a sawtooth of 78 m teeth seen from above); the smoothed shore runs straight, keeps
+    /// its place, and climbs out of the sea as a gentle beach.
+    func testRefineSmoothsTheCoastline() {
+        // Land east of a line 0.35 cells east per cell north, rising 2 m per 100 m; sea 20 m deep.
+        let n = 48
+        var coarse = Grid(width: n, height: n, cellSize: 78.125)
+        for y in 0..<n {
+            for x in 0..<n {
+                let d = (Double(x) - 12 - 0.35 * Double(y)) * 78.125
+                coarse[x, y] = d > 0 ? Float(1 + d * 0.02) : -20
+            }
+        }
+        let area = Realism.drainageArea(coarse, seaLevel: 0)
+        var p = Refine.Params()
+        p.factor = 8
+        p.detail = 0
+        p.gentle = 0
+        p.crestSharpen = 0
+        p.shoreWander = 0
+        var raw = p
+        raw.shoreSmoothing = 0
+        let jagged = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: raw, seaFloor: coarse)
+        let smooth = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p, seaFloor: coarse)
+        // Waterline per fine row (first land cell from the west) against a fitted straight line,
+        // away from the grid's edges.
+        func waterline(_ g: Grid) -> (rms: Double, mean: Double) {
+            var xs: [Double] = [], ys: [Double] = []
+            for y in (8 * 8)..<(g.height - 8 * 8) {
+                guard let x = (0..<g.width).first(where: { g[$0, y] > 0 }) else { continue }
+                xs.append(Double(x)); ys.append(Double(y))
+            }
+            let m = Double(xs.count)
+            let my = ys.reduce(0, +) / m, mx = xs.reduce(0, +) / m
+            let slope = zip(xs, ys).map { ($1 - my) * ($0 - mx) }.reduce(0, +) / ys.map { ($0 - my) * ($0 - my) }.reduce(0, +)
+            let rms = (zip(xs, ys).map { x, y in let e = x - (mx + slope * (y - my)); return e * e }.reduce(0, +) / m).squareRoot()
+            return (rms * g.cellSize, mx * g.cellSize)
+        }
+        let before = waterline(jagged), after = waterline(smooth)
+        XCTAssertGreaterThan(before.rms, 8, "the bilinear coast zigzags")
+        XCTAssertLessThan(after.rms, 3, "the smoothed coast runs straight")
+        XCTAssertEqual(after.mean, before.mean, accuracy: 30, "and stays where it was")
+        // A beach: 50 m inland of the waterline about 1.5 m up (beachSlope 0.03).
+        let y = n * 8 / 2
+        let x0 = (0..<smooth.width).first(where: { smooth[$0, y] > 0 })!
+        XCTAssertEqual(Double(smooth[x0 + Int(50 / smooth.cellSize), y]), 1.5, accuracy: 0.6)
+        XCTAssertEqual(Realism.measure(smooth).pits, 0)
     }
 
     func testGeneratedIslandHasNoShallowPlatform() {
