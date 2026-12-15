@@ -602,10 +602,158 @@ struct GroundTexel {
 // The wider scale's turn (37°).
 float2 groundTurn(float2 v) { return float2(0.8 * v.x - 0.6 * v.y, 0.6 * v.x + 0.8 * v.y); }
 
+// ---- Hex tiling (Mikkelsen 2022, "Practical Real-Time Hex-Tiling") ----
+// The bare rock's texture laid without a repeat: a triangle grid whose corners each carry
+// the texture turned and shifted at random, three of them blended over every point. The
+// turn is about the corner itself, so no coordinate grows with the distance from the origin.
+// Metres per repeat of the rock texture.
+constant float kRockTile = 3.2;
+
+struct HexTiles {
+    float2 uv[3];           // texture coordinates under each corner
+    float2 turn[3];         // its turn (cos, sin): uv = turn · (p − corner) + shift
+    float w[3];             // weights, adding up to 1
+};
+
+uint hexHash(int2 c, uint salt) {
+    uint h = uint(c.x) * 0x8da6b343u ^ uint(c.y) * 0xd8163841u ^ salt * 0x9e3779b9u;
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return h;
+}
+
+// The triangle-grid corners over p (texture units, one repeat = 1) and their weights,
+// sharpened so most of the ground shows one corner's texture at full contrast.
+struct HexCorners {
+    int2 corner[3];
+    float w[3];
+};
+
+HexCorners hexCorners(float2 p) {
+    // Corners about 1.4 repeats apart.
+    float2 g = p * 0.8;
+    float2 sk = float2(g.x - 0.57735027 * g.y, 1.15470054 * g.y);
+    float2 base = floor(sk);
+    float2 f = sk - base;
+    float z = 1.0 - f.x - f.y;
+    float s = z < 0.0 ? 1.0 : 0.0, s2 = 2.0 * s - 1.0;
+    float w[3] = { -z * s2, s - f.y * s2, s - f.x * s2 };
+    float2 corner[3] = { base + float2(s, s), base + float2(s, 1.0 - s), base + float2(1.0 - s, s) };
+    HexCorners h;
+    float total = 0.0;
+    for (int k = 0; k < 3; k++) {
+        float wk = w[k] * w[k] * w[k];
+        h.w[k] = wk;
+        total += wk;
+        h.corner[k] = int2(corner[k]);
+    }
+    for (int k = 0; k < 3; k++) h.w[k] /= total;
+    return h;
+}
+
+// How one corner lays the texture: uv = turn · (p − origin) + shift, p in texture units.
+struct HexFrame {
+    float2 turn;            // (cos, sin)
+    float2 origin, shift;
+};
+
+HexFrame hexFrame(int2 corner) {
+    uint r = hexHash(corner, 5u);
+    float a = float(r & 0xffffu) / 65536.0 * 6.2831853;
+    HexFrame f;
+    f.turn = float2(cos(a), sin(a));
+    f.shift = float2(float((r >> 16) & 0xffu), float(r >> 24)) / 256.0;
+    // The corner back in p's units (the skew undone).
+    float2 c = float2(corner);
+    f.origin = float2(c.x + 0.5 * c.y, 0.8660254 * c.y) / 0.8;
+    return f;
+}
+
+float2 hexUV(HexFrame f, float2 p) {
+    float2 d = p - f.origin;
+    return float2(f.turn.x * d.x - f.turn.y * d.y, f.turn.y * d.x + f.turn.x * d.y) + f.shift;
+}
+
+// One corner's turn (cos, sin) and the texture coordinates under it at p.
+float2 hexCornerUV(int2 corner, float2 p, thread float2 &turn) {
+    HexFrame f = hexFrame(corner);
+    turn = f.turn;
+    return hexUV(f, p);
+}
+
+HexTiles hexTiles(float2 p) {
+    HexCorners c = hexCorners(p);
+    HexTiles h;
+    for (int k = 0; k < 3; k++) {
+        h.w[k] = c.w[k];
+        h.uv[k] = hexCornerUV(c.corner[k], p, h.turn[k]);
+    }
+    return h;
+}
+
+float2 hexTurn(float2 t, float2 v) { return float2(t.x * v.x - t.y * v.y, t.y * v.x + t.x * v.y); }
+
+// The bare rock through the hex tiles: albedo (a: height) and the normal map's xy in the
+// plane's axes; blended by weight and height, so the corners' joins follow the rock's own
+// relief instead of fading through grey. Corners under a tenth aren't sampled (most of the
+// ground then takes one or two), their share hidden by the height blend.
+GroundTexel rockHexLayer(texture2d_array<float> albedo, texture2d_array<float> normal, float2 p, float tile,
+                         float2 dpx, float2 dpy) {
+    // Anisotropy 4, not the other layers' 8: the rock takes up to three corners' samples.
+    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+    HexCorners h = hexCorners(p / tile);
+    float4 c = 0.0;
+    float2 n = 0.0;
+    float wsum = 0.0;
+    for (int k = 0; k < 3; k++) {
+        if (h.w[k] < 0.1) continue;
+        float2 turn;
+        float2 uv = hexCornerUV(h.corner[k], p / tile, turn);
+        gradient2d g = gradient2d(hexTurn(turn, dpx) / tile, hexTurn(turn, dpy) / tile);
+        float3 col = albedo.sample(s, uv, uint(kGroundRock), g).rgb;
+        float3 nm = normal.sample(s, uv, uint(kGroundRock), g).xyz;
+        float2 t = nm.xy * 2.0 - 1.0;
+        // OpenGL green up the image; back from the corner's turn into the plane's axes.
+        t.y = -t.y;
+        float wk = h.w[k] * exp2(6.0 * nm.z);
+        c += wk * float4(col, nm.z);
+        n += wk * float2(turn.x * t.x + turn.y * t.y, -turn.y * t.x + turn.x * t.y);
+        wsum += wk;
+    }
+    GroundTexel o;
+    o.albedo = c / max(wsum, 1e-6);
+    n /= max(wsum, 1e-6);
+    o.normal = float3(n, sqrt(saturate(1.0 - dot(n, n))));
+    return o;
+}
+
+// The frame of the corner weighing most at p (world units, on the plane): the parallax
+// marches the rock's height through that one corner, chosen once where the ray starts.
+HexFrame rockHexFrame(float2 p) {
+    HexCorners h = hexCorners(p / kRockTile);
+    int k = h.w[0] >= h.w[1] && h.w[0] >= h.w[2] ? 0 : (h.w[1] >= h.w[2] ? 1 : 2);
+    return hexFrame(h.corner[k]);
+}
+
+// The bare rock's colour over tens of metres, so no repeat shows from afar either: dense
+// grey-black basalt lighter and darker in patches ~45 m across, rusty brown clinker in bands
+// that follow the flows (by height), and pale grey-green lichen in spots a few metres across
+// on the cleaner rock. `q`: world position. As a multiply-add on the texture's albedo
+// (rgb · mul + add), worked out once a pixel for all the planes it's laid on.
+void rockMacro(float3 q, thread float3 &mul, thread float3 &add) {
+    float patch = groundNoise(q.xy / 45.0 + 2.3);
+    float clinker = smoothstep(0.6, 0.85, groundNoise(float2(q.z / 6.5, q.x / 230.0 + q.y / 310.0)));
+    float lichen = smoothstep(0.68, 0.9, groundNoise(q.xy / 3.1 + 5.7)) * smoothstep(0.35, 0.65, groundNoise(q.xy / 17.0 + 9.1));
+    lichen *= 0.55 * (1.0 - clinker);
+    mul = mix(0.78, 1.2, patch) * mix(float3(1.0), float3(1.45, 1.02, 0.7), 0.75 * clinker) * (1.0 - lichen);
+    add = lichen * float3(0.20, 0.215, 0.18);
+}
+
 // The texture's gradients are those of the unshifted ground (dpx, dpy: world xy per pixel),
 // so a parallax shift that jumps between neighbouring pixels doesn't pick a coarse mip.
 GroundTexel groundLayer(texture2d_array<float> albedo, texture2d_array<float> normal, int layer, float2 p, float wide,
                         float2 dpx, float2 dpy) {
+    // Bare rock: hex-tiled at one scale (its colour varies over tens of metres in rockMacro).
+    if (layer == kGroundRock) return rockHexLayer(albedo, normal, p, kRockTile, dpx, dpy);
     constexpr sampler s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
     float2 a = p / kGroundTile;
     float2 b = groundTurn(p) / kGroundTileWide + 0.37;
@@ -654,7 +802,7 @@ GroundTexel heightBlend(GroundTexel a, GroundTexel b, float t) {
 // Litter, grass and sand show no gain for the cost (parallax-out/summary.md), so they are 0
 // and skip the march.
 constant float kGroundDepth[kGroundLayers + 1] = { 0.0, 0.060, 0.0, 0.060, 0.0, 0.0, 0.0,
-                                                   0.0, 0.0, 0.050, 0.0, 0.060 };
+                                                   0.0, 0.0, 0.050, 0.0, 0.130 };
 // Longest shift per metre of depth the search walks (a view or sun ~7° above the ground).
 constant float kParallaxReach = 8.0;
 
@@ -666,8 +814,12 @@ struct ParallaxParams {
 };
 
 // One layer's height (1 = top) at one of its two scales, with the unshifted gradients.
-float groundHeight(texture2d_array<float> normal, int layer, float2 p, bool wide, float2 dpx, float2 dpy) {
+float groundHeight(texture2d_array<float> normal, int layer, float2 p, bool wide, float2 dpx, float2 dpy,
+                   HexFrame rock) {
     constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
+    if (layer == kGroundRock)
+        return normal.sample(s, hexUV(rock, p / kRockTile), uint(kGroundRock),
+                             gradient2d(hexTurn(rock.turn, dpx) / kRockTile, hexTurn(rock.turn, dpy) / kRockTile)).z;
     if (wide)
         return normal.sample(s, groundTurn(p) / kGroundTileWide + 0.37, uint(layer),
                              gradient2d(groundTurn(dpx) / kGroundTileWide, groundTurn(dpy) / kGroundTileWide)).z;
@@ -685,12 +837,37 @@ struct GroundPlane {
 
 float2 planeCoords(GroundPlane g, float3 q) { return float2(dot(q, g.u), dot(q, g.v)); }
 
+// The planes the ground at normal n is laid on: top down (p[0]) to ~41°, walls from ~53°.
+// A wall takes the nearest of four fixed orientations, every 45° (blending the two nearest
+// over a few degrees at the midpoint), so no face is ever more than ~25° off its plane: with
+// only the ±x and ±y planes a face at 45° was stretched 40% along its run into streaks.
+void groundPlanes(float3 n, thread GroundPlane *p) {
+    float side = 1.0 - smoothstep(0.6, 0.75, n.z);
+    p[0].u = float3(1.0, 0.0, 0.0); p[0].v = float3(0.0, 1.0, 0.0); p[0].weight = 1.0 - side;
+    float a = atan2(n.y, n.x);
+    if (a < 0.0) a += M_PI_F;
+    float k = a / (0.25 * M_PI_F);
+    float k0 = floor(k);
+    float f = k - k0;
+    float blend = smoothstep(0.42, 0.58, f);
+    for (int j = 0; j < 2; j++) {
+        int o = (int(k0) + j) % 4;
+        float b = float(o) * 0.25 * M_PI_F;
+        float2 d = float2(cos(b), sin(b));
+        float facing = dot(n.xy, d) >= 0.0 ? 1.0 : -1.0;
+        p[1 + j].u = facing * float3(d.y, -d.x, 0.0);
+        p[1 + j].v = float3(0.0, 0.0, -1.0);
+        p[1 + j].weight = side * (j == 0 ? 1.0 - blend : blend);
+    }
+}
+
 // Parallax occlusion (linear search, then a secant step) through one layer's height map,
 // laid with its top on the surface. v: from the camera to the point; n: the surface
 // normal; depth: metres. p, dpx, dpy are in the plane's coordinates. Returns the shift in
 // them to where the view ray meets the relief, and that point's height (0…1) through `hit`.
 float2 parallaxShift(texture2d_array<float> normal, int layer, GroundPlane g, float2 p, bool wide, float2 dpx,
-                     float2 dpy, float3 v, float3 n, float depth, float steps, float jitter, thread float &hit) {
+                     float2 dpy, float3 v, float3 n, float depth, float steps, float jitter, HexFrame rock,
+                     thread float &hit) {
     float vn = max(-dot(v, n), 1e-3);
     float2 dir = planeCoords(g, (v - n * dot(v, n)) / vn);
     float reach = length(dir);
@@ -707,7 +884,7 @@ float2 parallaxShift(texture2d_array<float> normal, int layer, GroundPlane g, fl
     float t = dt * jitter, prevT = 0.0, prevGap = -1.0;
     float gap = 0.0;
     for (int i = 0; i <= count; i++) {
-        float hgt = groundHeight(normal, layer, p + stride * (t / dt), wide, dpx, dpy);
+        float hgt = groundHeight(normal, layer, p + stride * (t / dt), wide, dpx, dpy, rock);
         gap = (1.0 - hgt) - t;      // above the relief while positive
         if (gap <= 0.0) break;
         prevT = t; prevGap = gap;
@@ -723,7 +900,7 @@ float2 parallaxShift(texture2d_array<float> normal, int layer, GroundPlane g, fl
 // How much of the sun the relief lets through at a point of height h (0…1): a short march
 // towards the sun, soft by how far each sample rises over the ray and how near it is.
 float parallaxShadow(texture2d_array<float> normal, int layer, GroundPlane g, float2 p, bool wide, float2 dpx,
-                     float2 dpy, float3 l, float3 n, float depth, float h, float jitter) {
+                     float2 dpy, float3 l, float3 n, float depth, float h, float jitter, HexFrame rock) {
     float ln = dot(l, n);
     if (ln <= 0.0 || h >= 0.98) return 1.0;
     float2 dir = planeCoords(g, (l - n * ln) / ln);
@@ -735,7 +912,7 @@ float parallaxShadow(texture2d_array<float> normal, int layer, GroundPlane g, fl
     for (int i = 1; i <= count; i++) {
         float s = (float(i) - 0.5 + jitter) / float(count);
         float ray = h + (1.0 - h) * s;
-        float hgt = groundHeight(normal, layer, p + dir * depth * (ray - h), wide, dpx, dpy);
+        float hgt = groundHeight(normal, layer, p + dir * depth * (ray - h), wide, dpx, dpy, rock);
         block = max(block, (hgt - ray) / max(rise, 0.02) * (1.0 - 0.6 * s));
     }
     return 1.0 - saturate(block);
@@ -748,6 +925,7 @@ struct GroundMix {
     float sand, rock;       // their shares, height-blended over the communities
     int relief;             // the layer whose height the parallax marches
     float wide;             // the wider tiling scale's share
+    float3 rockMul, rockAdd; // the bare rock's colour here (rockMacro)
 };
 
 // The ground's layers laid along one plane, with parallax: albedo (rgb, height in a) and
@@ -765,18 +943,23 @@ GroundTexel groundOnPlane(texture2d_array<float> albedo, texture2d_array<float> 
     if (depth > 1e-4) {
         bool useWide = m.wide > 0.5;
         float hit;
-        p += parallaxShift(normal, m.relief, g, p, useWide, dpx, dpy, v, n, depth, steps, jitter, hit);
+        HexFrame rock = m.relief == kGroundRock ? rockHexFrame(p) : HexFrame{};
+        p += parallaxShift(normal, m.relief, g, p, useWide, dpx, dpy, v, n, depth, steps, jitter, rock, hit);
         if (shadow > 0.0) {
             sun = mix(1.0, parallaxShadow(normal, m.relief, g, p, useWide, dpx, dpy, l, n, depth, hit,
-                                          fract(jitter + 0.5)), shadow);
+                                          fract(jitter + 0.5), rock), shadow);
             lamp = mix(1.0, parallaxShadow(normal, m.relief, g, p, useWide, dpx, dpy, lampL, n, depth, hit,
-                                           fract(jitter + 0.5)), shadow);
+                                           fract(jitter + 0.5), rock), shadow);
         }
     }
     GroundTexel t = groundLayer(albedo, normal, m.first, p, m.wide, dpx, dpy);
     if (m.share > 0.02) t = heightBlend(t, groundLayer(albedo, normal, m.second, p, m.wide, dpx, dpy), m.share);
     if (m.sand > 0.01 && m.first != 0) t = heightBlend(t, groundLayer(albedo, normal, 0, p, m.wide, dpx, dpy), m.sand);
-    if (m.rock > 0.01) t = heightBlend(t, groundLayer(albedo, normal, kGroundRock, p, m.wide, dpx, dpy), m.rock);
+    if (m.rock > 0.01) {
+        GroundTexel r = groundLayer(albedo, normal, kGroundRock, p, m.wide, dpx, dpy);
+        r.albedo.rgb = r.albedo.rgb * m.rockMul + m.rockAdd;
+        t = heightBlend(t, r, m.rock);
+    }
     // The map's tangent-space normal into world space along the plane's axes (v runs down
     // the image; groundLayer has already turned its green to +v).
     float3 tu = normalize(g.u - n * dot(n, g.u)), tv = normalize(g.v - n * dot(n, g.v));
@@ -822,23 +1005,19 @@ float3 groundTexture(texture2d_array<float> albedo, texture2d_array<float> norma
     // Bare rock where RockCover puts it (the vertices' `rock`), and a little on any face
     // steeper than ~55°, where nothing roots.
     m.rock = max(rock.x, 0.3 * smoothstep(0.4, 0.7, slope));
+    m.rockMul = 1.0; m.rockAdd = 0.0;
+    if (m.rock > 0.01) rockMacro(q, m.rockMul, m.rockAdd);
     // The parallax marches the relief that shows most: bare rock once it outweighs the
     // community beneath, so cliffs get depth even where the community has none.
     m.relief = m.rock > 0.5 ? kGroundRock : m.first;
     float depth = px.depthScale * kGroundDepth[m.relief] * (1.0 - smoothstep(0.6 * px.end, px.end, dist));
 
-    // Top down to ~41°, the walls' planes from ~53°; between the two walls' planes over
-    // ±10° about the diagonal.
-    float side = 1.0 - smoothstep(0.6, 0.75, n.z);
-    float2 h = abs(n.xy) / max(length(n.xy), 1e-4);
-    float xFacing = smoothstep(-0.12, 0.12, h.x - h.y);
-    GroundPlane top = { float3(1.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), 1.0 - side };
-    GroundPlane wx = { float3(0.0, n.x > 0.0 ? -1.0 : 1.0, 0.0), float3(0.0, 0.0, -1.0), side * xFacing };
-    GroundPlane wy = { float3(n.y > 0.0 ? 1.0 : -1.0, 0.0, 0.0), float3(0.0, 0.0, -1.0), side * (1.0 - xFacing) };
+    // Top down to ~41°, the walls' planes from ~53° (groundPlanes).
+    GroundPlane planes[3];
+    groundPlanes(n, planes);
 
     float3 colour = 0.0, normalSum = 0.0;
     float sunSum = 0.0, lampSum = 0.0, total = 0.0;
-    GroundPlane planes[3] = { top, wx, wy };
     for (int i = 0; i < 3; i++) {
         GroundPlane g = planes[i];
         if (g.weight < 0.01) continue;

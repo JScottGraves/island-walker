@@ -118,6 +118,66 @@ float rockRelief(float2 xy, float lambdaMin, uint seed) {
     return sum;
 }
 
+// ---- Basalt on bare rock (research/pali-rock.md, option C) ----
+// Lava piles up in flows a few metres thick; erosion leaves their edges as ledges and
+// risers, cooling joints split them into blocks, and dikes of harder rock stand proud.
+
+// Stacked flows: a soft terrace on the height `h`, layers ~2–6 m thick (varying up the
+// face) and wavering ±2 m, so a face of slope `slope` gets ledges a quarter as steep and
+// risers four times as steep between them. An offset (m) a metre or so either way;
+// `weight` 0…1. The riser's width on the ground (its layer over the slope) decides which
+// levels can hold it.
+float rockBenches(float h, float2 xy, float slope, float weight, float lambdaMin, uint seed) {
+    const float layer = 4.2;
+    float riser = layer / max(slope, 0.5);
+    float amp = weight * band(riser, lambdaMin);
+    if (amp <= 0.0) return 0.0;
+    float hw = h + 2.0 * gradientNoise(xy / 40.0, seed + 41u);
+    // Layer counted up the warped height: thicker and thinner flows, but never a function of
+    // the height times the place (which would tilt the layers on a long face).
+    float u = hw / layer + 0.3 * gradientNoise(float2(hw / 9.0, 0.37), seed + 40u);
+    float f = fract(u);
+    float s = smoothstep(0.7, 1.0, f);
+    return amp * 0.75 * layer * (s - f + 0.35);
+}
+
+// Cooling joints: blocks about 3.5 m across (a jittered grid's Voronoi cells), each a little
+// higher or lower, cracks half a metre deep between them. Continuous: both sides of a crack
+// meet at its bottom.
+float jointBlocks(float2 xy, float lambdaMin, uint seed) {
+    const float cell = 3.5;
+    float amp = band(cell, lambdaMin);
+    if (amp <= 0.0) return 0.0;
+    float2 q = xy / cell;
+    int2 c0 = int2(floor(q));
+    float f1 = 1e9, f2 = 1e9;
+    uint nearest = 0u;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            int2 c = c0 + int2(i, j);
+            uint hh = detailHash(c, seed + 50u);
+            float2 o = float2(c) + 0.15 + 0.7 * float2(hashUnit(hh), hashUnit(detailHash(c, seed + 51u)));
+            float dd = distance(q, o);
+            if (dd < f1) { f2 = f1; f1 = dd; nearest = hh; }
+            else if (dd < f2) f2 = dd;
+        }
+    }
+    float block = 0.5 * (hashUnit(nearest * 747796405u + 1u) - 0.5);
+    float edge = smoothstep(0.0, 0.1, (f2 - f1) * cell / 3.5);
+    return amp * mix(-0.5, block, edge);
+}
+
+// Dikes: narrow walls of harder rock (1–2 m wide, up to ~1.8 m proud) along the rift's
+// direction, where noise stretched 7:1 along it crosses zero.
+float dikeFins(float2 xy, float lambdaMin, uint seed) {
+    float amp = band(4.0, lambdaMin);
+    if (amp <= 0.0) return 0.0;
+    float2 q = float2(0.82 * xy.x + 0.57 * xy.y, -0.57 * xy.x + 0.82 * xy.y);
+    float n = gradientNoise(float2(q.x / 130.0, q.y / 18.0), seed + 60u);
+    float r = 1.0 - smoothstep(0.0, 0.07, abs(n));
+    return amp * 1.8 * r * (2.0 - r);
+}
+
 // Soil hummocks and, from about 2 m down, clumpy tussocks: soft fBm turning billowy
 // (rounded tops, sharp creases between) in the small octaves, 8 m down.
 float soilRelief(float2 xy, float lambdaMin, uint seed) {
@@ -327,12 +387,15 @@ float detailHeight(constant TerrainParams &t, constant DetailParams &d, const de
     float wet = smoothstep(1.0, 4.0, rain);
     float rock = saturate(steep + 0.5 * crest + 0.35 * (1.0 - wet) * smoothstep(0.03, 0.2, slope));
     rock *= mix(0.6, 1.0, saturate((hardness - 0.4) / 0.8)) * (1.0 - 0.8 * valleyFloor);
-    // The bare rock the ground textures and plants see (RockCover) is broken rock here too.
-    rock = max(rock, baseRock(t, pages, tiles, b, xy, rockPropensity(t, rockMap, xy)));
+    // The bare rock the ground textures and plants see (RockCover) is broken rock here too,
+    // shaped as basalt: benches on its faces, joint blocks, dikes where the rock is hard.
+    float bare = baseRock(t, pages, tiles, b, xy, rockPropensity(t, rockMap, xy));
+    rock = max(rock, bare);
+    float basalt = smoothstep(0.3, 0.8, bare);
     // Above the beach, or on a sea cliff; fading out a few metres under water.
     float land = max(smoothstep(0.5, 4.0, above), steep) * smoothstep(-3.0, 0.0, above);
 
-    float rockAmp = 0.8 * rock;
+    float rockAmp = 0.8 * rock * (1.0 - 0.5 * basalt);
     float soilAmp = 0.22 * (1.0 - rock) * (1.0 - 0.5 * valleyFloor);
     float gullyAmp = 0.6 * smoothstep(0.08, 0.4, slope) * (1.0 - smoothstep(1.3, 2.2, slope))
                    * mix(0.5, 1.0, wet) * (1.0 - valleyFloor);
@@ -341,6 +404,12 @@ float detailHeight(constant TerrainParams &t, constant DetailParams &d, const de
     uint seed = d.seed;
     float h = 0.0;
     if (rockAmp > 0.01) h += rockAmp * rockRelief(xy, lambdaMin, seed);
+    if (basalt > 0.01) {
+        h += rockBenches(b.height, xy, slope, basalt * smoothstep(0.3, 0.9, slope), lambdaMin, seed);
+        h += basalt * jointBlocks(xy, lambdaMin, seed);
+        float dikes = smoothstep(0.95, 1.2, hardness);
+        if (dikes > 0.01) h += basalt * dikes * dikeFins(xy, lambdaMin, seed);
+    }
     if (soilAmp > 0.01) h += soilAmp * soilRelief(xy, lambdaMin, seed);
     if (gullyAmp > 0.01 && slope > 1e-3) h += gullyAmp * gullies(xy, b.gradient, lambdaMin, seed);
     if (land > 0.0) h += boulders(xy, boulderDensity * land, lambdaMin, seed);
