@@ -239,6 +239,10 @@ public final class TerrainRenderer {
     let maxHeight: Float
     /// Buildings standing on the structures (nil when there are none).
     let buildings: BuildingRenderer?
+    /// The basalt kit's pieces standing on the bare rock round the camera (RockRenderer).
+    let rocks: RockRenderer
+    /// Draws them (`--rocks off` doesn't).
+    public var rocksEnabled = true
     /// Native trees and shrubs (nil when drawn without them).
     let flora: FloraRenderer?
     /// The walker's body, drawn where `walkerPose` puts it (nil: not drawn).
@@ -386,7 +390,7 @@ public final class TerrainRenderer {
         let options = MTLCompileOptions()
         options.preserveInvariance = true  // the depth prepass and shading pass must agree
         let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource + groundClusterShaderSource
-                                                 + oceanShaderSource + surfLipShaderSource + buildingShaderSource
+                                                 + oceanShaderSource + surfLipShaderSource + buildingShaderSource + rockShaderSource
                                                  + floodlightShaderSource, options: options)
         let constants = MTLFunctionConstantValues()
         var rayTraced = shadows == .rayTraced
@@ -509,6 +513,9 @@ public final class TerrainRenderer {
         buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
                                          colorFormat: shadeFormat, depthFormat: depthFormat,
                                          rayTraced: shadows == .rayTraced, structures: structures)
+        rocks = try RockRenderer(device: device, queue: queue, library: library, constants: constants, colorFormat: shadeFormat,
+                                 depthFormat: depthFormat, rayTraced: shadows == .rayTraced,
+                                 seed: UInt64(TerrainDetail.seed(of: overview)))
         walkerBody = try WalkerBodyRenderer(device: device, queue: queue, library: library, constants: constants, colorFormat: shadeFormat,
                                             depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
         walkerShadows = shadows == .rayTraced ? try WalkerShadowCaster(device: device, queue: queue, library: library) : nil
@@ -769,6 +776,24 @@ public final class TerrainRenderer {
     /// Ground height (metres) under a world position, as drawn up close: for the walker.
     public func groundHeight(x: Double, y: Double) -> Double {
         detail.height(x: x, y: y) ?? heights.height(x: x, y: y)
+    }
+
+    /// The ground the basalt kit's pieces are stood on (RockScatter): the 10 m surface's height
+    /// and gradient and its bare rock (RockCover), the same however far the camera is.
+    func rockGround(x: Double, y: Double) -> RockScatter.Sample {
+        let base = heights.baseSurface(x: x, y: y)
+        let p = rockPropensity.map { g in
+            Double(g.sample(x: x / terrainDomain * Double(g.width) - 0.5, y: y / terrainDomain * Double(g.height) - 0.5))
+        } ?? Double(TerrainDetail.rockFallback)
+        let crest = RockCover.knife(x: x, y: y, radius: RockCover.crestRadius) { self.heights.height(x: $0, y: $1) }
+        return RockScatter.Sample(height: base.height, gradient: base.gradient,
+                                  cover: RockCover.cover(propensity: p, slope: simd_length(base.gradient), crest: crest))
+    }
+
+    /// The colliders of the basalt kit's pieces within `radius` of (x, y), for the walker: low
+    /// ones stood on, tall ones walls.
+    public func rockColliders(x: Double, y: Double, radius: Double) -> [RockCollider] {
+        rocksEnabled ? rocks.colliders(x: x, y: y, radius: radius) : []
     }
 
     /// The tree trunks within `radius` of (x, y), standing where the trees are drawn.
@@ -1438,6 +1463,7 @@ public final class TerrainRenderer {
         let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
         if walkerPose == nil { walkerBody.matrices.previous = nil }
         walkerShadows?.update(cmd, pose: walkerPose)
+        if rocksEnabled { rocks.update(cmd, eye: eye) { self.rockGround(x: $0, y: $1) } }
         u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
@@ -1480,6 +1506,7 @@ public final class TerrainRenderer {
         bindTerrain(enc, frame: frameTerrain)
         drawTerrain(enc, frame: frameTerrain)
         buildings?.drawPrepass(enc)
+        if rocksEnabled { rocks.drawPrepass(enc) }
         flora?.drawPrepass(enc)
         groundCover?.drawPrepass(enc)
         if let walkerDraw, walkerDraw.info.x > 0.001 {
@@ -1543,6 +1570,7 @@ public final class TerrainRenderer {
             var detailParams = detail.params
             rays.setBytes(&detailParams, length: MemoryLayout<TerrainDetail.Params>.stride, index: 3)
             rays.setTextures([surface, targets.depth, streamer.tiles, detail.texture, nearSun], range: 0..<5)
+            rocks.bind(rays, raysIndex: 9, accelIndex: 10, centre: eye, enabled: rocksEnabled)
             rays.dispatchThreads(MTLSize(width: nearSun.width, height: nearSun.height, depth: 1), threadsPerThreadgroup: group)
             rays.setComputePipelineState(sunShadowPipeline)
             rays.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -1559,6 +1587,7 @@ public final class TerrainRenderer {
                 rays.setBytes(&origin, length: 12, index: 5)
             }
             walkerShadows?.bind(rays, raysIndex: 7, accelIndex: 8)
+            rocks.bind(rays, raysIndex: 9, accelIndex: 10, centre: eye, enabled: rocksEnabled)
             rays.setTexture(nearSun, index: 7)
             // The terrain at one pixel per 2×2 block, then the rest where those disagree.
             var pass: UInt32 = 0
@@ -1648,6 +1677,7 @@ public final class TerrainRenderer {
         shade.setFragmentBytes(&parallaxParams, length: 16, index: 4)
         shade.setFragmentBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
         drawTerrain(shade, frame: frameTerrain)
+        if rocksEnabled { rocks.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons, restore: depthState) }
         buildings?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
         if let walkerDraw, walkerDraw.info.x > 0.001 {
             walkerBody.drawShading(shade, draw: walkerDraw, skyVisibility: skyVisibility, horizons: horizons)

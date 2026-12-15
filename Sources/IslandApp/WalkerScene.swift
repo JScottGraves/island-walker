@@ -8,12 +8,14 @@ import Walker
 /// What the walker's body and the chase camera collide with on this island (Walker's
 /// WalkerWorld): the renderer's ground, the sea, the hangar's walls, the colliders of the
 /// structures modelled in Blender (low ones stood on, tall ones walls), and the trunks of the
-/// trees near the body (fetched again once it has moved a few metres).
+/// trees and the basalt kit's rocks near the body (fetched again once it has moved a few
+/// metres; the rocks' colliders stood on or walls as the structures' are).
 final class WalkerScene {
     let renderer: TerrainRenderer
     let walls: [WallSegment]
     let boxes: [ColliderBox]
     private(set) var trunks: [Trunk] = []
+    private(set) var rocks: [ColliderBox] = []
     private var trunksAround: SIMD2<Double>?
     /// Trunks are fetched this far round the body, again once it has moved `refetch` from there.
     static let trunkRadius = 14.0
@@ -51,11 +53,14 @@ final class WalkerScene {
         let here = SIMD2(x, y)
         if trunksAround.map({ simd_distance($0, here) > WalkerScene.refetch }) ?? true {
             trunks = renderer.trunks(x: x, y: y, radius: WalkerScene.trunkRadius).map { Trunk(x: $0.x, y: $0.y, radius: $0.radius) }
+            rocks = renderer.rockColliders(x: x, y: y, radius: WalkerScene.trunkRadius).map {
+                ColliderBox(centre: $0.centre, axis: $0.axis, half: $0.half, bottom: $0.bottom, top: $0.top)
+            }
             trunksAround = here
         }
         let renderer = self.renderer
         return WalkerWorld(terrain: { renderer.groundHeight(x: $0, y: $1) }, seaLevel: Double(renderer.seaLevel),
-                           walls: walls, boxes: boxes, trunks: trunks)
+                           walls: walls, boxes: boxes + rocks, trunks: trunks)
     }
 
     /// The renderer's pose for the body, stood still as modelled, as the camera leaves it.

@@ -35,6 +35,8 @@ public struct StructureModel: Sendable {
     public struct Collider: Sendable, Equatable {
         public var lo: SIMD3<Double>
         public var hi: SIMD3<Double>
+        /// Its node's name (COL_...), for a model holding several things' colliders (RockKit).
+        public var name: String = ""
         public var bottom: Double { lo.z }
         public var top: Double { hi.z }
     }
@@ -500,7 +502,7 @@ public struct StructureModel: Sendable {
                     mesh.indices += [first, first + 1, first + 2]
                 }
             }
-            if collider, lo.x <= hi.x { boxes.append(Collider(lo: lo, hi: hi)) }
+            if collider, lo.x <= hi.x { boxes.append(Collider(lo: lo, hi: hi, name: node.name ?? "")) }
         }
         // Each collider as tall as the drawn parts standing in its footprint.
         for k in boxes.indices {

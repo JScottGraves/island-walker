@@ -225,6 +225,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
             renderer?.jitterSign = Snapshots.option("--jitter-sign").flatMap(Float.init) ?? 1
             renderer?.maxDrawnPixels = Snapshots.pixelBudget(default: TerrainRenderer.defaultPixelBudget)
             if Snapshots.option("--parallax") == "off" { renderer?.parallax.x = 0 }
+            if Snapshots.option("--rocks") == "off" { renderer?.rocksEnabled = false }
             if Snapshots.option("--bark-parallax") == "off" { renderer?.barkParallax.x = 0 }
             if let renderer { Snapshots.configureLamps(renderer) }
         } catch {

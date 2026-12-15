@@ -6,7 +6,7 @@ Conventions (docs/models.md):
   * Metres, +Z up. The origin is on the floor at the structure's centre; +X runs along the
     structure's axis (its heading) and the model's front looks towards -Y.
   * Each material's name starts with an engine material: concrete, block, steel (rusted),
-    galvanised, rubber or paint. Paint takes its colour from the Principled BSDF's Base
+    galvanised, rubber or paint (or rock: the basalt kit, shaded as the ground's bare rock). Paint takes its colour from the Principled BSDF's Base
     Color, so paint_white, paint_blue ... are all paint in different colours.
   * Or the material is textured: image textures on its Principled BSDF (base colour,
     normal map, roughness and metallic, emission), or a name starting pbr_ (factors only).
@@ -26,7 +26,7 @@ import sys
 
 import bpy
 
-ENGINE_MATERIALS = ("concrete", "block", "steel", "galvanised", "rubber", "paint", "solar", "lamp")
+ENGINE_MATERIALS = ("concrete", "block", "steel", "galvanised", "rubber", "paint", "solar", "lamp", "rock")
 
 
 def engine_material(name):

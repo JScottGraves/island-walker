@@ -2541,6 +2541,30 @@ float walkerVisibility(instance_acceleration_structure body, constant WalkerRays
     return isect.intersect(rr, body).type == intersection_type::none ? 1.0 : 0.0;
 }
 
+// ---- The basalt kit in the sun (RockRenderer) ----
+// Its pieces' own triangles: one acceleration structure per piece, built once, and one of
+// instances over the pieces standing round the camera, rebuilt when they change (relative to
+// `origin`, where floats keep their millimetres).
+struct RockRays {
+    float4 origin;  // the world point the instances stand relative to (xyz)
+    float4 field;   // the field's centre (xy), its radius (z; 0: no rocks), the tallest piece (w, m)
+};
+
+// 0 where a piece stands between p and the sun along d, else 1. p is offset off its surface by
+// the caller (on a piece too: its ledges shade its own face). Only within the field (and the
+// reach of its tallest piece's shadow), with the ray as long as that shadow.
+float rockVisibility(instance_acceleration_structure rocks, constant RockRays &r, float3 p, float3 d) {
+    if (r.field.z <= 0.0 || d.z <= 0.0) return 1.0;
+    float reach = min(r.field.w / max(d.z, 0.06), 160.0);
+    if (length(p.xy - r.field.xy) > r.field.z + reach) return 1.0;
+    intersector<instancing> isect;
+    isect.accept_any_intersection(true);
+    isect.assume_geometry_type(geometry_type::triangle);
+    isect.force_opacity(forced_opacity::opaque);
+    ray rr(p - r.origin.xyz, d, 0.0, reach);
+    return isect.intersect(rr, rocks).type == intersection_type::none ? 1.0 : 0.0;
+}
+
 // This frame's instances for the walker's instance acceleration structure, copied from the
 // bytes the CPU set into the buffer the build reads (in the frame's own order on the GPU: a
 // snapshot encodes many frames before any runs). MTLAccelerationStructureInstanceDescriptor.
@@ -2630,6 +2654,13 @@ bool nearSunApplies(SunSurface s, float3 l, float distance) {
     return !s.sky && !s.tree && !s.impostor && distance < kNearSunEnd && l.z > 0.0 && dot(s.n, l) > 0.0;
 }
 
+// Whether a pixel takes the basalt kit's shadows (rockVisibility): ground or rock facing the
+// sun within the field's reach.
+bool rockShadowApplies(SunSurface s, float3 l, constant RockRays &r) {
+    if (s.sky || s.tree || s.impostor || r.field.z <= 0.0 || l.z <= 0.0 || dot(s.n, l) <= 0.0) return false;
+    return length(s.p.xy - r.field.xy) < r.field.z + min(r.field.w / max(l.z, 0.06), 160.0);
+}
+
 // The near-field march at one pixel per 4×4 block, into a quarter-resolution texture: a small
 // kernel of its own keeps many threads in flight to hide the clipmap reads, which inside
 // sunShadow (heavy with its rays) cost several times more; at one pixel per 2×2 block it
@@ -2644,6 +2675,8 @@ kernel void nearSunMarch(constant Uniforms &u [[buffer(0)]],
                          texture2d_array<ushort, access::read> tiles [[texture(2)]],
                          texture2d_array<float, access::read> detail [[texture(3)]],
                          texture2d<float, access::write> out [[texture(4)]],
+                         constant RockRays &rockRays [[buffer(9)]],
+                         instance_acceleration_structure rocks [[buffer(10)]],
                          uint2 gid [[thread_position_in_grid]]) {
     if (any(gid >= uint2(out.get_width(), out.get_height()))) return;
     uint2 g = min(gid * 4u, uint2(depth.get_width(), depth.get_height()) - 1u);
@@ -2656,6 +2689,10 @@ kernel void nearSunMarch(constant Uniforms &u [[buffer(0)]],
         float jitter = fract(52.9829189 * fract(dot(float2(g) + 0.5, float2(0.06711056, 0.00583715))) + 0.618034 * u.frame.z);
         near = nearSunVisibility(ground, s.p, s.n, l, distance, jitter);
     }
+    // The basalt kit's pieces (RockRenderer), traced here too: a ray a pixel cost up to 4 ms on
+    // a cliff at low sun, and their shadows' edges soften little upsampled from 4×4 blocks.
+    if (near > 0.0 && rockShadowApplies(s, l, rockRays))
+        near *= rockVisibility(rocks, rockRays, s.p + s.n * (0.03 + 0.0005 * distance), l);
     // With the marched point's distance, for nearSunAt to keep to one surface.
     out.write(float4(near, s.sky ? -1.0 : distance, 0.0, 0.0), gid);
 }
@@ -2705,6 +2742,8 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
                       constant WalkerRays &walker [[buffer(7)]],
                       instance_acceleration_structure walkerBody [[buffer(8)]],
                       texture2d<float, access::read> nearSun [[texture(7)]],
+                      constant RockRays &rockRays [[buffer(9)]],
+                      instance_acceleration_structure rocks [[buffer(10)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint2 g = pass == 0u ? gid * 2u : gid;
     uint2 size = uint2(out.get_width(), out.get_height());
@@ -2775,7 +2814,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     // The ground's own small relief (nearSunMarch, at quarter resolution), multiplied into the
     // trees' share (green) for shading: red stays the mesh's, which pass 1 shares by its rule.
     float near = 1.0;
-    if (visibility > 0.0 && nearSunApplies(s, l, distance))
+    if (visibility > 0.0 && (nearSunApplies(s, l, distance) || rockShadowApplies(s, l, rockRays)))
         near = nearSunAt(nearSun, g, distance);
     // Leaves offset towards the sun (cards are two-sided), the ground along its normal.
     float leaves = 1.0;

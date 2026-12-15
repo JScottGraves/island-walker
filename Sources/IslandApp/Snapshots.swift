@@ -318,6 +318,7 @@ enum Snapshots {
             renderer.maxDrawnPixels = pixelBudget(default: nil)
             renderer.walkSpeed = option("--walk").flatMap(Double.init) ?? 0
             if option("--parallax") == "off" { renderer.parallax.x = 0 }
+            if option("--rocks") == "off" { renderer.rocksEnabled = false }
             if option("--bark-parallax") == "off" { renderer.barkParallax.x = 0 }
             Snapshots.configureLamps(renderer)
             print("shadows: \(renderer.shadows.rawValue); antialiasing: \(renderer.antialiasing)")
