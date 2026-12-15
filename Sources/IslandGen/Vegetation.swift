@@ -112,6 +112,38 @@ public enum Vegetation {
 
         public func weight(_ c: Community) -> Grid { weights[c.rawValue] }
 
+        /// The weights carried `cells` cells out over the sea, each sea cell taking the mean of
+        /// its weighted neighbours, ring by ring. The renderer samples the weights bilinearly,
+        /// so without this they fade to nothing across the last cell of land: the beach sand
+        /// (which needs strand or rocky shore) traced the 78 m grid's stepped coast instead of
+        /// the refined one, and refined land beyond the coarse coast had no community at all.
+        public func extendedOffshore(cells: Int) -> Result {
+            var out = self
+            let w = weights[0].width, rows = weights[0].height, n = weights.count
+            func total(_ g: [Grid], _ i: Int) -> Float { var t: Float = 0; for k in 0..<n { t += g[k].values[i] }; return t }
+            for _ in 0..<cells {
+                let src = out.weights
+                for y in 0..<rows {
+                    for x in 0..<w {
+                        let i = y * w + x
+                        guard total(src, i) == 0 else { continue }
+                        var sum = [Float](repeating: 0, count: n), count: Float = 0
+                        for yy in Swift.max(y - 1, 0)...Swift.min(y + 1, rows - 1) {
+                            for xx in Swift.max(x - 1, 0)...Swift.min(x + 1, w - 1) {
+                                let j = yy * w + xx
+                                guard total(src, j) > 0 else { continue }
+                                for k in 0..<n { sum[k] += src[k].values[j] }
+                                count += 1
+                            }
+                        }
+                        guard count > 0 else { continue }
+                        for k in 0..<n { out.weights[k].values[i] = sum[k] / count }
+                    }
+                }
+            }
+            return out
+        }
+
         /// Share of land area per community.
         public func landShares(height: Grid, seaLevel: Float) -> [Community: Double] {
             var sums = [Double](repeating: 0, count: Community.allCases.count)

@@ -63,6 +63,23 @@ public enum Refine {
         /// of the shore; the cap opens up beyond it). Without it the
         /// coast refined from the unshelved grid would meet the shelf's water in a step.
         public var shoreSlope: Double = 0.015
+        /// Shoreline smoothing (with a separate sea floor only): the bilinear coast of the 78 m
+        /// grid zigzags cell by cell, so a beach seen from above is a sawtooth of 78 m teeth.
+        /// Low ground near the shore is reshaped to a beach rising at `beachSlope` from a
+        /// coastline whose signed distance field is blurred by a Gaussian of this σ (metres; 0
+        /// turns it off) …
+        public var shoreSmoothing: Double = 70
+        /// … and wandered by this much (RMS metres) of noise `shoreWanderWavelength` long, so
+        /// the smoothed shore isn't a row of identical arcs …
+        public var shoreWander: Double = 10
+        public var shoreWanderWavelength: Double = 400
+        /// … over this rise (rise over run), fully within `beachBand.full` metres of the new
+        /// shore, fading back into the refined surface by `beachBand.none` …
+        public var beachSlope: Double = 0.03
+        public var beachBand: (full: Double, none: Double) = (80, 250)
+        /// … only where the ground is this low (metres above the sea; fading out between the
+        /// two), so sea cliffs and steep headlands keep their shape.
+        public var beachHeight: (full: Double, none: Double) = (4, 10)
         public var channelStart: Double = 1e5
         public var channelFull: Double = 1e7
         /// Crest sharpening (research/pali-rock.md, option B): where the coarse surface is a
@@ -260,6 +277,9 @@ public enum Refine {
                 }
             }
         }
+        if seaFloor != nil && p.shoreSmoothing > 0 {
+            smoothShore(&fine, seaLevel: seaLevel, params: p)
+        }
         if seaFloor != nil && p.shoreSlope > 0 {
             let values = fine.values
             let d = ShelfProfile.distanceTransform(width: width, height: rowCount) { values[$0] > seaLevel }
@@ -276,6 +296,77 @@ public enum Refine {
         }
         PriorityFlood.fill(&fine, seaLevel: seaLevel)
         return fine
+    }
+
+    /// Reshapes the low ground along the shore into a beach rising from a smoothed coastline
+    /// (`Params.shoreSmoothing`): the signed distance to the shore, blurred and wandered by
+    /// noise, sets the new waterline, and the ground near it is blended toward a ramp of
+    /// `beachSlope` from it, on land and under water alike.
+    static func smoothShore(_ fine: inout Grid, seaLevel: Float, params p: Params) {
+        let w = fine.width, rows = fine.height, cell = fine.cellSize
+        let values = fine.values
+        let toSea = ShelfProfile.distanceTransform(width: w, height: rows) { values[$0] <= seaLevel }
+        let toLand = ShelfProfile.distanceTransform(width: w, height: rows) { values[$0] > seaLevel }
+        // Signed distance to the shoreline (metres, land positive), half a cell either side of it.
+        var signed = [Float](repeating: 0, count: w * rows)
+        for i in 0..<signed.count {
+            signed[i] = Float(cell) * (values[i] > seaLevel ? toSea[i] - 0.5 : 0.5 - toLand[i])
+        }
+        // Three box blurs ≈ a Gaussian of σ: each box 2r + 1 wide has variance ((2r + 1)² − 1) / 12.
+        let sigma = p.shoreSmoothing / cell
+        let r = Swift.max(1, Int((((4 * sigma * sigma + 1).squareRoot()) - 1) / 2 + 0.5))
+        for _ in 0..<3 { boxBlur(&signed, width: w, height: rows, radius: r) }
+
+        let wanderSeed = Hash.mix(p.seed ^ 0x5348_4F52_45)
+        let wanderRMS = fbmRMS(gain: 0.5, octaves: 3)
+        let reach = Float(p.beachBand.none + 4 * p.shoreWander)
+        fine.values.withUnsafeMutableBufferPointer { buffer in
+            let out = SharedBuffer(buffer)
+            Parallel.forRanges(rows) { range in
+                for y in range {
+                    for x in 0..<w {
+                        let i = y * w + x
+                        guard abs(signed[i]) < reach else { continue }
+                        let h = Double(values[i] - seaLevel)
+                        let low = 1 - smoothstep(p.beachHeight.full, p.beachHeight.none, h)
+                        guard low > 0 else { continue }
+                        let px = (Double(x) + 0.5) * cell, py = (Double(y) + 0.5) * cell
+                        let wander = p.shoreWander / wanderRMS * Noise.fbm(px / p.shoreWanderWavelength, py / p.shoreWanderWavelength,
+                                                                          seed: wanderSeed, octaves: 3)
+                        let s = Double(signed[i]) + wander
+                        let weight = low * (1 - smoothstep(p.beachBand.full, p.beachBand.none, abs(s)))
+                        guard weight > 0 else { continue }
+                        let v = h + (p.beachSlope * s - h) * weight
+                        // Clear of the waterline by a centimetre, on the side the blend puts it.
+                        out[i] = seaLevel + Float(v > 0 ? Swift.max(v, 0.01) : Swift.min(v, -0.01))
+                    }
+                }
+            }
+        }
+    }
+
+    /// One pass of a (2r + 1)² box filter, rows then columns, edges clamped.
+    static func boxBlur(_ a: inout [Float], width w: Int, height rows: Int, radius r: Int) {
+        let inv = 1 / Float(2 * r + 1)
+        a.withUnsafeMutableBufferPointer { buffer in
+            let b = SharedBuffer(buffer)
+            func line(_ n: Int, _ at: (Int) -> Int) {
+                var src = [Float](repeating: 0, count: n)
+                for k in 0..<n { src[k] = b[at(k)] }
+                var sum: Float = 0
+                for k in -r...r { sum += src[Swift.min(Swift.max(k, 0), n - 1)] }
+                for k in 0..<n {
+                    b[at(k)] = sum * inv
+                    sum += src[Swift.min(k + r + 1, n - 1)] - src[Swift.max(k - r, 0)]
+                }
+            }
+            Parallel.forRanges(rows) { range in
+                for y in range { line(w) { y * w + $0 } }
+            }
+            Parallel.forRanges(w) { range in
+                for x in range { line(rows) { $0 * w + x } }
+            }
+        }
     }
 
     /// Per coarse cell, where the surface is a crest: the cross-crest curvature k (1/m) along

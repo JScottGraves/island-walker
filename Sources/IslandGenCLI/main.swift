@@ -65,6 +65,8 @@ func usage() -> Never {
       --crest-sharpen      share of the gap to the flanks' V that narrow steep crests are raised by when refining (default 1.3; 0 off)
       --crest-tip --crest-max --crest-width FULL,NONE --crest-slope START,FULL   crest sharpening shape (defaults 2 m, 45 m, 200,450 m, 0.25,0.55)
       --notch --notch-wavelength   RMS height and longest wavelength (m) of notches along sharpened crests (defaults 8, 200)
+      --shore-smoothing --shore-wander --beach-slope   σ (m, 0 = off) of the smoothed coastline, its noise RMS (m) and the beach
+                                   rise reshaped from it on low shores (defaults 70, 10, 0.03)
       --bundle             write the island bundle (tiled, mip-mapped maps for the runtime) to DIR
       --flexure-distance   distance inland in metres at which flexure reaches its full height (default 1500)
       --headwall-retreat   retreat of every face steeper than 0.6, m/yr at 3 m/yr rain; 0 disables (default 0)
@@ -82,7 +84,9 @@ func parsed<T>(_ value: T?) -> T {
 
 /// Plant community weights plus moisture, exposure and bare-rock propensity, as bundle channels.
 func vegetationChannels(_ v: Vegetation.Result, hardness: Grid?) -> [(name: String, grid: Grid)] {
-    var channels: [(name: String, grid: Grid)] = Vegetation.Community.allCases.map { (name: $0.channel, grid: v.weight($0)) }
+    // Two cells out to sea, so the sand follows the refined shore, not the 78 m grid's.
+    let offshore = v.extendedOffshore(cells: 2)
+    var channels: [(name: String, grid: Grid)] = Vegetation.Community.allCases.map { (name: $0.channel, grid: offshore.weight($0)) }
     channels.append((name: "mai", grid: v.mai))
     channels.append((name: "exposure", grid: v.exposure))
     channels.append((name: "rock", grid: Vegetation.rockPropensity(v, hardness: hardness)))
@@ -137,6 +141,9 @@ func parseRefine(_ flag: String, _ value: String) -> Bool {
         refineParams.crestSlope = (v[0], v[1])
     case "--notch": refineParams.notchAmplitude = parsed(Double(value))
     case "--notch-wavelength": refineParams.notchWavelength = parsed(Double(value))
+    case "--shore-smoothing": refineParams.shoreSmoothing = parsed(Double(value))
+    case "--shore-wander": refineParams.shoreWander = parsed(Double(value))
+    case "--beach-slope": refineParams.beachSlope = parsed(Double(value))
     default: return false
     }
     return true
