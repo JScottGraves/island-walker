@@ -75,7 +75,9 @@ public enum Refine {
         public var shoreWanderWavelength: Double = 400
         /// … over this rise (rise over run), fully within `beachBand.full` metres of the new
         /// shore, fading back into the refined surface by `beachBand.none` …
-        public var beachSlope: Double = 0.03
+        /// (1.2%: the bilinear coast it replaces lay within ±0.3 m of the sea for ~65 m, and the
+        /// swash needs that flat a beach to run up; 3% left it almost no swash and a hard waterline.)
+        public var beachSlope: Double = 0.012
         public var beachBand: (full: Double, none: Double) = (80, 250)
         /// … only where the ground is this low (metres above the sea; fading out between the
         /// two), so sea cliffs and steep headlands keep their shape.

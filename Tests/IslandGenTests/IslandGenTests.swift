@@ -198,10 +198,10 @@ final class IslandGenTests: XCTestCase {
         // (A straight line read off whole 9.8 m cells is itself 2.8 m RMS.)
         XCTAssertLessThan(after.rms, 0.5 * before.rms, "the smoothed coast runs straighter")
         XCTAssertEqual(after.mean, before.mean, accuracy: 30, "and stays where it was")
-        // A beach: 50 m inland of the waterline about 1.5 m up (beachSlope 0.03).
+        // A flat beach the swash can run up: 50 m inland of the waterline about 0.6 m up (beachSlope 0.012).
         let y = n * 8 / 2
         let x0 = (0..<smooth.width).first(where: { smooth[$0, y] > 0 })!
-        XCTAssertEqual(Double(smooth[x0 + Int(50 / smooth.cellSize), y]), 1.5, accuracy: 0.6)
+        XCTAssertEqual(Double(smooth[x0 + Int(50 / smooth.cellSize), y]), 0.6, accuracy: 0.3)
         XCTAssertEqual(Realism.measure(smooth).pits, 0)
     }
 
