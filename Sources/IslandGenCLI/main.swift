@@ -84,7 +84,9 @@ func parsed<T>(_ value: T?) -> T {
 
 /// Plant community weights plus moisture, exposure and bare-rock propensity, as bundle channels.
 func vegetationChannels(_ v: Vegetation.Result, hardness: Grid?) -> [(name: String, grid: Grid)] {
-    var channels: [(name: String, grid: Grid)] = Vegetation.Community.allCases.map { (name: $0.channel, grid: v.weight($0)) }
+    // Two cells out to sea, so the sand follows the refined shore, not the 78 m grid's.
+    let offshore = v.extendedOffshore(cells: 2)
+    var channels: [(name: String, grid: Grid)] = Vegetation.Community.allCases.map { (name: $0.channel, grid: offshore.weight($0)) }
     channels.append((name: "mai", grid: v.mai))
     channels.append((name: "exposure", grid: v.exposure))
     channels.append((name: "rock", grid: Vegetation.rockPropensity(v, hardness: hardness)))

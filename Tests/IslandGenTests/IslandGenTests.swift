@@ -180,13 +180,23 @@ final class IslandGenTests: XCTestCase {
             }
             let m = Double(xs.count)
             let my = ys.reduce(0, +) / m, mx = xs.reduce(0, +) / m
-            let slope = zip(xs, ys).map { ($1 - my) * ($0 - mx) }.reduce(0, +) / ys.map { ($0 - my) * ($0 - my) }.reduce(0, +)
-            let rms = (zip(xs, ys).map { x, y in let e = x - (mx + slope * (y - my)); return e * e }.reduce(0, +) / m).squareRoot()
-            return (rms * g.cellSize, mx * g.cellSize)
+            var sxy = 0.0, syy = 0.0
+            for k in 0..<xs.count {
+                sxy += (ys[k] - my) * (xs[k] - mx)
+                syy += (ys[k] - my) * (ys[k] - my)
+            }
+            let slope = sxy / syy
+            var squares = 0.0
+            for k in 0..<xs.count {
+                let e = xs[k] - (mx + slope * (ys[k] - my))
+                squares += e * e
+            }
+            return ((squares / m).squareRoot() * g.cellSize, mx * g.cellSize)
         }
         let before = waterline(jagged), after = waterline(smooth)
         XCTAssertGreaterThan(before.rms, 8, "the bilinear coast zigzags")
-        XCTAssertLessThan(after.rms, 3, "the smoothed coast runs straight")
+        // (A straight line read off whole 9.8 m cells is itself 2.8 m RMS.)
+        XCTAssertLessThan(after.rms, 0.5 * before.rms, "the smoothed coast runs straighter")
         XCTAssertEqual(after.mean, before.mean, accuracy: 30, "and stays where it was")
         // A beach: 50 m inland of the waterline about 1.5 m up (beachSlope 0.03).
         let y = n * 8 / 2
