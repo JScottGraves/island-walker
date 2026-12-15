@@ -1071,13 +1071,6 @@ float surfFoam(constant OceanParams &o, float4 setting, float4 crests, float2 he
     // How old the foam is: fresh for a second or two, old (opened up, breaking into a few
     // streaks) by ~5 s.
     float old = smoothstep(1.0, 5.0, age);
-    // Residual foam at the waterline in patches and threads, not a strip, thinning between waves.
-    float lace = (1.0 - smoothstep(0.02, 0.12, depth)) * smoothstep(0.45, 0.8, swashNoise(rs / 0.6 + 1.9) + 0.25 * n2);
-    float cover = saturate(bore + lace * 0.6 * setting.w * (1.0 - 0.6 * old));
-    if (cover <= 0.02) return 0.0;
-    roller = max(f1, f2);
-    // A pixel this coarse sees only the foam's cover.
-    if (footprint >= 0.5) return cover;
     // Each wave leaves a fresh pattern, drifting on with it and ageing: its rafts' walls thin
     // and break, its cells open up, and what's left is pulled out into streaks. (Drifting by the
     // sea's whole time instead magnified the slightest turn of the waves' heading into streaks.)
@@ -1086,6 +1079,18 @@ float surfFoam(constant OceanParams &o, float4 setting, float4 crests, float2 he
     float2 q = xy - heading * (0.6 * age + 0.12 * age * age) + float2(fract(wave * 0.6180340), fract(wave * 0.3819660)) * 977.0;
     // In world axes, turned off every lattice, and warped (more as it ages: stretched).
     float2 r = float2(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y);
+    // Residual foam at the waterline in patches and threads, not a strip, thinning between waves.
+    // Its patches are the wave's own (r: new with each wave, drifting with it): drawn from the
+    // world's fixed coordinates they stood still on the water, wave after wave, and their outline
+    // was a narrow threshold of one noise, a hard white edge; now they fade in over a wider
+    // range and die away as the wave ages, until the next wave's front brings fresh ones.
+    float lace = (1.0 - smoothstep(0.02, 0.15, depth)) * smoothstep(0.3, 0.85, swashNoise(r / 0.6 + 1.9) + 0.25 * n2);
+    float laceAge = (1.0 - 0.6 * old) * (1.0 - smoothstep(5.0, 12.0, age));
+    float cover = saturate(bore + lace * 0.6 * setting.w * laceAge);
+    if (cover <= 0.02) return 0.0;
+    roller = max(f1, f2);
+    // A pixel this coarse sees only the foam's cover.
+    if (footprint >= 0.5) return cover;
     float2 warp = foamNoise2(r / 2.3, 11u) * (1.0 + 1.5 * old);
     // Patches and streaks 5–20 m across: dense foam beside thin (x), and where the rafts are
     // tight and bubbly or wide and open (y; more of them wide as the foam ages).
