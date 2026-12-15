@@ -6,6 +6,8 @@ materials (docs/flora.md §9).
 
 MATERIALS_DIR holds the unzipped 1K-JPG downloads (ID_1K-JPG_Color.jpg, _NormalGL.jpg and
 _Displacement.jpg for each ID in LAYERS), from https://ambientcg.com/get?file=ID_1K-JPG.zip.
+A layer whose material isn't there is left as it is, its row in CREDITS.md kept, so one
+layer can be replaced without downloading them all.
 Needs Pillow and NumPy.
 
 Each layer becomes two 512² PNGs, tileable as the sources are (resized with wrap-around):
@@ -40,8 +42,12 @@ LAYERS = [
     ('bog', 'Moss003', (72, 86, 50)),                # wet moss over peat
     ('cliff', 'Rock029', (116, 72, 50)),             # weathered red basalt, lateritic soil
     ('montane', 'Ground068', (64, 72, 48)),          # moss over red soil and rock
-    ('rock', 'Rock031', (62, 60, 58)),               # bare basalt for steep slopes (Look.rock)
+    ('rock', 'Rock058', (62, 60, 58)),               # bare jointed basalt for steep slopes (Look.rock)
 ]
+
+# Colour kept of a source's own (1 all, 0 grey), where it differs from basalt: Rock058's
+# joints are filled with ochre that reads as glowing lava on dark rock.
+SATURATION = {'rock': 0.25}
 
 AUTHOR = 'Lennart Demes (ambientCG)'
 LICENCE = '[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)'
@@ -70,12 +76,27 @@ def resize_tiled(img, size=SIZE):
 
 def main(src, out):
     os.makedirs(out, exist_ok=True)
+    old = {}
+    credits = os.path.join(out, 'CREDITS.md')
+    if os.path.exists(credits):
+        for line in open(credits):
+            if line.startswith('| `ground-'):
+                old[line.split('`')[1]] = line.rstrip('\n')
     rows = []
     for name, material, target in LAYERS:
         def path(kind):
             return os.path.join(src, f'{material}_1K-JPG_{kind}.jpg')
+        if not os.path.exists(path('Color')):
+            if f'ground-{name}.png' not in old:
+                sys.exit(f'{material} not in {src}, and no earlier ground-{name}.png credited')
+            rows.append(old[f'ground-{name}.png'])
+            continue
         colour = np.asarray(resize_tiled(Image.open(path('Color')).convert('RGB')), dtype=np.float64)
         linear = decode(colour)
+        keep = SATURATION.get(name, 1.0)
+        if keep < 1.0:
+            grey = linear @ np.array([0.2126, 0.7152, 0.0722])
+            linear = grey[..., None] + keep * (linear - grey[..., None])
         mean = linear.reshape(-1, 3).mean(axis=0)
         linear *= decode(np.array(target, dtype=np.float64)) / np.maximum(mean, 1e-4)
         # Crevices photographed black: nothing on the ground reflects much under 1%.
@@ -94,7 +115,7 @@ def main(src, out):
         rows.append(f'| `ground-{name}.png`, `ground-{name}-normal.png` | [{material}]({url}) | {AUTHOR} | {LICENCE} |'
                     f' 512², mean set to sRGB {target}; displacement in the normal map\'s blue. |')
         print(name, material, 'source mean sRGB', tuple(int(v) for v in encode(mean).round()))
-    with open(os.path.join(out, 'CREDITS.md'), 'w') as f:
+    with open(credits, 'w') as f:
         f.write('# Ground texture credits\n\n'
                 'Cut by `tools/ground_textures.py` from the ambientCG materials below (1K-JPG\n'
                 'downloads): resized to 512² with wrap-around, colour mean set in linear light,\n'

@@ -363,7 +363,7 @@ drawn; the ground under and between them now looks like ground.
   | bog | Moss003 | wet moss over peat |
   | cliff | Rock029 | weathered red basalt, lateritic soil |
   | montane | Ground068 | moss over red soil and rock |
-  | (steep slopes) | Rock031 | bare dark basalt |
+  | (steep slopes) | Rock058 | bare jointed basalt (hex-tiled, TerrainShaders) |
 
   - Each is 512² (2 m across, so ~4 mm texels).
   - Its mean is set in linear light to a ground albedo near the luminance of its
