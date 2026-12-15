@@ -1076,7 +1076,15 @@ float surfFoam(constant OceanParams &o, float4 setting, float4 crests, float2 he
     // sea's whole time instead magnified the slightest turn of the waves' heading into streaks.)
     // The drift speeds up as the foam ages (the bore's return flow and the next wave's
     // pull), so the old foam moves rather than standing on the water.
-    float2 q = xy - heading * (0.6 * age + 0.12 * age * age) + float2(fract(wave * 0.6180340), fract(wave * 0.3819660)) * 977.0;
+    // At the waterline the foam left behind rides the swash instead: carried up the beach as
+    // the wave runs up and back down with the backwash (a couple of metres each way at 1–2 m/s
+    // over the wave's period), drifting slowly seaward. Carried on by the bore there it crept
+    // shoreward a metre every second or so and read as standing still.
+    float period = max(second ? o.waves.y : o.waves.x, 4.0);
+    float swashing = 1.0 - smoothstep(0.05, 0.6, depth);
+    float slosh = 2.5 * sin(6.2831853 * saturate(age / period)) - 0.2 * age;
+    float carried = mix(0.6 * age + 0.12 * age * age, slosh, swashing);
+    float2 q = xy - heading * carried + float2(fract(wave * 0.6180340), fract(wave * 0.3819660)) * 977.0;
     // In world axes, turned off every lattice, and warped (more as it ages: stretched).
     float2 r = float2(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y);
     // Residual foam at the waterline in patches and threads, not a strip, thinning between waves.
@@ -1117,13 +1125,16 @@ float surfFoam(constant OceanParams &o, float4 setting, float4 crests, float2 he
     // only where the streaks' noise tops what the cover leaves.
     float streak = 0.5 + 0.8 * foamNoise(float2(0.6 * r.x + 0.8 * r.y, 0.8 * r.x - 0.6 * r.y) / float2(10.0, 3.0)
                                          + 0.25 * warp, 37u);
-    float keep = smoothstep(-0.08, 0.08, streak - 1.05 + 2.6 * thick - 0.3 * old + roller);
+    // (The waterline's thin residual foam thins out over a wider margin: a crisp cut there drew
+    // hard white outlines on the water.)
+    float margin = mix(0.08, 0.4, swashing * (1.0 - roller));
+    float keep = smoothstep(-margin, margin, streak - 1.05 + 2.6 * thick - 0.3 * old + roller);
     float lacy = rafts * keep;
     // A pixel too coarse for the rafts sees their mean.
     lacy = mix(lacy, thick * (1.0 - 0.6 * open) * saturate(2.6 * thick - 0.3 * old + roller + 0.05),
                smoothstep(0.12, 0.35, footprint / mix(0.5, 1.5, wide)));
     // Thin foam is partly see-through (the water shows through it), dense foam opaque.
-    lacy *= mix(0.55, 1.0, saturate(1.4 * thick + roller));
+    lacy *= mix(mix(0.55, 0.35, swashing), 1.0, saturate(1.4 * thick + roller));
     return mix(lacy, cover, smoothstep(0.08, 0.5, footprint));
 }
 
