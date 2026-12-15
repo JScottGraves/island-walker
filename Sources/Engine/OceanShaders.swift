@@ -973,7 +973,6 @@ float surfBreakers(constant OceanParams &o, float arrival, float spacing, float 
     front = 0.0;
     age = 0.0;
     wave = 0.0;
-    if (hs < 0.05 || weight <= 0.0) return 0.0;
     // Sections 50–300 m long, re-dealt every wave, peeling: each one's front lags a little
     // towards one end. In world axes (xy is tens of kilometres: rotating it by the waves'
     // direction, which varies across a triangle, would scramble every pattern).
@@ -982,6 +981,9 @@ float surfBreakers(constant OceanParams &o, float arrival, float spacing, float 
     // How long ago this wave's front passed (s), and which wave it was: its foam's own clock.
     age = u0 * period;
     wave = index;
+    // (The foam's clock runs even where no wave of this system breaks: the waterline's lace
+    // reads it, and with none, age and wave stuck at 0 pinned it to the same spots for good.)
+    if (hs < 0.05 || weight <= 0.0) return 0.0;
     float set = surfSet(o, index, drift);
     // Waves break near H/h ≈ 0.78: a set's biggest (~1.8 Hs) from Hs/h ≈ 0.43, ~0.72 of the bake's
     // saturated Hs/h (o.waves.z), where all of them have broken. Breakers also need waves of some
@@ -1499,11 +1501,16 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
     float4 atten4 = 0.0;    // each cascade's amplitude factor here (the whitecaps')
     // Sheltered water is smoother at every scale: its capillaries follow the wind's lee, its
     // cascades their systems' shelter, so the glint narrows and calm water reads glassy.
-    float3 variance = oceanRemainder(o) * in.calm;
+    // The last half metre of water lies glassy, as the swash sheet on the sand beside it does
+    // (swashSheet): rough to the edge, it showed the wet floor through dull grey water right
+    // up to the sheet's bright sky reflection, a hard line along the shore.
+    float glassy = 0.05 + 0.95 * smoothstep(0.0, 0.5, in.depth);
+    float3 variance = oceanRemainder(o) * in.calm * glassy;
     uint mask = 0u;
     for (int c = 0; c < 4; c++) {
         float atten = oceanWaveFactor(o, c, in.depth, in.shelter[c]);
         atten4[c] = atten;
+        atten *= sqrt(glassy);
         float3 whole = float3(o.slopeXX[c], o.slopeYY[c], o.slopeXY[c]) * (atten * atten);
         // Past ~7 mips the map is its own mean: just variance.
         float mip = log2(max(footprint * float(kOceanN) * o.invPatch[c], 1.0));
