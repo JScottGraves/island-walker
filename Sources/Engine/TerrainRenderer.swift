@@ -154,6 +154,8 @@ public final class TerrainRenderer {
     let cloudShadowPipeline: MTLComputePipelineState
     /// Ray-traced sun visibility per pixel, from the prepass surface (nil without ray tracing).
     let sunShadowPipeline: MTLComputePipelineState?
+    /// The ground's small relief towards the sun at quarter resolution (nearSunMarch), read by sunShadow.
+    let nearSunPipeline: MTLComputePipelineState?
     /// Sunlight through the cloud layer over the island, from the cloud base up (r16Float).
     let cloudShadows: MTLTexture
     /// Tiling cloud noise baked at start: Perlin–Worley shapes (128³) and Worley edge
@@ -180,7 +182,7 @@ public final class TerrainRenderer {
         /// with lamps as well, which of them it sees past the buildings (lampLight, one channel
         /// per lamp; shading lights it with its own normals), and which lamps the buildings hide
         /// from every other pixel's 2×2 block (lampMasks, half size).
-        let surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
+        let surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
         let clouds: MTLTexture, cloudDistance: MTLTexture
         let history: [MTLTexture], historyDistance: [MTLTexture]
     }
@@ -410,10 +412,13 @@ public final class TerrainRenderer {
             desc.colorAttachments[0].pixelFormat = .rgba32Uint
             let sun = try library.makeFunction(name: "sunShadow", constantValues: constants)
             sunShadowPipeline = try device.makeComputePipelineState(function: sun)
+            guard let near = library.makeFunction(name: "nearSunMarch") else { throw RendererError.setup("near sun march") }
+            nearSunPipeline = try device.makeComputePipelineState(function: near)
         } else {
             desc.fragmentFunction = nil
             desc.colorAttachments[0].pixelFormat = .invalid  // a pass of its own, with no colour target
             sunShadowPipeline = nil
+            nearSunPipeline = nil
         }
         depthPipeline = try device.makeRenderPipelineState(descriptor: desc)
         desc.colorAttachments[0].pixelFormat = shadeFormat
@@ -1136,7 +1141,7 @@ public final class TerrainRenderer {
             d.storageMode = .private
             return device.makeTexture(descriptor: d)
         }
-        var surface: MTLTexture?, sun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
+        var surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
         if lampLightPipeline != nil {
             let m = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Uint, width: (width + 1) / 2,
                                                              height: (height + 1) / 2, mipmapped: false)
@@ -1160,7 +1165,12 @@ public final class TerrainRenderer {
             sunDesc.storageMode = .private
             surface = device.makeTexture(descriptor: surfaceDesc)
             sun = device.makeTexture(descriptor: sunDesc)
-            if surface == nil || sun == nil { return nil }
+            let nearDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg16Float, width: (width + 3) / 4 + 1,
+                                                                    height: (height + 3) / 4 + 1, mipmapped: false)
+            nearDesc.usage = [.shaderRead, .shaderWrite]
+            nearDesc.storageMode = .private
+            nearSun = device.makeTexture(descriptor: nearDesc)
+            if surface == nil || sun == nil || nearSun == nil { return nil }
         }
         guard let depth = device.makeTexture(descriptor: depthDesc),
               let clouds = reduced(.rgba16Float), let cloudDistance = reduced(.rg32Float),
@@ -1168,7 +1178,7 @@ public final class TerrainRenderer {
               let d0 = reduced(.rg32Float), let d1 = reduced(.rg32Float) else { return nil }
         return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
                        drawableWidth: drawableWidth, drawableHeight: drawableHeight,
-                       color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, lamp: lamp,
+                       color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, nearSun: nearSun, lamp: lamp,
                        lampMasks: lampMasks,
                        clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
     }
@@ -1521,9 +1531,19 @@ public final class TerrainRenderer {
 
         // 3. Sun rays from every terrain pixel (after the cloud shadow map, which skips them
         // under thick cloud).
-        if let sunShadowPipeline, let terrainAccel, let surface = targets.surface, let sun = targets.sun,
-           let rays = raysCmd.makeComputeCommandEncoder() {
+        if let sunShadowPipeline, let nearSunPipeline, let terrainAccel, let surface = targets.surface,
+           let sun = targets.sun, let nearSun = targets.nearSun, let rays = raysCmd.makeComputeCommandEncoder() {
             rays.label = "sun rays"
+            // The ground's small relief towards the sun, at one pixel per 4×4 block (nearSunMarch).
+            rays.setComputePipelineState(nearSunPipeline)
+            rays.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            var params = terrainParams
+            rays.setBytes(&params, length: MemoryLayout<TerrainParams>.stride, index: 1)
+            rays.setBuffer(frameTerrain.pages, offset: 0, index: 2)
+            var detailParams = detail.params
+            rays.setBytes(&detailParams, length: MemoryLayout<TerrainDetail.Params>.stride, index: 3)
+            rays.setTextures([surface, targets.depth, streamer.tiles, detail.texture, nearSun], range: 0..<5)
+            rays.dispatchThreads(MTLSize(width: nearSun.width, height: nearSun.height, depth: 1), threadsPerThreadgroup: group)
             rays.setComputePipelineState(sunShadowPipeline)
             rays.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             rays.setAccelerationStructure(terrainAccel, bufferIndex: 1)
@@ -1539,6 +1559,7 @@ public final class TerrainRenderer {
                 rays.setBytes(&origin, length: 12, index: 5)
             }
             walkerShadows?.bind(rays, raysIndex: 7, accelIndex: 8)
+            rays.setTexture(nearSun, index: 7)
             // The terrain at one pixel per 2×2 block, then the rest where those disagree.
             var pass: UInt32 = 0
             rays.setBytes(&pass, length: 4, index: 2)

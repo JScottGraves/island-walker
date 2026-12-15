@@ -2559,6 +2559,127 @@ kernel void walkerInstances(constant WalkerInstance *in [[buffer(0)]],
     if (i < count) out[i] = in[i];
 }
 
+// ---- Near-field terrain sun shadows (research/pali-rock.md, option D) ----
+// The traced rays meet only the 78 m shadow mesh, so nothing smaller (flow ledges, joints,
+// dikes, the 10 m flutes, boulders) cast a sun shadow. Within kNearSunEnd of the camera a
+// short march towards the sun through the detail clipmap adds them: 12 steps spread
+// geometrically from 25 cm to 60 m, each reading the clipmap level with samples about an
+// eighth of its distance along apart (never finer than the level drawn at the pixel's distance, so the march
+// meets the surface the pixel shows rather than one finer than it). Faded out from
+// kNearSunStart to kNearSunEnd; the mesh's own rays take over beyond.
+constant float kNearSunStart = 160.0, kNearSunEnd = 300.0;
+constant int kNearSunSteps = 12;
+constant float kNearSunFirst = 0.25, kNearSunReach = 60.0;
+
+// The sun a point on `g`'s surface gets past the ground near it (1 lit … 0 shadowed). p: the
+// point; n: its normal; l: towards the sun; distance: from the camera; jitter: 0…1, a different
+// start each pixel and frame, which TAA averages. `Ground` gives height(xy, level) on level
+// `level` of spacing(level) metres, of levels() levels from fine to coarse.
+template <typename Ground>
+float nearSunVisibility(Ground g, float3 p, float3 n, float3 l, float distance, float jitter) {
+    float fade = 1.0 - smoothstep(kNearSunStart, kNearSunEnd, distance);
+    if (fade <= 0.0 || l.z <= 0.0) return 1.0;
+    int levels = g.levels();
+    // The level the terrain is drawn with here (CDLOD keeps ~280 samples to the ring's edge).
+    int base = 0;
+    while (base < levels - 1 && g.spacing(base) * 200.0 < distance) base++;
+    // Off the surface along its normal, further on steep ground: a wall drawn between two
+    // samples stands up to half a spacing off the bilinear surface the march reads, which
+    // would otherwise shadow it in blotches. The first step is no shorter than a spacing.
+    float near = g.spacing(base);
+    float3 o = p + n * (0.03 + 0.0005 * distance + 0.6 * near * (1.0 - n.z));
+    float first = max(kNearSunFirst, near);
+    // Once the ray is 15 m over where it started, only relief the shadow mesh's own rays
+    // see could still reach it: above a low sun the march stops short of kNearSunReach,
+    // and its steps stay close enough together to meet a fin a metre thick.
+    float reach = min(kNearSunReach, 15.0 / l.z);
+    float ratio = log2(max(reach, 2.0 * first) / first);
+    float visible = 1.0;
+    for (int i = 0; i < kNearSunSteps; i++) {
+        float t = first * exp2(ratio * (float(i) + jitter) / float(kNearSunSteps));
+        float3 q = o + l * t;
+        int level = base;
+        while (level < levels - 1 && g.spacing(level) < 0.12 * t) level++;
+        float spacing = g.spacing(level);
+        // Above the ground by `gap`: the penumbra widens with distance (the sun's disc, and
+        // some slack for coarser levels' bilinear surfaces).
+        float gap = q.z - g.height(q.xy, level);
+        float soft = 0.015 * t + 0.06 * spacing;
+        visible = min(visible, smoothstep(-soft, soft, gap + 0.03 * spacing));
+        if (visible <= 0.0) break;
+    }
+    return mix(1.0, visible, fade);
+}
+
+// The game's ground for nearSunVisibility: the detail clipmap's levels (a level that doesn't
+// hold the point yet hands it to coarser ones, then to the streamed data).
+struct ClipmapGround {
+    constant TerrainParams *t;
+    constant DetailParams *d;
+    texture2d_array<float, access::read> detail;
+    const device int *pages;
+    texture2d_array<ushort, access::read> tiles;
+    float height(float2 xy, int level) const { return chainHeight(*t, *d, detail, pages, tiles, level, xy); }
+    float spacing(int level) const { return d->level[level].spacing; }
+    int levels() const { return d->levels; }
+};
+
+// Whether a pixel takes the near-field march: ground, rock or a building facing the sun
+// (not a tree's leaves or an impostor, not the sky), within its reach.
+bool nearSunApplies(SunSurface s, float3 l, float distance) {
+    return !s.sky && !s.tree && !s.impostor && distance < kNearSunEnd && l.z > 0.0 && dot(s.n, l) > 0.0;
+}
+
+// The near-field march at one pixel per 4×4 block, into a quarter-resolution texture: a small
+// kernel of its own keeps many threads in flight to hide the clipmap reads, which inside
+// sunShadow (heavy with its rays) cost several times more; at one pixel per 2×2 block it
+// still cost 1–1.6 ms on cliffs at low sun. The shadows it finds are soft and a few metres
+// long, so sunShadow's upsampling (nearSunAt) loses little.
+kernel void nearSunMarch(constant Uniforms &u [[buffer(0)]],
+                         constant TerrainParams &terrainParams [[buffer(1)]],
+                         const device int *pages [[buffer(2)]],
+                         constant DetailParams &detailParams [[buffer(3)]],
+                         texture2d<uint, access::read> surface [[texture(0)]],
+                         depth2d<float, access::read> depth [[texture(1)]],
+                         texture2d_array<ushort, access::read> tiles [[texture(2)]],
+                         texture2d_array<float, access::read> detail [[texture(3)]],
+                         texture2d<float, access::write> out [[texture(4)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (any(gid >= uint2(out.get_width(), out.get_height()))) return;
+    uint2 g = min(gid * 4u, uint2(depth.get_width(), depth.get_height()) - 1u);
+    float3 l = normalize(u.sunDirection);
+    SunSurface s = sunSurface(surface, depth, g);
+    float distance = length(u.cameraPosition - s.p);
+    float near = 1.0;
+    if (nearSunApplies(s, l, distance)) {
+        ClipmapGround ground = { &terrainParams, &detailParams, detail, pages, tiles };
+        float jitter = fract(52.9829189 * fract(dot(float2(g) + 0.5, float2(0.06711056, 0.00583715))) + 0.618034 * u.frame.z);
+        near = nearSunVisibility(ground, s.p, s.n, l, distance, jitter);
+    }
+    // With the marched point's distance, for nearSunAt to keep to one surface.
+    out.write(float4(near, s.sky ? -1.0 : distance, 0.0, 0.0), gid);
+}
+
+// The near-field sun at a full-resolution pixel from the quarter-resolution march: the
+// marched pixels at the corners of its 4×4 cell, bilinear, but only those about as far from
+// the camera as it is (on its own surface; 1 where none is: a silhouette's edge, where a lit
+// sliver costs less than a march).
+float nearSunAt(texture2d<float, access::read> near, uint2 g, float distance) {
+    uint2 cell = g / 4u;
+    float2 f = float2(g & 3u) / 4.0;
+    uint2 last = uint2(near.get_width(), near.get_height()) - 1u;
+    float sum = 0.0, total = 0.0;
+    for (int k = 0; k < 4; k++) {
+        float w = (k & 1 ? f.x : 1.0 - f.x) * (k >> 1 ? f.y : 1.0 - f.y);
+        if (w <= 0.0) continue;
+        float2 c = near.read(min(cell + uint2(k & 1, k >> 1), last)).rg;
+        if (abs(c.y - distance) > 0.03 * distance + 0.1) continue;
+        sum += w * c.x;
+        total += w;
+    }
+    return total > 0.0 ? sum / total : 1.0;
+}
+
 // Two passes over the prepass surface. Pass 0 traces the terrain at one pixel per 2×2
 // block (crowns per 4×4). Pass 1 fills in the rest: where the traced pixels around one agree (all lit
 // or all shadowed, on the same surface) it takes their answer, crowns among tree pixels
@@ -2583,6 +2704,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
                       constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
                       constant WalkerRays &walker [[buffer(7)]],
                       instance_acceleration_structure walkerBody [[buffer(8)]],
+                      texture2d<float, access::read> nearSun [[texture(7)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint2 g = pass == 0u ? gid * 2u : gid;
     uint2 size = uint2(out.get_width(), out.get_height());
@@ -2650,6 +2772,11 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         visibility = rayTracedSun(origin, crown ? l : s.n, l, float2(g) + 0.5, distance, u.maxHeight,
                                   u.cloudLayer.w / float(meshHeights.get_width()), terrain);
     }
+    // The ground's own small relief (nearSunMarch, at quarter resolution), multiplied into the
+    // trees' share (green) for shading: red stays the mesh's, which pass 1 shares by its rule.
+    float near = 1.0;
+    if (visibility > 0.0 && nearSunApplies(s, l, distance))
+        near = nearSunAt(nearSun, g, distance);
     // Leaves offset towards the sun (cards are two-sided), the ground along its normal.
     float leaves = 1.0;
     if (kTreeShadows && visibility > 0.0 && !s.sky && !s.impostor) {
@@ -2667,7 +2794,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     }
     // The walker's body, per pixel (with the trees' share: the buildings' is shared over blocks).
     if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walkerBody, walker, s.p + s.n * 0.02, l, 300.0);
-    out.write(float4(visibility, leaves, 0.0, built), g);
+    out.write(float4(visibility, leaves * near, 0.0, built), g);
 }
 
 // Night sky: procedural stars and a Milky Way (not real star positions), on a celestial

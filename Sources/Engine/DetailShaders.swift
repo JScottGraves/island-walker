@@ -42,10 +42,13 @@ float detailSample(constant DetailParams &d, texture2d_array<float, access::read
     float2 f = s - s0;
     int2 i = int2(s0);
     int n = d.size;
-    float h00 = detail.read(uint2(wrapIndex(i, n)), uint(l)).r;
-    float h10 = detail.read(uint2(wrapIndex(i + int2(1, 0), n)), uint(l)).r;
-    float h01 = detail.read(uint2(wrapIndex(i + int2(0, 1), n)), uint(l)).r;
-    float h11 = detail.read(uint2(wrapIndex(i + int2(1, 1), n)), uint(l)).r;
+    // One wrap (integer remainders are slow on the GPU), its neighbour by a compare.
+    uint2 a = uint2(wrapIndex(i, n));
+    uint2 b = select(a + 1u, uint2(0u), a + 1u >= uint(n));
+    float h00 = detail.read(a, uint(l)).r;
+    float h10 = detail.read(uint2(b.x, a.y), uint(l)).r;
+    float h01 = detail.read(uint2(a.x, b.y), uint(l)).r;
+    float h11 = detail.read(b, uint(l)).r;
     return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
 }
 
