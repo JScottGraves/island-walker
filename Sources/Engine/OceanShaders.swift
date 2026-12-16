@@ -884,6 +884,12 @@ float foamRafts(float2 q, float open, float aa) {
     return max(1.0 - hole, wall) * (1.0 - gone);
 }
 
+// The shorebreak (surfSetting): metres from the (smoothed) shoreline over which the waves
+// re-form (all of them within x, none past y), their significant height's share of the inner
+// water's depth, and the beach's underwater step they break on (rise over run).
+constant float2 kShoreFace = float2(60.0, 130.0);
+constant float kReform = 0.4;
+constant float kShoreFaceSlope = 0.08;
 
 // What the surf does around a water point, worked out per vertex from the wave texture
 // (WaveRefraction: the crests refracted and shoaled over the bathymetry): the trade swell's and
@@ -892,8 +898,8 @@ float foamRafts(float2 q, float open, float aa) {
 // smoothed over ~150 m, or the local one where shallower) and how much waterline
 // lace waves leave (w); through `crests` each system's arrival (in its periods) and the spacing
 // of its crests (m), through `heading` the direction each travels, and through `drift` the
-// sets' timing (surfSetDrift). Far from any shallows
-// (deeper than 8 m, fading in from there) there is none.
+// sets' timing (surfSetDrift). Out past where the sets' biggest waves break (~2.5 Hs deep, at
+// least 8 m) there is none.
 float4 surfSetting(constant Uniforms &u, constant OceanParams &o, constant TerrainParams &t, texture2d<float> shore,
                    texture2d<float> waves, texture2d<float> slopes, float2 xy, float depth, thread float4 &crests,
                    thread float4 &heading, thread float &drift, thread float2 &beta) {
@@ -909,7 +915,10 @@ float4 surfSetting(constant Uniforms &u, constant OceanParams &o, constant Terra
     float4 w = surfWavesAt(waves, xy, t.domainSize, gradient, local);
     // None in pockets of sea a few tens of metres inland of the smoothed shoreline, fading in
     // from 8 m deep.
-    float inland = (1.0 - smoothstep(25.0, 60.0, -setting.r)) * (1.0 - smoothstep(6.0, 8.0, depth));
+    // (Out to where its sets' biggest waves break, ~2.5 Hs deep, not a fixed 8 m: the trade
+    // swell's break lay at 6 m on the swell-facing coasts, right in the fade.)
+    float reach = max(8.0, 3.0 * max(w.z, w.w));
+    float inland = (1.0 - smoothstep(25.0, 60.0, -setting.r)) * (1.0 - smoothstep(0.75 * reach, reach, depth));
     float2 g1 = float2(gradient.x, gradient.z), g2 = float2(gradient.y, gradient.w);
     float l1 = length(g1), l2 = length(g2);
     // Spacing between crests: the wavelength over the smoothed depth (held to WaveRefraction's
@@ -928,7 +937,20 @@ float4 surfSetting(constant Uniforms &u, constant OceanParams &o, constant Terra
     beta = slopes.sample(linear, xy / t.domainSize, level(0)).xy;
     // Breaking against the shallower of the smoothed depth and the bake's (~40 m): the bake held
     // the heights to its own, and the shore break and the reef's knolls are where it is less.
-    return float4(w.z * inland, w.w * inland, min(setting.a, local), lace);
+    float breakDepth = min(setting.a, local);
+    // The shorebreak (research/anywater.md): inside the outer break the waves are bores in a
+    // saturated surf zone (the bake's Hs ≈ 0.6 h), which never break again. Nearing the beach
+    // they re-form, smaller, over the inner water (Hs ~kReform of its smoothed depth) and break
+    // again on the beach's steep underwater step: there the breaking depth is the floor's own,
+    // and the bed as steep as that step (Refine.shorefaceSlope), so they plunge.
+    float face = 1.0 - smoothstep(kShoreFace.x, kShoreFace.y, setting.r);
+    if (face > 0.0) {
+        float2 reformed = min(w.zw, kReform * max(setting.a, 1.0));
+        w.zw = mix(w.zw, reformed, face);
+        breakDepth = mix(breakDepth, max(depth, 0.0), face);
+        beta = mix(beta, max(beta, float2(kShoreFaceSlope)), face);
+    }
+    return float4(w.z * inland, w.w * inland, breakDepth, lace);
 }
 
 // ---- Breaking waves (research/waves.md, item 4): face, lip and plunge ----
@@ -1324,7 +1346,10 @@ float surfWave(constant OceanParams &o, float4 setting, float4 crests, float4 he
     float2 weight = surfWeights(setting);
     SurfCrestOut c1 = surfCrest(o, crests.x, crests.z, setting.x, setting.z, beta.x, o.waves.x, xy, filter, time, drift, weight.x);
     SurfCrestOut c2 = surfCrest(o, crests.y, crests.w, setting.y, setting.z, beta.y, o.waves.y, xy, filter, time, drift, weight.y);
-    float fade = (1.0 - smoothstep(4.0, 6.0, depth)) * saturate(setting.w / 0.35);
+    // Faded out past where the sets' biggest waves break (~2.5 Hs deep), the cascades carrying
+    // the sea beyond: a fixed 4–6 m cut the crest off just where the trade swell breaks.
+    float deep = max(6.0, 2.8 * max(setting.x, setting.y));
+    float fade = (1.0 - smoothstep(0.7 * deep, deep, depth)) * saturate(setting.w / 0.35);
     shift = (heading.xy * c1.d + heading.zw * c2.d) * fade;
     slope = (heading.xy * c1.dz + heading.zw * c2.dz) * fade;
     stretch = (c1.dd + c2.dd) * fade;

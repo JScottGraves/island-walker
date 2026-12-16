@@ -67,6 +67,8 @@ func usage() -> Never {
       --notch --notch-wavelength   RMS height and longest wavelength (m) of notches along sharpened crests (defaults 8, 200)
       --shore-smoothing --shore-wander --beach-slope   σ (m, 0 = off) of the smoothed coastline, its noise RMS (m) and the beach
                                    rise reshaped from it on low shores (defaults 70, 10, 0.012)
+      --shoreface SLOPE,DEPTH   the beach's steep underwater step the shorebreak breaks on: slope at the waterline,
+                                   depth it levels off at (defaults 0.08,2.5; 0,0 = off)
       --bundle             write the island bundle (tiled, mip-mapped maps for the runtime) to DIR
       --flexure-distance   distance inland in metres at which flexure reaches its full height (default 1500)
       --headwall-retreat   retreat of every face steeper than 0.6, m/yr at 3 m/yr rain; 0 disables (default 0)
@@ -144,6 +146,10 @@ func parseRefine(_ flag: String, _ value: String) -> Bool {
     case "--shore-smoothing": refineParams.shoreSmoothing = parsed(Double(value))
     case "--shore-wander": refineParams.shoreWander = parsed(Double(value))
     case "--beach-slope": refineParams.beachSlope = parsed(Double(value))
+    case "--shoreface":
+        let v = value.split(separator: ",").compactMap { Double($0) }
+        guard v.count == 2 else { usage() }
+        (refineParams.shorefaceSlope, refineParams.shorefaceDepth) = (v[0], v[1])
     default: return false
     }
     return true

@@ -82,6 +82,15 @@ public enum Refine {
         /// … and under water within `seaBand` (the shore ramp, `shoreSlope`, shapes it from there:
         /// blending the sea floor out to 250 m kept it a metre deep 100 m out instead of three).
         public var seaBand: (full: Double, none: Double) = (20, 60)
+        /// Under water the beach drops as a steep shoreface (the sand step a beach's surf breaks
+        /// on): `shorefaceSlope` at the waterline, levelling off towards `shorefaceDepth` metres,
+        /// blended in over `shorefaceBand` (only ever deepening the floor past `seaBand.full`).
+        /// The 10 m grid and the shore ramp smooth this step away, and without it every wave
+        /// breaks hundreds of metres out on a 1:40–1:100 bed and spills, with no shorebreak
+        /// (research/anywater.md). 0 turns it off.
+        public var shorefaceSlope: Double = 0.08
+        public var shorefaceDepth: Double = 2.5
+        public var shorefaceBand: (full: Double, none: Double) = (60, 150)
         /// … only where the ground is this low (metres above the sea; fading out between the
         /// two), so sea cliffs and steep headlands keep their shape.
         public var beachHeight: (full: Double, none: Double) = (4, 10)
@@ -324,7 +333,7 @@ public enum Refine {
 
         let wanderSeed = Hash.mix(p.seed ^ 0x5348_4F52_45)
         let wanderRMS = fbmRMS(gain: 0.5, octaves: 3)
-        let reach = Float(p.beachBand.none + 4 * p.shoreWander)
+        let reach = Float(Swift.max(p.beachBand.none, p.shorefaceSlope > 0 && p.shorefaceDepth > 0 ? p.shorefaceBand.none : 0) + 4 * p.shoreWander)
         fine.values.withUnsafeMutableBufferPointer { buffer in
             let out = SharedBuffer(buffer)
             Parallel.forRanges(rows) { range in
@@ -339,6 +348,18 @@ public enum Refine {
                         let wander = p.shoreWander / wanderRMS * Noise.fbm(px / p.shoreWanderWavelength, py / p.shoreWanderWavelength,
                                                                           seed: wanderSeed, octaves: 3)
                         let s = Double(signed[i]) + wander
+                        if s < 0 && p.shorefaceSlope > 0 && p.shorefaceDepth > 0 {
+                            // The shoreface: steep at the waterline, levelling off at its depth.
+                            let depth = p.shorefaceDepth * (1 - exp(s * p.shorefaceSlope / p.shorefaceDepth))
+                            let weight = low * (1 - smoothstep(p.shorefaceBand.full, p.shorefaceBand.none, -s))
+                            guard weight > 0 else { continue }
+                            // Within the shore ramp's band the step replaces the ground (the
+                            // smoothed waterline); past it it only deepens.
+                            let target = -s < p.seaBand.full ? -depth : Swift.min(-depth, h)
+                            let v = h + (target - h) * weight
+                            out[i] = seaLevel + Float(Swift.min(v, -0.01))
+                            continue
+                        }
                         let band = s > 0 ? p.beachBand : p.seaBand
                         let weight = low * (1 - smoothstep(band.full, band.none, abs(s)))
                         guard weight > 0 else { continue }
