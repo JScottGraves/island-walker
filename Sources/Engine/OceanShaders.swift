@@ -973,7 +973,6 @@ float surfBreakers(constant OceanParams &o, float arrival, float spacing, float 
     front = 0.0;
     age = 0.0;
     wave = 0.0;
-    if (hs < 0.05 || weight <= 0.0) return 0.0;
     // Sections 50–300 m long, re-dealt every wave, peeling: each one's front lags a little
     // towards one end. In world axes (xy is tens of kilometres: rotating it by the waves'
     // direction, which varies across a triangle, would scramble every pattern).
@@ -982,6 +981,9 @@ float surfBreakers(constant OceanParams &o, float arrival, float spacing, float 
     // How long ago this wave's front passed (s), and which wave it was: its foam's own clock.
     age = u0 * period;
     wave = index;
+    // (The foam's clock runs even where no wave of this system breaks: the waterline's lace
+    // reads it, and with none, age and wave stuck at 0 pinned it to the same spots for good.)
+    if (hs < 0.05 || weight <= 0.0) return 0.0;
     float set = surfSet(o, index, drift);
     // Waves break near H/h ≈ 0.78: a set's biggest (~1.8 Hs) from Hs/h ≈ 0.43, ~0.72 of the bake's
     // saturated Hs/h (o.waves.z), where all of them have broken. Breakers also need waves of some
@@ -1071,21 +1073,34 @@ float surfFoam(constant OceanParams &o, float4 setting, float4 crests, float2 he
     // How old the foam is: fresh for a second or two, old (opened up, breaking into a few
     // streaks) by ~5 s.
     float old = smoothstep(1.0, 5.0, age);
-    // Residual foam at the waterline in patches and threads, not a strip, thinning between waves.
-    float lace = (1.0 - smoothstep(0.02, 0.12, depth)) * smoothstep(0.45, 0.8, swashNoise(rs / 0.6 + 1.9) + 0.25 * n2);
-    float cover = saturate(bore + lace * 0.6 * setting.w * (1.0 - 0.6 * old));
-    if (cover <= 0.02) return 0.0;
-    roller = max(f1, f2);
-    // A pixel this coarse sees only the foam's cover.
-    if (footprint >= 0.5) return cover;
     // Each wave leaves a fresh pattern, drifting on with it and ageing: its rafts' walls thin
     // and break, its cells open up, and what's left is pulled out into streaks. (Drifting by the
     // sea's whole time instead magnified the slightest turn of the waves' heading into streaks.)
     // The drift speeds up as the foam ages (the bore's return flow and the next wave's
     // pull), so the old foam moves rather than standing on the water.
-    float2 q = xy - heading * (0.6 * age + 0.12 * age * age) + float2(fract(wave * 0.6180340), fract(wave * 0.3819660)) * 977.0;
+    // At the waterline the foam left behind rides the swash instead: carried up the beach as
+    // the wave runs up and back down with the backwash (a couple of metres each way at 1–2 m/s
+    // over the wave's period), drifting slowly seaward. Carried on by the bore there it crept
+    // shoreward a metre every second or so and read as standing still.
+    float period = max(second ? o.waves.y : o.waves.x, 4.0);
+    float swashing = 1.0 - smoothstep(0.05, 0.6, depth);
+    float slosh = 2.5 * sin(6.2831853 * saturate(age / period)) - 0.2 * age;
+    float carried = mix(0.6 * age + 0.12 * age * age, slosh, swashing);
+    float2 q = xy - heading * carried + float2(fract(wave * 0.6180340), fract(wave * 0.3819660)) * 977.0;
     // In world axes, turned off every lattice, and warped (more as it ages: stretched).
     float2 r = float2(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y);
+    // Residual foam at the waterline in patches and threads, not a strip, thinning between waves.
+    // Its patches are the wave's own (r: new with each wave, drifting with it): drawn from the
+    // world's fixed coordinates they stood still on the water, wave after wave, and their outline
+    // was a narrow threshold of one noise, a hard white edge; now they fade in over a wider
+    // range and die away as the wave ages, until the next wave's front brings fresh ones.
+    float lace = (1.0 - smoothstep(0.02, 0.15, depth)) * smoothstep(0.3, 0.85, swashNoise(r / 0.6 + 1.9) + 0.25 * n2);
+    float laceAge = (1.0 - 0.6 * old) * (1.0 - smoothstep(5.0, 12.0, age));
+    float cover = saturate(bore + lace * 0.6 * setting.w * laceAge);
+    if (cover <= 0.02) return 0.0;
+    roller = max(f1, f2);
+    // A pixel this coarse sees only the foam's cover.
+    if (footprint >= 0.5) return cover;
     float2 warp = foamNoise2(r / 2.3, 11u) * (1.0 + 1.5 * old);
     // Patches and streaks 5–20 m across: dense foam beside thin (x), and where the rafts are
     // tight and bubbly or wide and open (y; more of them wide as the foam ages).
@@ -1112,13 +1127,16 @@ float surfFoam(constant OceanParams &o, float4 setting, float4 crests, float2 he
     // only where the streaks' noise tops what the cover leaves.
     float streak = 0.5 + 0.8 * foamNoise(float2(0.6 * r.x + 0.8 * r.y, 0.8 * r.x - 0.6 * r.y) / float2(10.0, 3.0)
                                          + 0.25 * warp, 37u);
-    float keep = smoothstep(-0.08, 0.08, streak - 1.05 + 2.6 * thick - 0.3 * old + roller);
+    // (The waterline's thin residual foam thins out over a wider margin: a crisp cut there drew
+    // hard white outlines on the water.)
+    float margin = mix(0.08, 0.4, swashing * (1.0 - roller));
+    float keep = smoothstep(-margin, margin, streak - 1.05 + 2.6 * thick - 0.3 * old + roller);
     float lacy = rafts * keep;
     // A pixel too coarse for the rafts sees their mean.
     lacy = mix(lacy, thick * (1.0 - 0.6 * open) * saturate(2.6 * thick - 0.3 * old + roller + 0.05),
                smoothstep(0.12, 0.35, footprint / mix(0.5, 1.5, wide)));
     // Thin foam is partly see-through (the water shows through it), dense foam opaque.
-    lacy *= mix(0.55, 1.0, saturate(1.4 * thick + roller));
+    lacy *= mix(mix(0.55, 0.35, swashing), 1.0, saturate(1.4 * thick + roller));
     return mix(lacy, cover, smoothstep(0.08, 0.5, footprint));
 }
 
@@ -1483,11 +1501,16 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
     float4 atten4 = 0.0;    // each cascade's amplitude factor here (the whitecaps')
     // Sheltered water is smoother at every scale: its capillaries follow the wind's lee, its
     // cascades their systems' shelter, so the glint narrows and calm water reads glassy.
-    float3 variance = oceanRemainder(o) * in.calm;
+    // The last half metre of water lies glassy, as the swash sheet on the sand beside it does
+    // (swashSheet): rough to the edge, it showed the wet floor through dull grey water right
+    // up to the sheet's bright sky reflection, a hard line along the shore.
+    float glassy = 0.05 + 0.95 * smoothstep(0.0, 0.5, in.depth);
+    float3 variance = oceanRemainder(o) * in.calm * glassy;
     uint mask = 0u;
     for (int c = 0; c < 4; c++) {
         float atten = oceanWaveFactor(o, c, in.depth, in.shelter[c]);
         atten4[c] = atten;
+        atten *= sqrt(glassy);
         float3 whole = float3(o.slopeXX[c], o.slopeYY[c], o.slopeXY[c]) * (atten * atten);
         // Past ~7 mips the map is its own mean: just variance.
         float mip = log2(max(footprint * float(kOceanN) * o.invPatch[c], 1.0));

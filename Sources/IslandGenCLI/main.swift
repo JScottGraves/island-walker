@@ -66,7 +66,7 @@ func usage() -> Never {
       --crest-tip --crest-max --crest-width FULL,NONE --crest-slope START,FULL   crest sharpening shape (defaults 2 m, 45 m, 200,450 m, 0.25,0.55)
       --notch --notch-wavelength   RMS height and longest wavelength (m) of notches along sharpened crests (defaults 8, 200)
       --shore-smoothing --shore-wander --beach-slope   σ (m, 0 = off) of the smoothed coastline, its noise RMS (m) and the beach
-                                   rise reshaped from it on low shores (defaults 70, 10, 0.03)
+                                   rise reshaped from it on low shores (defaults 70, 10, 0.012)
       --bundle             write the island bundle (tiled, mip-mapped maps for the runtime) to DIR
       --flexure-distance   distance inland in metres at which flexure reaches its full height (default 1500)
       --headwall-retreat   retreat of every face steeper than 0.6, m/yr at 3 m/yr rain; 0 disables (default 0)
