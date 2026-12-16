@@ -18,13 +18,13 @@ struct OceanParams {
     float4 morphStart[4];   // per LOD of the sea's quadtree
     float4 morphEnd[4];
     float4 grid;            // finest cell (m), LOD count, significant wave height (m), choppiness
-    float4 time;            // seconds into the sea's loop, last frame's, surf waves' height scale, unused
+    float4 time;            // seconds into the sea's loop, last frame's, surf waves' height scale, caustics on (1/0)
     float4 absorption;      // water absorption per metre (rgb)
     float4 scattering;      // molecular scattering per metre (rgb); w: particle scattering per metre
     float4 sss;             // subsurface tint (rgb), strength
     float4 surf;            // significant height of the wind sea (with the trade swell) and of the swell (m),
                             // swell period (s), depth-limited Hs/h for the long waves (only w used now)
-    float4 surfFrom;        // where the swell comes from (xy) and the wind sea (zw), unit vectors (unused)
+    float4 surfFrom;        // xy unused; z: glitter facet size (m, 0 off: oceanSparkle); w: slicks' strength (0 off)
     float4 waves;           // the surf's systems (the refraction texture's): trade swell and north
                             // swell periods (s), breaker index (Hs/h), waves per set
     float4 breaking;        // breaking waves: Iribarren scale, lip on (1/0), impact foam cell (m) and side (cells)
@@ -98,8 +98,51 @@ float3 oceanRemainder(constant OceanParams &o) {
 // the eye; `floorLight`: the sea floor's light already through the water (0 for open sea);
 // `path`: metres the view travels underwater to that floor (huge for open sea); `sunLight`:
 // sun visibility × cloud; `crest`: height above the mean sea (m). Pre-exposure radiance.
+// Sun glitter (after Ultra Water, MIT; research/anywater.md, item 4): the glint is made of a
+// finite number of facets (`facet` metres across) that mirror the sun's disc. Over a cell a
+// pixel wide (`footprint` m, in world axes so it stays put as the view moves) the count is
+// Poisson with mean `lam` (how many facets the smooth glint stands for there); the glint is
+// scaled by count / mean (1 on average), each cell drawing anew a few times a second and
+// crossfading, so the glint twinkles instead of lying as a smooth smear. Fades to 1 where so
+// many facets fill a cell that they average out.
+float oceanPoisson(float lam, float r) {
+    if (lam > 8.0) {
+        // Normal (logistic) approximation.
+        float z = 0.5513 * log(max(r, 1e-6) / max(1.0 - r, 1e-6));
+        return max(floor(lam + sqrt(lam) * z + 0.5), 0.0);
+    }
+    float p = exp(-lam), f = p, k = 0.0;
+    for (int i = 0; i < 24 && r > f; i++) {
+        k += 1.0;
+        p *= lam / k;
+        f += p;
+    }
+    return k;
+}
+
+float oceanSparkle(float density, float2 xy, float footprint, float facet, float time) {
+    if (facet <= 0.0 || footprint <= 0.0) return 1.0;
+    // Cells no finer than 1 cm (world coordinates are tens of kilometres: float steps ~4 mm).
+    float lvl = log2(max(footprint, 0.01));
+    float l0 = floor(lvl), fl = lvl - l0;
+    float t = time * 4.0, slot = floor(t), ft = smoothstep(0.0, 1.0, t - slot);
+    float g[2];
+    for (int k = 0; k < 2; k++) {
+        float cell = exp2(l0 + float(k));
+        float lam = density * (cell / facet) * (cell / facet);
+        if (lam > 60.0 || lam < 1e-4) { g[k] = 1.0; continue; }
+        int2 c = int2(floor(xy / cell));
+        uint seed = uint(int(l0) + k + 64);
+        float n0 = oceanPoisson(lam, hashUnit(detailHash(c, seed * 7919u + uint(int(slot)))));
+        float n1 = oceanPoisson(lam, hashUnit(detailHash(c, seed * 7919u + uint(int(slot) + 1))));
+        g[k] = mix(n0, n1, ft) / lam;
+    }
+    return min(mix(g[0], g[1], fl), 16.0);
+}
+
 float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float> env, float3 n, float2 slope,
-                  float3 variance, float3 v, float3 floorLight, float path, float sunLight, float crest) {
+                  float3 variance, float3 v, float3 floorLight, float path, float sunLight, float crest,
+                  float2 xy, float footprint) {
     float3 l = normalize(u.sunDirection);
     // Facets turned towards the eye cover more of what it sees, the more so the more grazing
     // the view: the mean seen facet leans towards the eye by about σ² tan θ (at most ~0.8σ,
@@ -129,6 +172,10 @@ float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float
         float p = exp(-0.5 * q) / (6.2831853 * sqrt(det));
         float hz = max(h.z, 0.05);
         float glint = waterFresnel(dot(h, v)) * p / (4.0 * max(v.z, 0.08) * hz * hz * hz * hz);
+        // The share of a facet's slopes that sees the sun's disc (0.27° across, a slope circle
+        // ~0.0024 / h_z² wide) gives the facets per cell that mirror it.
+        float facets = p * 1.8e-5 / (hz * hz * hz * hz);
+        glint *= oceanSparkle(facets, xy, footprint, o.surfFrom.z, o.time.x);
         color += u.sunRadiance * (glint * sunLight * smoothstep(0.0, 0.03, l.z));
     }
 
@@ -442,7 +489,7 @@ float4 swashSheet(constant OceanParams &o, float hs, float period, float2 xy, fl
 
 """
 
-let oceanShaderSource = """
+let oceanShaderSource = causticShaderSource + """
 // ---- Ocean: spectrum, FFT, displacement maps (OceanRenderer.update) ----
 constant uint kOceanN = 256;
 
@@ -1444,7 +1491,8 @@ struct OceanFloor {
 
 OceanFloor oceanFloor(constant Uniforms &u, constant TerrainParams &t, const device int *pages,
                       texture2d_array<ushort, access::read> tiles, float3 p, float3 dir, float depth,
-                      float footprint, float sunLight, float cloudSun, float4 shape) {
+                      float footprint, float sunLight, float cloudSun, float4 shape,
+                      constant OceanParams &o, texture2d<float> caustics, float causticAtten) {
     // Heights two levels finer than the pixel: a level as coarse as the pixel blends the land
     // into the floor along a shore and lifts the channels beside it.
     int level = clamp(int(floor(log2(max(footprint / t.cellMetres, 1.0)))) - 2, 0, t.levels - 1);
@@ -1465,7 +1513,9 @@ OceanFloor oceanFloor(constant Uniforms &u, constant TerrainParams &t, const dev
     // Sand under water is soaked, as the wet beach above the waterline is (terrainFragment).
     float3 albedo = mix(kSand * kWetSand, kReef, reef) * (0.88 + 0.24 * groundNoise(xy / 3.7 + 5.0));
     float3 l = normalize(u.sunDirection);
-    f.light = litSurface(u, albedo, n, saturate(dot(n, l)), sunLight, 1.0, 1.0, cloudSun);
+    // The waves gather the sun into moving lines on the floor (Caustics): only its direct light.
+    float caustic = causticsAt(o, u, caustics, xy, f.below, causticAtten, footprint);
+    f.light = litSurface(u, albedo, n, saturate(dot(n, l)), sunLight * caustic, 1.0, 1.0, cloudSun);
     return f;
 }
 
@@ -1487,6 +1537,7 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
                               texture2d_array<float> moments [[texture(7)]],
                               texture2d<float> environment [[texture(8)]],
                               texture2d_array<float> foam [[texture(12)]],
+                              texture2d<float> caustics [[texture(13)]],
                               constant TerrainParams &t [[buffer(3)]],
                               const device int *pages [[buffer(5)]],
                               texture2d_array<ushort, access::read> tiles [[texture(9)]],
@@ -1505,12 +1556,18 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
     // (swashSheet): rough to the edge, it showed the wet floor through dull grey water right
     // up to the sheet's bright sky reflection, a hard line along the shore.
     float glassy = 0.05 + 0.95 * smoothstep(0.0, 0.5, in.depth);
-    float3 variance = oceanRemainder(o) * in.calm * glassy;
+    // Slicks (research/anywater.md, item 4): long patches of calmer water, where surface films
+    // damp the capillaries and the shortest waves, so the far sea is not one even speckle.
+    float slick = mix(1.0 - o.surfFrom.w, 1.0,
+                      smoothstep(0.3, 0.7, groundNoise(in.plane / float2(420.0, 160.0) + 17.3)
+                                           * 0.7 + 0.3 * groundNoise(in.plane / 61.0 + 3.1)));
+    float3 variance = oceanRemainder(o) * in.calm * glassy * (slick * slick);
     uint mask = 0u;
     for (int c = 0; c < 4; c++) {
         float atten = oceanWaveFactor(o, c, in.depth, in.shelter[c]);
         atten4[c] = atten;
         atten *= sqrt(glassy);
+        if (c == 3) atten *= mix(1.0, slick, 0.6);
         float3 whole = float3(o.slopeXX[c], o.slopeYY[c], o.slopeXY[c]) * (atten * atten);
         // Past ~7 mips the map is its own mean: just variance.
         float mip = log2(max(footprint * float(kOceanN) * o.invPatch[c], 1.0));
@@ -1562,7 +1619,8 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
     float waterDepth = in.depth;
     if (in.depth < 120.0) {
         float3 refracted = refract(-v, n, 1.0 / kWaterIndex);
-        OceanFloor f = oceanFloor(u, t, pages, tiles, in.world, refracted, in.depth, footprint, sunLight, cloudSun, in.floorShape);
+        OceanFloor f = oceanFloor(u, t, pages, tiles, in.world, refracted, in.depth, footprint, sunLight, cloudSun, in.floorShape,
+                                  o, caustics, atten4[3]);
         path = f.path;
         // From the mean sea down to the floor: the surface's facets (triangles a few centimetres
         // apart in the shallows) would draw the foam's edges along them.
@@ -1572,7 +1630,8 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
         float3 c = o.absorption.rgb + o.scattering.rgb + o.scattering.w;
         floorLight = f.light * exp(-kd * f.below - c * path);
     }
-    float3 color = oceanShade(u, o, environment, n, -n.xy / max(n.z, 0.05), variance, v, floorLight, path, sunLight, in.crest);
+    float3 color = oceanShade(u, o, environment, n, -n.xy / max(n.z, 0.05), variance, v, floorLight, path, sunLight, in.crest,
+                              in.plane, oceanFootprint(u, dist));
     // Foam over the shallows (its own white: albedo ~0.8, lit by sun and sky, in the sun's and
     // the clouds' shadows), hiding the glint and the water beneath where it's dense.
     if (in.surf.x + in.surf.y > 0.05 || waterDepth < 0.12) {

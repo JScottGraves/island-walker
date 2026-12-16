@@ -3034,7 +3034,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant Uniforms &u [[buffe
         float height = max(u.cameraPosition.z - u.seaLevel, 1.0);
         float dist = height / max(-dir.z, 1e-5);
         float3 water = oceanShade(u, ocean, environment, float3(0.0, 0.0, 1.0), float2(0.0), oceanFlatVariance(ocean),
-                                  -dir, float3(0.0), 1e5, 1.0, 0.0);
+                                  -dir, float3(0.0), 1e5, 1.0, 0.0, float2(0.0), 0.0);
         color = mix(water, skyAbove(skyView, dir), kHazeMax * (1.0 - exp(-dist / kHazeDistance)));
     }
     // The sun's disc (0.53°), far brighter than anything else; the tone mapper clips it.
