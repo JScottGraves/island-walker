@@ -249,6 +249,11 @@ let swashShaderSource = """
 constant float kSwashBeta = 0.05;
 constant float kSwashShare = 0.65;
 constant float kSwashReach = 80.0;
+// The uprush's water over the sand behind its front (m): the water's vertices lift to it
+// (oceanSwash).
+constant float kSwashSheet = 0.06;
+// How far below the front the lifted water stops (m): the bore's foam is the sand's (swashSheet).
+constant float kSwashBore = 0.04;
 
 // The shore texture at uv, bilinear in full precision: the hardware's filter weights have 8
 // bits, which on this coarse texture steps the shore distance by decimetres, and the swash's
@@ -378,7 +383,9 @@ float swashPhase(float arrival, float period, float2 xy, float time, thread floa
 // The swash's clock (swashClock) at a point near the shore, for the sand's pixels and the
 // water's vertices alike (so the sheet and the water's edge agree): the waves' clock and height
 // where they reach the sand, read at the waterline (5 m inland of the smoothed shoreline, from the
-// shore texel `shoreTexel` at xy), so the timing doesn't run on up the beach; through `up` the
+// shore texel `shoreTexel` at xy), so the timing doesn't run on up the beach, nor differ out in
+// the water (read there, the still line drained in one place and flooded the next, across the
+// shore); through `up` the
 // up-beach direction along the smoothed shore field.
 float3 swashClockAt(constant OceanParams &o, texture2d<float> shore, texture2d<float> waves, float domain, float2 xy,
                     float4 shoreTexel, thread float &hs, thread float2 &up) {
@@ -389,7 +396,7 @@ float3 swashClockAt(constant OceanParams &o, texture2d<float> shore, texture2d<f
     up = length(grad) > 1e-4 ? -normalize(grad) : float2(0.0, 1.0);
     float4 gradient;
     float bakeDepth;
-    float4 wavesTexel = surfWavesAt(waves, xy + up * min(shoreTexel.r + 5.0, 0.0), domain, gradient, bakeDepth);
+    float4 wavesTexel = surfWavesAt(waves, xy + up * (shoreTexel.r + 5.0), domain, gradient, bakeDepth);
     return swashClock(o, wavesTexel, hs);
 }
 
@@ -408,18 +415,25 @@ float swashBase(constant OceanParams &o, float hs, float arrival, float period, 
 // (y) the foam they stranded along their highest line (fading over a few seconds), (z) metres
 // the current sheet's front stands above it (≤ 0 where it hasn't reached), (w) the swash's
 // phase; and through `front` and `runup0` the front's height now and this wave's run-up.
-float4 swashSand(constant OceanParams &o, float hs, float arrival, float period, float2 xy, float h, float time,
-                 float drift, thread float &front, thread float &runup0) {
-    float n;
-    float phase = swashPhase(arrival, period, xy, time, n);
-    float wet = 0.0, foam = 0.0;
+// The swash's front at xy now (m above the sea; the sand's sheet and the water's vertices
+// alike): from the moving still line (swashBase) up the run-up and back, but no higher than the
+// run-up: on top of it the setup carried the sheet onto the flat berm above, where it flooded
+// whole triangles of the mesh at once (straight edges). Through `phase`, `n`, `base` and
+// `runup0` the swash's phase and wave, the still line and this wave's run-up.
+float swashFront(constant OceanParams &o, float hs, float arrival, float period, float2 xy, float time, float drift,
+                 thread float &phase, thread float &n, thread float &base, thread float &runup0) {
+    phase = swashPhase(arrival, period, xy, time, n);
     runup0 = swashRunup(o, hs, period, xy, n, drift);
     float x0 = phase / kSwashShare;
-    // From the moving still line (swashBase), as the water's edge does, but no higher than the
-    // run-up: on top of it the setup carried the sheet onto the flat berm above, where it
-    // flooded whole triangles of the mesh at once (straight edges).
-    float base = swashBase(o, hs, arrival, period, time, phase, drift);
-    front = min(base + (phase < kSwashShare ? runup0 * 4.0 * x0 * (1.0 - x0) : 0.0), max(runup0, base));
+    base = swashBase(o, hs, arrival, period, time, phase, drift);
+    return min(base + (phase < kSwashShare ? runup0 * 4.0 * x0 * (1.0 - x0) : 0.0), max(runup0, base));
+}
+
+float4 swashSand(constant OceanParams &o, float hs, float arrival, float period, float2 xy, float h, float time,
+                 float drift, thread float &front, thread float &runup0) {
+    float n, phase, base;
+    front = swashFront(o, hs, arrival, period, xy, time, drift, phase, n, base, runup0);
+    float wet = 0.0, foam = 0.0;
     for (int k = 0; k < 4; k++) {
         float runup = swashRunup(o, hs, period, xy, n - float(k), drift);
         float since = (phase + float(k) - 0.5 * kSwashShare) * period;   // s since its highest
@@ -1442,7 +1456,8 @@ float3 oceanWater(constant OceanParams &o, texture2d_array<float> maps, OceanPoi
 // The still sea's swing by the shore (swashBase) at a water vertex at `time`, the same as the
 // sand's swash reads (terrainFragment): full over the sand and the last half metre of water,
 // gone by 3 m deep and 25–40 m out past the smoothed shoreline (where the sand stops looking).
-float oceanSwash(constant Uniforms &u, constant OceanParams &o, texture2d<float> shore, texture2d<float> waves,
+float oceanSwash(constant Uniforms &u, constant OceanParams &o, constant TerrainParams &t, const device int *pages,
+                 texture2d_array<ushort, access::read> tiles, texture2d<float> shore, texture2d<float> waves,
                  float2 xy, float depth, float time) {
     if (depth > 3.0) return 0.0;
     float4 shoreTexel = shoreAt(shore, xy / u.cloudLayer.w);
@@ -1450,13 +1465,29 @@ float oceanSwash(constant Uniforms &u, constant OceanParams &o, texture2d<float>
     float hs;
     float2 up;
     float3 clock = swashClockAt(o, shore, waves, u.cloudLayer.w, xy, shoreTexel, hs, up);
-    float n;
-    float phase = swashPhase(clock.x, clock.y, xy, time, n);
-    float base = swashBase(o, hs, clock.x, clock.y, time, phase, surfSetDrift(xy));
+    float n, phase, base, runup;
+    float front = swashFront(o, hs, clock.x, clock.y, xy, time, surfSetDrift(xy), phase, n, base, runup);
+    // Over the sand the uprush lifts the water too, as a sheet a few centimetres thick behind its
+    // front (swashSheet's), up to the front: where the front stands over the sand the water's
+    // edge is there, and the depth test against the sand draws it. Never below the still line.
+    float sand = -depth;
+    // Its edge kSwashBore behind the front, so the sand's sheet still draws the bore's foam
+    // along the front (the water drawn over it hid it).
+    float level = max(base, min(front - kSwashBore, sand + kSwashSheet));
+    // Raised only where the sea reaches: not over a runnel behind a berm the water doesn't top
+    // (the sand 5–40 m down the beach higher than the level), which it filled as a flat grey
+    // pond on dry sand.
+    if (level > 0.0) {
+        float berm = -1e4;
+        for (int k = 0; k < 4; k++) {
+            berm = max(berm, levelHeight(t, pages, tiles, 0, xy - up * (5.0 * float(1 << k))));
+        }
+        level *= 1.0 - smoothstep(level - 0.02, level + 0.05, berm - u.seaLevel);
+    }
     // Spent 25–60 m inland of the smoothed shoreline as the sand's swash is (terrainFragment's
     // reach): cut off at kSwashReach, the setup lifted the water over low flat sand far inland,
     // ending along a straight edge.
-    return base * (1.0 - smoothstep(0.5, 3.0, depth)) * (1.0 - smoothstep(25.0, 40.0, shoreTexel.r))
+    return level * (1.0 - smoothstep(0.5, 3.0, depth)) * (1.0 - smoothstep(25.0, 40.0, shoreTexel.r))
            * (1.0 - smoothstep(25.0, 60.0, -shoreTexel.r));
 }
 
@@ -1491,7 +1522,7 @@ vertex OceanOut oceanVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     out.calm = p.calm;
     out.surf = surfSetting(u, o, t, shore, waves, slopes, p.plane, p.depth, out.crests, out.heading, out.drift, out.beta);
     out.filter = p.filter;
-    out.swash = oceanSwash(u, o, shore, waves, p.plane, p.depth, o.time.x);
+    out.swash = oceanSwash(u, o, t, pages, tiles, shore, waves, p.plane, p.depth, o.time.x);
     float3 d = oceanWater(o, displacement, p, out.surf, out.crests, out.heading, out.beta, out.drift, o.time.x, out.swash,
                           out.surfShape);
     out.world = float3(p.plane + d.xy, u.seaLevel + d.z);
@@ -1528,10 +1559,10 @@ vertex OceanMotionOut oceanMotionVertex(uint vid [[vertex_id]], uint iid [[insta
     float4 setting = surfSetting(u, o, t, shore, waves, slopes, p.plane, p.depth, crests, heading, drift, beta);
     float3 unused;
     float3 d = oceanWater(o, displacement, p, setting, crests, heading, beta, drift, o.time.x,
-                          oceanSwash(u, o, shore, waves, p.plane, p.depth, o.time.x), unused);
+                          oceanSwash(u, o, t, pages, tiles, shore, waves, p.plane, p.depth, o.time.x), unused);
     float3 world = float3(p.plane + d.xy, u.seaLevel + d.z);
     float3 d0 = oceanWater(o, previous, p, setting, crests, heading, beta, drift, o.time.y,
-                           oceanSwash(u, o, shore, waves, p.plane, p.depth, o.time.y), unused);
+                           oceanSwash(u, o, t, pages, tiles, shore, waves, p.plane, p.depth, o.time.y), unused);
     float3 before = float3(p.plane + d0.xy, u.seaLevel + d0.z);
     OceanMotionOut out;
     out.world = world;
