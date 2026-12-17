@@ -894,10 +894,16 @@ float foamRafts(float2 q, float open, float aa) {
 }
 
 // The shorebreak (surfSetting): metres from the (smoothed) shoreline over which the waves
-// re-form (all of them within x, none past y), their significant height's share of the inner
-// water's depth, and the beach's underwater step they break on (rise over run).
-constant float2 kShoreFace = float2(60.0, 130.0);
-constant float kReform = 0.4;
+// re-form (all of them within x, none past y), their significant height's share of the
+// bigger system's offshore one, and the beach's underwater step they break on (rise over run).
+// (A share of the offshore height, not of the inner water's smoothed depth: that varied from
+// beach to beach with the bar ~150 m out, and broke them anywhere from the sand to 60 m out.
+// 0.26 of the 2.3 m trade swell, ~0.6 m, breaks ~1.4 m deep: 30–40 m out on the step. Both
+// systems the same: the inner water sets it, and the 1.5 m north swell's own share broke ~10 m out.)
+// Re-forming from 100 m in leaves the bores' whitewater over the inner bar and a 30–40 m lull of
+// green waves before the shorebreak (from 130 m the surf zone looked empty from the air).
+constant float2 kShoreFace = float2(50.0, 100.0);
+constant float kReform = 0.26;
 constant float kShoreFaceSlope = 0.08;
 
 // What the surf does around a water point, worked out per vertex from the wave texture
@@ -949,12 +955,12 @@ float4 surfSetting(constant Uniforms &u, constant OceanParams &o, constant Terra
     float breakDepth = min(setting.a, local);
     // The shorebreak (research/anywater.md): inside the outer break the waves are bores in a
     // saturated surf zone (the bake's Hs ≈ 0.6 h), which never break again. Nearing the beach
-    // they re-form, smaller, over the inner water (Hs ~kReform of its smoothed depth) and break
+    // they re-form, smaller, over the inner water (Hs ~kReform of the offshore height) and break
     // again on the beach's steep underwater step: there the breaking depth is the floor's own,
     // and the bed as steep as that step (Refine.shorefaceSlope), so they plunge.
     float face = 1.0 - smoothstep(kShoreFace.x, kShoreFace.y, setting.r);
     if (face > 0.0) {
-        float2 reformed = min(w.zw, kReform * max(setting.a, 1.0));
+        float2 reformed = min(w.zw, kReform * max(o.surf.x, o.surf.y));
         w.zw = mix(w.zw, reformed, face);
         breakDepth = mix(breakDepth, max(depth, 0.0), face);
         beta = mix(beta, max(beta, float2(kShoreFaceSlope)), face);
