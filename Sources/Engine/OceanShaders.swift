@@ -120,6 +120,8 @@ float oceanPoisson(float lam, float r) {
     return k;
 }
 
+constant float kSparkleCap = 4.0;
+
 float oceanSparkle(float density, float2 xy, float footprint, float facet, float time) {
     if (facet <= 0.0 || footprint <= 0.0) return 1.0;
     // Cells no finer than 1 cm (world coordinates are tens of kilometres: float steps ~4 mm).
@@ -129,15 +131,20 @@ float oceanSparkle(float density, float2 xy, float footprint, float facet, float
     float g[2];
     for (int k = 0; k < 2; k++) {
         float cell = exp2(l0 + float(k));
-        float lam = density * (cell / facet) * (cell / facet);
-        if (lam > 60.0 || lam < 1e-4) { g[k] = 1.0; continue; }
+        // At least kSparkleCap⁻¹ facets per cell: sparser glints would each have to be brighter
+        // than the cap to keep the smooth glint's mean, and the cap threw that light away (the
+        // whole sun path went dark where the facets were few). Sparser than that, that share of
+        // the cells glints at the cap instead. (A low cap: the tone mapper clips brighter specks,
+        // and the path then reads dimmer than the smooth glint.)
+        float lam = max(density * (cell / facet) * (cell / facet), 1.0 / kSparkleCap);
+        if (lam > 60.0) { g[k] = 1.0; continue; }
         int2 c = int2(floor(xy / cell));
         uint seed = uint(int(l0) + k + 64);
         float n0 = oceanPoisson(lam, hashUnit(detailHash(c, seed * 7919u + uint(int(slot)))));
         float n1 = oceanPoisson(lam, hashUnit(detailHash(c, seed * 7919u + uint(int(slot) + 1))));
         g[k] = mix(n0, n1, ft) / lam;
     }
-    return min(mix(g[0], g[1], fl), 16.0);
+    return min(mix(g[0], g[1], fl), 2.0 * kSparkleCap);
 }
 
 float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float> env, float3 n, float2 slope,
@@ -175,7 +182,9 @@ float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float
         // The share of a facet's slopes that sees the sun's disc (0.27° across, a slope circle
         // ~0.0024 / h_z² wide) gives the facets per cell that mirror it.
         float facets = p * 1.8e-5 / (hz * hz * hz * hz);
-        glint *= oceanSparkle(facets, xy, footprint, o.surfFrom.z, o.time.x);
+        // A pixel's footprint on the water is stretched 1/cos θ along the view: at a grazing
+        // view it holds that many more facets, and the far sun path stays smooth.
+        glint *= oceanSparkle(facets / max(v.z, 0.02), xy, footprint, o.surfFrom.z, o.time.x);
         color += u.sunRadiance * (glint * sunLight * smoothstep(0.0, 0.03, l.z));
     }
 
