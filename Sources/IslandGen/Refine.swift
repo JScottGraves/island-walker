@@ -304,7 +304,13 @@ public enum Refine {
                 guard metres < 200 else { continue }
                 let px = (Double(i % width) + 0.5) * fineCell, py = (Double(i / width) + 0.5) * fineCell
                 let slope = p.shoreSlope * exp(0.7 * Noise.fbm(px / 800, py / 800, seed: beachSeed, octaves: 3))
-                let ramp = seaLevel - Float(slope * metres * exp(Swift.max(0, metres - 60) / 30))
+                var drop = slope * metres * exp(Swift.max(0, metres - 60) / 30)
+                // Never shallower than the beach's underwater step (smoothShore's shoreface): the
+                // cap raised it back to this ~1.5% ramp, and the waves spilled across it again.
+                if p.shorefaceSlope > 0 && p.shorefaceDepth > 0 {
+                    drop = Swift.max(drop, p.shorefaceDepth * (1 - exp(-metres * p.shorefaceSlope / p.shorefaceDepth)))
+                }
+                let ramp = seaLevel - Float(drop)
                 fine.values[i] = Swift.min(seaLevel - 0.01, Swift.max(values[i], ramp))
             }
         }
