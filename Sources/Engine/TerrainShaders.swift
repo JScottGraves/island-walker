@@ -2102,20 +2102,11 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
         constexpr sampler bilinear(filter::linear, address::clamp_to_edge);
         float4 shoreTexel = shoreAt(shore, in.world.xy / u.cloudLayer.w);
         if (shoreTexel.r > -kSwashReach && shoreTexel.r < 40.0) {
-            // Up-beach along the smoothed shore field.
-            float e = 60.0 / u.cloudLayer.w;
-            float2 uv = in.world.xy / u.cloudLayer.w;
-            float2 grad = float2(shoreAt(shore, uv + float2(e, 0.0)).r - shoreAt(shore, uv - float2(e, 0.0)).r,
-                                 shoreAt(shore, uv + float2(0.0, e)).r - shoreAt(shore, uv - float2(0.0, e)).r);
-            float2 up = length(grad) > 1e-4 ? -normalize(grad) : float2(0.0, 1.0);
-            // The waves' clock and height where they reach the sand: read at the waterline (5 m
-            // inland of the smoothed shoreline), so the timing doesn't run on up the beach.
-            float4 gradient;
-            float bakeDepth;
-            float4 wavesTexel = surfWavesAt(surfWaves, in.world.xy + up * min(shoreTexel.r + 5.0, 0.0), u.cloudLayer.w,
-                                            gradient, bakeDepth);
+            // The waves' clock and height where they reach the sand, and up-beach (the water's
+            // vertices read the same, oceanSwash).
             float hs;
-            float3 clock = swashClock(ocean, wavesTexel, hs);
+            float2 up;
+            float3 clock = swashClockAt(ocean, shore, surfWaves, u.cloudLayer.w, in.world.xy, shoreTexel, hs, up);
             float d = distance(u.cameraPosition, in.world);
             float far = smoothstep(150.0, 300.0, d);
             float front = 0.0, runup = 0.0;

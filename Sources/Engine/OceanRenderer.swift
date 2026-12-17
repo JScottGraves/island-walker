@@ -387,7 +387,10 @@ final class OceanRenderer {
                         Float(spectrum.swell.measuredSignificantHeight),
                         Float(2 * Double.pi / spectrum.swell.peakOmega), Float(tuning["shallow"] ?? 0.6)),
             // Glitter facets ~1 cm (sparkle=, 0 off) and slicks' strength (slick=, 0 off).
-            surfFrom: SIMD4(0, 0, Float(tuning["sparkle"] ?? 0.01), Float(tuning["slick"] ?? 0.5)),
+            // The still line's swing by the shore (swashBase): backwash drawdown and setup, shares
+            // of the run-up's scale (backwash=, setup=).
+            surfFrom: SIMD4(Float(tuning["backwash"] ?? 1.0), Float(tuning["setup"] ?? 0.4),
+                            Float(tuning["sparkle"] ?? 0.01), Float(tuning["slick"] ?? 0.5)),
             waves: SIMD4(Float(tradePeriod), Float(swellPeriod), Float(WaveRefraction.breakerIndex), 7),
             // The bathymetry (10 m grid, the surf's bake 40 m) smooths reef edges and bars into
             // gentler slopes than the real bed's: their Iribarren numbers ×1.5.
