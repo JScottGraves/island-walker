@@ -205,6 +205,35 @@ final class IslandGenTests: XCTestCase {
         XCTAssertEqual(Realism.measure(smooth).pits, 0)
     }
 
+    /// A beach's underwater step (Params.shorefaceSlope, shorefaceDepth): the floor drops steeply
+    /// off the waterline and levels out at ~2.5 m, and the shore ramp's cap (shoreSlope, ~1.5%)
+    /// that follows smoothShore doesn't raise it back to a 1:70 bed the waves spill across.
+    func testRefineKeepsTheShorefaceStep() {
+        let n = 48
+        var coarse = Grid(width: n, height: n, cellSize: 78.125)
+        for y in 0..<n {
+            for x in 0..<n {
+                let d = (Double(x) - 12) * 78.125
+                coarse[x, y] = d > 0 ? Float(1 + d * 0.02) : -20
+            }
+        }
+        let area = Realism.drainageArea(coarse, seaLevel: 0)
+        var p = Refine.Params()
+        p.factor = 8
+        p.detail = 0
+        p.gentle = 0
+        p.crestSharpen = 0
+        p.shoreWander = 0
+        let fine = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p, seaFloor: coarse)
+        let y = n * 8 / 2
+        let x0 = (0..<fine.width).first(where: { fine[$0, y] > 0 })!
+        func depth(_ metres: Double) -> Double { -Double(fine[x0 - Int((metres / fine.cellSize).rounded()), y]) }
+        // 2.5 (1 − e^(−0.08 d / 2.5)): ~0.7 m at 10 m, ~1.5 m at 30 m, ~2.1 m at 60 m.
+        XCTAssertEqual(depth(30), 1.5, accuracy: 0.4, "steep off the waterline")
+        XCTAssertEqual(depth(60), 2.1, accuracy: 0.4)
+        XCTAssertEqual(Realism.measure(fine).pits, 0)
+    }
+
     func testGeneratedIslandHasNoShallowPlatform() {
         var p = Island.Params()
         p.seed = 42

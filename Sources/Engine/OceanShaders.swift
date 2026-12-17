@@ -18,13 +18,13 @@ struct OceanParams {
     float4 morphStart[4];   // per LOD of the sea's quadtree
     float4 morphEnd[4];
     float4 grid;            // finest cell (m), LOD count, significant wave height (m), choppiness
-    float4 time;            // seconds into the sea's loop, last frame's, surf waves' height scale, unused
+    float4 time;            // seconds into the sea's loop, last frame's, surf waves' height scale, caustics on (1/0)
     float4 absorption;      // water absorption per metre (rgb)
     float4 scattering;      // molecular scattering per metre (rgb); w: particle scattering per metre
     float4 sss;             // subsurface tint (rgb), strength
     float4 surf;            // significant height of the wind sea (with the trade swell) and of the swell (m),
                             // swell period (s), depth-limited Hs/h for the long waves (only w used now)
-    float4 surfFrom;        // where the swell comes from (xy) and the wind sea (zw), unit vectors (unused)
+    float4 surfFrom;        // xy: the shore's backwash and setup (swashBase); z: glitter facet size (m, 0 off: oceanSparkle); w: slicks' strength (0 off)
     float4 waves;           // the surf's systems (the refraction texture's): trade swell and north
                             // swell periods (s), breaker index (Hs/h), waves per set
     float4 breaking;        // breaking waves: Iribarren scale, lip on (1/0), impact foam cell (m) and side (cells)
@@ -98,8 +98,58 @@ float3 oceanRemainder(constant OceanParams &o) {
 // the eye; `floorLight`: the sea floor's light already through the water (0 for open sea);
 // `path`: metres the view travels underwater to that floor (huge for open sea); `sunLight`:
 // sun visibility × cloud; `crest`: height above the mean sea (m). Pre-exposure radiance.
+// Sun glitter (after Ultra Water, MIT; research/anywater.md, item 4): the glint is made of a
+// finite number of facets (`facet` metres across) that mirror the sun's disc. Over a cell a
+// pixel wide (`footprint` m, in world axes so it stays put as the view moves) the count is
+// Poisson with mean `lam` (how many facets the smooth glint stands for there); the glint is
+// scaled by count / mean (1 on average), each cell drawing anew a few times a second and
+// crossfading, so the glint twinkles instead of lying as a smooth smear. Fades to 1 where so
+// many facets fill a cell that they average out.
+float oceanPoisson(float lam, float r) {
+    if (lam > 8.0) {
+        // Normal (logistic) approximation.
+        float z = 0.5513 * log(max(r, 1e-6) / max(1.0 - r, 1e-6));
+        return max(floor(lam + sqrt(lam) * z + 0.5), 0.0);
+    }
+    float p = exp(-lam), f = p, k = 0.0;
+    for (int i = 0; i < 24 && r > f; i++) {
+        k += 1.0;
+        p *= lam / k;
+        f += p;
+    }
+    return k;
+}
+
+constant float kSparkleCap = 4.0;
+
+float oceanSparkle(float density, float2 xy, float footprint, float facet, float time) {
+    if (facet <= 0.0 || footprint <= 0.0) return 1.0;
+    // Cells no finer than 1 cm (world coordinates are tens of kilometres: float steps ~4 mm).
+    float lvl = log2(max(footprint, 0.01));
+    float l0 = floor(lvl), fl = lvl - l0;
+    float t = time * 4.0, slot = floor(t), ft = smoothstep(0.0, 1.0, t - slot);
+    float g[2];
+    for (int k = 0; k < 2; k++) {
+        float cell = exp2(l0 + float(k));
+        // At least kSparkleCap⁻¹ facets per cell: sparser glints would each have to be brighter
+        // than the cap to keep the smooth glint's mean, and the cap threw that light away (the
+        // whole sun path went dark where the facets were few). Sparser than that, that share of
+        // the cells glints at the cap instead. (A low cap: the tone mapper clips brighter specks,
+        // and the path then reads dimmer than the smooth glint.)
+        float lam = max(density * (cell / facet) * (cell / facet), 1.0 / kSparkleCap);
+        if (lam > 60.0) { g[k] = 1.0; continue; }
+        int2 c = int2(floor(xy / cell));
+        uint seed = uint(int(l0) + k + 64);
+        float n0 = oceanPoisson(lam, hashUnit(detailHash(c, seed * 7919u + uint(int(slot)))));
+        float n1 = oceanPoisson(lam, hashUnit(detailHash(c, seed * 7919u + uint(int(slot) + 1))));
+        g[k] = mix(n0, n1, ft) / lam;
+    }
+    return min(mix(g[0], g[1], fl), 2.0 * kSparkleCap);
+}
+
 float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float> env, float3 n, float2 slope,
-                  float3 variance, float3 v, float3 floorLight, float path, float sunLight, float crest) {
+                  float3 variance, float3 v, float3 floorLight, float path, float sunLight, float crest,
+                  float2 xy, float footprint) {
     float3 l = normalize(u.sunDirection);
     // Facets turned towards the eye cover more of what it sees, the more so the more grazing
     // the view: the mean seen facet leans towards the eye by about σ² tan θ (at most ~0.8σ,
@@ -129,6 +179,12 @@ float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float
         float p = exp(-0.5 * q) / (6.2831853 * sqrt(det));
         float hz = max(h.z, 0.05);
         float glint = waterFresnel(dot(h, v)) * p / (4.0 * max(v.z, 0.08) * hz * hz * hz * hz);
+        // The share of a facet's slopes that sees the sun's disc (0.27° across, a slope circle
+        // ~0.0024 / h_z² wide) gives the facets per cell that mirror it.
+        float facets = p * 1.8e-5 / (hz * hz * hz * hz);
+        // A pixel's footprint on the water is stretched 1/cos θ along the view: at a grazing
+        // view it holds that many more facets, and the far sun path stays smooth.
+        glint *= oceanSparkle(facets / max(v.z, 0.02), xy, footprint, o.surfFrom.z, o.time.x);
         color += u.sunRadiance * (glint * sunLight * smoothstep(0.0, 0.03, l.z));
     }
 
@@ -193,6 +249,11 @@ let swashShaderSource = """
 constant float kSwashBeta = 0.05;
 constant float kSwashShare = 0.65;
 constant float kSwashReach = 80.0;
+// The uprush's water over the sand behind its front (m): the water's vertices lift to it
+// (oceanSwash).
+constant float kSwashSheet = 0.06;
+// How far below the front the lifted water stops (m): the bore's foam is the sand's (swashSheet).
+constant float kSwashBore = 0.04;
 
 // The shore texture at uv, bilinear in full precision: the hardware's filter weights have 8
 // bits, which on this coarse texture steps the shore distance by decimetres, and the swash's
@@ -254,13 +315,16 @@ float3 swashClock(constant OceanParams &o, float4 waves, thread float &hs) {
 // Height (m above the sea) wave n runs up to at xy: ~0.4 of Stockdon et al.'s 2% run-up (a
 // typical wave's) for waves of height hs and the swell's period on kSwashBeta, varying wave to wave
 // in sections along the shore, with cusps every few metres.
-float swashRunup(constant OceanParams &o, float hs, float period, float2 xy, float n, float drift) {
+float swashRunupScale(float hs, float period) {
     float l0 = 9.81 * period * period / 6.2831853;
     float s = sqrt(max(hs, 0.05) * l0);
-    float r2 = 1.1 * (0.35 * kSwashBeta * s + 0.5 * s * sqrt(0.563 * kSwashBeta * kSwashBeta + 0.004));
+    return 0.38 * 1.1 * (0.35 * kSwashBeta * s + 0.5 * s * sqrt(0.563 * kSwashBeta * kSwashBeta + 0.004));
+}
+
+float swashRunup(constant OceanParams &o, float hs, float period, float2 xy, float n, float drift) {
     float wave = 0.55 + 0.45 * groundNoise(xy / 120.0 + n * 1.37);
     float cusps = 1.0 + 0.3 * (groundNoise(xy / 6.0 + n * 0.53) - 0.5);
-    return 0.38 * r2 * wave * cusps * surfSet(o, n, drift);
+    return swashRunupScale(hs, period) * wave * cusps * surfSet(o, n, drift);
 }
 
 // Each wave's section along the shore (0…1, its own every wave; surfBreakers deals the
@@ -307,25 +371,75 @@ float swashPhase(float arrival, float period, float2 xy, float time, thread floa
     return phase;
 }
 
+// The still sea's line on the beach moves (research/anywater.md): each bore's backwash draws the
+// water down below the still level, about backwash= of the run-up's scale (swashRunupScale),
+// before the next bore lifts it again, and the surf's setup raises it near the shore, about
+// setup= of it, more in a set than in a lull (the surf beat). (Of the run-up, not the height:
+// shares of the 2.5 m height on an exposed beach drew it down 0.75 m and flooded the flat
+// berm above it.) Without these the water met the
+// sand along one fixed contour, a still line the swash only ever ran up from. (OceanParams'
+// surfFrom.xy: backwash=, setup= in ISLAND_OCEAN.)
+
+// The swash's clock (swashClock) at a point near the shore, for the sand's pixels and the
+// water's vertices alike (so the sheet and the water's edge agree): the waves' clock and height
+// where they reach the sand, read at the waterline (5 m inland of the smoothed shoreline, from the
+// shore texel `shoreTexel` at xy), so the timing doesn't run on up the beach, nor differ out in
+// the water (read there, the still line drained in one place and flooded the next, across the
+// shore); through `up` the
+// up-beach direction along the smoothed shore field.
+float3 swashClockAt(constant OceanParams &o, texture2d<float> shore, texture2d<float> waves, float domain, float2 xy,
+                    float4 shoreTexel, thread float &hs, thread float2 &up) {
+    float e = 60.0 / domain;
+    float2 uv = xy / domain;
+    float2 grad = float2(shoreAt(shore, uv + float2(e, 0.0)).r - shoreAt(shore, uv - float2(e, 0.0)).r,
+                         shoreAt(shore, uv + float2(0.0, e)).r - shoreAt(shore, uv - float2(0.0, e)).r);
+    up = length(grad) > 1e-4 ? -normalize(grad) : float2(0.0, 1.0);
+    float4 gradient;
+    float bakeDepth;
+    float4 wavesTexel = surfWavesAt(waves, xy + up * (shoreTexel.r + 5.0), domain, gradient, bakeDepth);
+    return swashClock(o, wavesTexel, hs);
+}
+
+// The still sea's level at the shore as the surf moves it (m above the sea) at the swash's
+// `phase` (swashPhase): the setup, swelling with the sets ~2 waves after they break (the surf
+// beat, over the 7 waves of a set), less the backwash's drawdown, deepest as the next bore
+// arrives and filled in as it runs up. Continuous from one wave to the next.
+float swashBase(constant OceanParams &o, float hs, float arrival, float period, float time, float phase, float drift) {
+    float set = surfSet(o, time / period - arrival - 2.0, drift);
+    float x = phase / kSwashShare;
+    float down = phase < kSwashShare ? (1.0 - x) * (1.0 - x) : smoothstep(kSwashShare, 1.0, phase);
+    return swashRunupScale(hs, period) * (o.surfFrom.y * set - o.surfFrom.x * down);
+}
+
 // Sand `h` metres above the sea: (x) how wet the last few swashes left it (drying over ~20 s),
 // (y) the foam they stranded along their highest line (fading over a few seconds), (z) metres
 // the current sheet's front stands above it (≤ 0 where it hasn't reached), (w) the swash's
 // phase; and through `front` and `runup0` the front's height now and this wave's run-up.
-float4 swashSand(constant OceanParams &o, float hs, float arrival, float period, float2 xy, float h, float time,
-                 float drift, thread float &front, thread float &runup0) {
-    float n;
-    float phase = swashPhase(arrival, period, xy, time, n);
-    float wet = 0.0, foam = 0.0;
+// The swash's front at xy now (m above the sea; the sand's sheet and the water's vertices
+// alike): from the moving still line (swashBase) up the run-up and back, but no higher than the
+// run-up: on top of it the setup carried the sheet onto the flat berm above, where it flooded
+// whole triangles of the mesh at once (straight edges). Through `phase`, `n`, `base` and
+// `runup0` the swash's phase and wave, the still line and this wave's run-up.
+float swashFront(constant OceanParams &o, float hs, float arrival, float period, float2 xy, float time, float drift,
+                 thread float &phase, thread float &n, thread float &base, thread float &runup0) {
+    phase = swashPhase(arrival, period, xy, time, n);
     runup0 = swashRunup(o, hs, period, xy, n, drift);
     float x0 = phase / kSwashShare;
-    front = phase < kSwashShare ? runup0 * 4.0 * x0 * (1.0 - x0) : 0.0;
+    base = swashBase(o, hs, arrival, period, time, phase, drift);
+    return min(base + (phase < kSwashShare ? runup0 * 4.0 * x0 * (1.0 - x0) : 0.0), max(runup0, base));
+}
+
+float4 swashSand(constant OceanParams &o, float hs, float arrival, float period, float2 xy, float h, float time,
+                 float drift, thread float &front, thread float &runup0) {
+    float n, phase, base;
+    front = swashFront(o, hs, arrival, period, xy, time, drift, phase, n, base, runup0);
+    float wet = 0.0, foam = 0.0;
     for (int k = 0; k < 4; k++) {
         float runup = swashRunup(o, hs, period, xy, n - float(k), drift);
         float since = (phase + float(k) - 0.5 * kSwashShare) * period;   // s since its highest
         float reach = runup;
         if (k == 0 && since < 0.0) {
-            float x = phase / kSwashShare;
-            reach = runup * 4.0 * x * (1.0 - x);
+            reach = front;
         }
         float covered = 1.0 - smoothstep(reach - 0.04, reach + 0.02, h);
         wet = max(wet, covered * exp(-max(since, 0.0) / 20.0));
@@ -442,7 +556,7 @@ float4 swashSheet(constant OceanParams &o, float hs, float period, float2 xy, fl
 
 """
 
-let oceanShaderSource = """
+let oceanShaderSource = causticShaderSource + """
 // ---- Ocean: spectrum, FFT, displacement maps (OceanRenderer.update) ----
 constant uint kOceanN = 256;
 
@@ -633,6 +747,7 @@ struct OceanOut {
     float2 beta;            // the bed's slope along each system's heading (surfSetting)
     float filter;           // metres the vertex's displacement was filtered over (OceanPoint)
     float3 surfShape;       // the surf's slope (xy) and stretch (z) there (surfWave)
+    float swash;            // the still line's swing by the shore (m, oceanSwash)
     float4 shelter;         // OceanPoint's
     float calm;
 };
@@ -837,6 +952,18 @@ float foamRafts(float2 q, float open, float aa) {
     return max(1.0 - hole, wall) * (1.0 - gone);
 }
 
+// The shorebreak (surfSetting): metres from the (smoothed) shoreline over which the waves
+// re-form (all of them within x, none past y), their significant height's share of the
+// bigger system's offshore one, and the beach's underwater step they break on (rise over run).
+// (A share of the offshore height, not of the inner water's smoothed depth: that varied from
+// beach to beach with the bar ~150 m out, and broke them anywhere from the sand to 60 m out.
+// 0.26 of the 2.3 m trade swell, ~0.6 m, breaks ~1.4 m deep: 30–40 m out on the step. Both
+// systems the same: the inner water sets it, and the 1.5 m north swell's own share broke ~10 m out.)
+// Re-forming from 100 m in leaves the bores' whitewater over the inner bar and a 30–40 m lull of
+// green waves before the shorebreak (from 130 m the surf zone looked empty from the air).
+constant float2 kShoreFace = float2(50.0, 100.0);
+constant float kReform = 0.26;
+constant float kShoreFaceSlope = 0.08;
 
 // What the surf does around a water point, worked out per vertex from the wave texture
 // (WaveRefraction: the crests refracted and shoaled over the bathymetry): the trade swell's and
@@ -845,8 +972,8 @@ float foamRafts(float2 q, float open, float aa) {
 // smoothed over ~150 m, or the local one where shallower) and how much waterline
 // lace waves leave (w); through `crests` each system's arrival (in its periods) and the spacing
 // of its crests (m), through `heading` the direction each travels, and through `drift` the
-// sets' timing (surfSetDrift). Far from any shallows
-// (deeper than 8 m, fading in from there) there is none.
+// sets' timing (surfSetDrift). Out past where the sets' biggest waves break (~2.5 Hs deep, at
+// least 8 m) there is none.
 float4 surfSetting(constant Uniforms &u, constant OceanParams &o, constant TerrainParams &t, texture2d<float> shore,
                    texture2d<float> waves, texture2d<float> slopes, float2 xy, float depth, thread float4 &crests,
                    thread float4 &heading, thread float &drift, thread float2 &beta) {
@@ -862,7 +989,10 @@ float4 surfSetting(constant Uniforms &u, constant OceanParams &o, constant Terra
     float4 w = surfWavesAt(waves, xy, t.domainSize, gradient, local);
     // None in pockets of sea a few tens of metres inland of the smoothed shoreline, fading in
     // from 8 m deep.
-    float inland = (1.0 - smoothstep(25.0, 60.0, -setting.r)) * (1.0 - smoothstep(6.0, 8.0, depth));
+    // (Out to where its sets' biggest waves break, ~2.5 Hs deep, not a fixed 8 m: the trade
+    // swell's break lay at 6 m on the swell-facing coasts, right in the fade.)
+    float reach = max(8.0, 3.0 * max(w.z, w.w));
+    float inland = (1.0 - smoothstep(25.0, 60.0, -setting.r)) * (1.0 - smoothstep(0.75 * reach, reach, depth));
     float2 g1 = float2(gradient.x, gradient.z), g2 = float2(gradient.y, gradient.w);
     float l1 = length(g1), l2 = length(g2);
     // Spacing between crests: the wavelength over the smoothed depth (held to WaveRefraction's
@@ -881,7 +1011,20 @@ float4 surfSetting(constant Uniforms &u, constant OceanParams &o, constant Terra
     beta = slopes.sample(linear, xy / t.domainSize, level(0)).xy;
     // Breaking against the shallower of the smoothed depth and the bake's (~40 m): the bake held
     // the heights to its own, and the shore break and the reef's knolls are where it is less.
-    return float4(w.z * inland, w.w * inland, min(setting.a, local), lace);
+    float breakDepth = min(setting.a, local);
+    // The shorebreak (research/anywater.md): inside the outer break the waves are bores in a
+    // saturated surf zone (the bake's Hs ≈ 0.6 h), which never break again. Nearing the beach
+    // they re-form, smaller, over the inner water (Hs ~kReform of the offshore height) and break
+    // again on the beach's steep underwater step: there the breaking depth is the floor's own,
+    // and the bed as steep as that step (Refine.shorefaceSlope), so they plunge.
+    float face = 1.0 - smoothstep(kShoreFace.x, kShoreFace.y, setting.r);
+    if (face > 0.0) {
+        float2 reformed = min(w.zw, kReform * max(o.surf.x, o.surf.y));
+        w.zw = mix(w.zw, reformed, face);
+        breakDepth = mix(breakDepth, max(depth, 0.0), face);
+        beta = mix(beta, max(beta, float2(kShoreFaceSlope)), face);
+    }
+    return float4(w.z * inland, w.w * inland, breakDepth, lace);
 }
 
 // ---- Breaking waves (research/waves.md, item 4): face, lip and plunge ----
@@ -1277,7 +1420,10 @@ float surfWave(constant OceanParams &o, float4 setting, float4 crests, float4 he
     float2 weight = surfWeights(setting);
     SurfCrestOut c1 = surfCrest(o, crests.x, crests.z, setting.x, setting.z, beta.x, o.waves.x, xy, filter, time, drift, weight.x);
     SurfCrestOut c2 = surfCrest(o, crests.y, crests.w, setting.y, setting.z, beta.y, o.waves.y, xy, filter, time, drift, weight.y);
-    float fade = (1.0 - smoothstep(4.0, 6.0, depth)) * saturate(setting.w / 0.35);
+    // Faded out past where the sets' biggest waves break (~2.5 Hs deep), the cascades carrying
+    // the sea beyond: a fixed 4–6 m cut the crest off just where the trade swell breaks.
+    float deep = max(6.0, 2.8 * max(setting.x, setting.y));
+    float fade = (1.0 - smoothstep(0.7 * deep, deep, depth)) * saturate(setting.w / 0.35);
     shift = (heading.xy * c1.d + heading.zw * c2.d) * fade;
     slope = (heading.xy * c1.dz + heading.zw * c2.dz) * fade;
     stretch = (c1.dd + c2.dd) * fade;
@@ -1289,7 +1435,7 @@ float surfWave(constant OceanParams &o, float4 setting, float4 crests, float4 he
 // dry in the swash), nor a crest heap up over the beach (water a few centimetres deep over the
 // sand). Every pass that draws the water works it out the same way.
 float3 oceanWater(constant OceanParams &o, texture2d_array<float> maps, OceanPoint p, float4 setting, float4 crests,
-                  float4 heading, float2 beta, float drift, float time, thread float3 &surfDerivatives) {
+                  float4 heading, float2 beta, float drift, float time, float swash, thread float3 &surfDerivatives) {
     float3 d = oceanDisplacement(o, maps, p);
     float2 shift, slope;
     float stretch;
@@ -1301,7 +1447,48 @@ float3 oceanWater(constant OceanParams &o, texture2d_array<float> maps, OceanPoi
     // own depth and the surf's smooth breaking depth, so the crest doesn't follow the floor's
     // bumps; both run out at the waterline.)
     d.z = clamp(d.z, -0.9 * max(p.depth, 0.0), 0.8 * max(max(p.depth, setting.z) - 0.3, 0.0));
+    // Then the still line's swing (oceanSwash), which does draw the water off the sand between
+    // bores and over it with the setup.
+    d.z += swash;
     return d;
+}
+
+// The still sea's swing by the shore (swashBase) at a water vertex at `time`, the same as the
+// sand's swash reads (terrainFragment): full over the sand and the last half metre of water,
+// gone by 3 m deep and 25–40 m out past the smoothed shoreline (where the sand stops looking).
+float oceanSwash(constant Uniforms &u, constant OceanParams &o, constant TerrainParams &t, const device int *pages,
+                 texture2d_array<ushort, access::read> tiles, texture2d<float> shore, texture2d<float> waves,
+                 float2 xy, float depth, float time) {
+    if (depth > 3.0) return 0.0;
+    float4 shoreTexel = shoreAt(shore, xy / u.cloudLayer.w);
+    if (shoreTexel.r <= -kSwashReach || shoreTexel.r >= 40.0) return 0.0;
+    float hs;
+    float2 up;
+    float3 clock = swashClockAt(o, shore, waves, u.cloudLayer.w, xy, shoreTexel, hs, up);
+    float n, phase, base, runup;
+    float front = swashFront(o, hs, clock.x, clock.y, xy, time, surfSetDrift(xy), phase, n, base, runup);
+    // Over the sand the uprush lifts the water too, as a sheet a few centimetres thick behind its
+    // front (swashSheet's), up to the front: where the front stands over the sand the water's
+    // edge is there, and the depth test against the sand draws it. Never below the still line.
+    float sand = -depth;
+    // Its edge kSwashBore behind the front, so the sand's sheet still draws the bore's foam
+    // along the front (the water drawn over it hid it).
+    float level = max(base, min(front - kSwashBore, sand + kSwashSheet));
+    // Raised only where the sea reaches: not over a runnel behind a berm the water doesn't top
+    // (the sand 5–40 m down the beach higher than the level), which it filled as a flat grey
+    // pond on dry sand.
+    if (level > 0.0) {
+        float berm = -1e4;
+        for (int k = 0; k < 4; k++) {
+            berm = max(berm, levelHeight(t, pages, tiles, 0, xy - up * (5.0 * float(1 << k))));
+        }
+        level *= 1.0 - smoothstep(level - 0.02, level + 0.05, berm - u.seaLevel);
+    }
+    // Spent 25–60 m inland of the smoothed shoreline as the sand's swash is (terrainFragment's
+    // reach): cut off at kSwashReach, the setup lifted the water over low flat sand far inland,
+    // ending along a straight edge.
+    return level * (1.0 - smoothstep(0.5, 3.0, depth)) * (1.0 - smoothstep(25.0, 40.0, shoreTexel.r))
+           * (1.0 - smoothstep(25.0, 60.0, -shoreTexel.r));
 }
 
 // The floor's slope and convexity over ~20 m around xy (as terrainVertex's ridge): its
@@ -1335,7 +1522,9 @@ vertex OceanOut oceanVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     out.calm = p.calm;
     out.surf = surfSetting(u, o, t, shore, waves, slopes, p.plane, p.depth, out.crests, out.heading, out.drift, out.beta);
     out.filter = p.filter;
-    float3 d = oceanWater(o, displacement, p, out.surf, out.crests, out.heading, out.beta, out.drift, o.time.x, out.surfShape);
+    out.swash = oceanSwash(u, o, t, pages, tiles, shore, waves, p.plane, p.depth, o.time.x);
+    float3 d = oceanWater(o, displacement, p, out.surf, out.crests, out.heading, out.beta, out.drift, o.time.x, out.swash,
+                          out.surfShape);
     out.world = float3(p.plane + d.xy, u.seaLevel + d.z);
     out.position = oceanClip(u, out.world);
     out.plane = p.plane;
@@ -1369,9 +1558,11 @@ vertex OceanMotionOut oceanMotionVertex(uint vid [[vertex_id]], uint iid [[insta
     float2 beta;
     float4 setting = surfSetting(u, o, t, shore, waves, slopes, p.plane, p.depth, crests, heading, drift, beta);
     float3 unused;
-    float3 d = oceanWater(o, displacement, p, setting, crests, heading, beta, drift, o.time.x, unused);
+    float3 d = oceanWater(o, displacement, p, setting, crests, heading, beta, drift, o.time.x,
+                          oceanSwash(u, o, t, pages, tiles, shore, waves, p.plane, p.depth, o.time.x), unused);
     float3 world = float3(p.plane + d.xy, u.seaLevel + d.z);
-    float3 d0 = oceanWater(o, previous, p, setting, crests, heading, beta, drift, o.time.y, unused);
+    float3 d0 = oceanWater(o, previous, p, setting, crests, heading, beta, drift, o.time.y,
+                           oceanSwash(u, o, t, pages, tiles, shore, waves, p.plane, p.depth, o.time.y), unused);
     float3 before = float3(p.plane + d0.xy, u.seaLevel + d0.z);
     OceanMotionOut out;
     out.world = world;
@@ -1444,7 +1635,8 @@ struct OceanFloor {
 
 OceanFloor oceanFloor(constant Uniforms &u, constant TerrainParams &t, const device int *pages,
                       texture2d_array<ushort, access::read> tiles, float3 p, float3 dir, float depth,
-                      float footprint, float sunLight, float cloudSun, float4 shape) {
+                      float footprint, float sunLight, float cloudSun, float4 shape,
+                      constant OceanParams &o, texture2d<float> caustics, float causticAtten) {
     // Heights two levels finer than the pixel: a level as coarse as the pixel blends the land
     // into the floor along a shore and lifts the channels beside it.
     int level = clamp(int(floor(log2(max(footprint / t.cellMetres, 1.0)))) - 2, 0, t.levels - 1);
@@ -1465,7 +1657,9 @@ OceanFloor oceanFloor(constant Uniforms &u, constant TerrainParams &t, const dev
     // Sand under water is soaked, as the wet beach above the waterline is (terrainFragment).
     float3 albedo = mix(kSand * kWetSand, kReef, reef) * (0.88 + 0.24 * groundNoise(xy / 3.7 + 5.0));
     float3 l = normalize(u.sunDirection);
-    f.light = litSurface(u, albedo, n, saturate(dot(n, l)), sunLight, 1.0, 1.0, cloudSun);
+    // The waves gather the sun into moving lines on the floor (Caustics): only its direct light.
+    float caustic = causticsAt(o, u, caustics, xy, f.below, causticAtten, footprint);
+    f.light = litSurface(u, albedo, n, saturate(dot(n, l)), sunLight * caustic, 1.0, 1.0, cloudSun);
     return f;
 }
 
@@ -1487,6 +1681,7 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
                               texture2d_array<float> moments [[texture(7)]],
                               texture2d<float> environment [[texture(8)]],
                               texture2d_array<float> foam [[texture(12)]],
+                              texture2d<float> caustics [[texture(13)]],
                               constant TerrainParams &t [[buffer(3)]],
                               const device int *pages [[buffer(5)]],
                               texture2d_array<ushort, access::read> tiles [[texture(9)]],
@@ -1504,13 +1699,19 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
     // The last half metre of water lies glassy, as the swash sheet on the sand beside it does
     // (swashSheet): rough to the edge, it showed the wet floor through dull grey water right
     // up to the sheet's bright sky reflection, a hard line along the shore.
-    float glassy = 0.05 + 0.95 * smoothstep(0.0, 0.5, in.depth);
-    float3 variance = oceanRemainder(o) * in.calm * glassy;
+    float glassy = 0.05 + 0.95 * smoothstep(0.0, 0.5, in.depth + in.swash);
+    // Slicks (research/anywater.md, item 4): long patches of calmer water, where surface films
+    // damp the capillaries and the shortest waves, so the far sea is not one even speckle.
+    float slick = mix(1.0 - o.surfFrom.w, 1.0,
+                      smoothstep(0.3, 0.7, groundNoise(in.plane / float2(420.0, 160.0) + 17.3)
+                                           * 0.7 + 0.3 * groundNoise(in.plane / 61.0 + 3.1)));
+    float3 variance = oceanRemainder(o) * in.calm * glassy * (slick * slick);
     uint mask = 0u;
     for (int c = 0; c < 4; c++) {
         float atten = oceanWaveFactor(o, c, in.depth, in.shelter[c]);
         atten4[c] = atten;
         atten *= sqrt(glassy);
+        if (c == 3) atten *= mix(1.0, slick, 0.6);
         float3 whole = float3(o.slopeXX[c], o.slopeYY[c], o.slopeXY[c]) * (atten * atten);
         // Past ~7 mips the map is its own mean: just variance.
         float mip = log2(max(footprint * float(kOceanN) * o.invPatch[c], 1.0));
@@ -1562,17 +1763,21 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
     float waterDepth = in.depth;
     if (in.depth < 120.0) {
         float3 refracted = refract(-v, n, 1.0 / kWaterIndex);
-        OceanFloor f = oceanFloor(u, t, pages, tiles, in.world, refracted, in.depth, footprint, sunLight, cloudSun, in.floorShape);
+        OceanFloor f = oceanFloor(u, t, pages, tiles, in.world, refracted, in.depth, footprint, sunLight, cloudSun, in.floorShape,
+                                  o, caustics, atten4[3]);
         path = f.path;
         // From the mean sea down to the floor: the surface's facets (triangles a few centimetres
         // apart in the shallows) would draw the foam's edges along them.
-        waterDepth = max(f.below - (in.world.z - u.seaLevel), 0.0);
+        // (From the still line where the surf has moved it, oceanSwash: the waterline's lace
+        // goes with the water's edge.)
+        waterDepth = max(f.below - (in.world.z - u.seaLevel - in.swash), 0.0);
         float sunCos = sqrt(max(1.0 - (1.0 - l.z * l.z) / (kWaterIndex * kWaterIndex), 0.05));
         float3 kd = (o.absorption.rgb + 0.5 * o.scattering.rgb + 0.02 * o.scattering.w) / sunCos;
         float3 c = o.absorption.rgb + o.scattering.rgb + o.scattering.w;
         floorLight = f.light * exp(-kd * f.below - c * path);
     }
-    float3 color = oceanShade(u, o, environment, n, -n.xy / max(n.z, 0.05), variance, v, floorLight, path, sunLight, in.crest);
+    float3 color = oceanShade(u, o, environment, n, -n.xy / max(n.z, 0.05), variance, v, floorLight, path, sunLight, in.crest,
+                              in.plane, oceanFootprint(u, dist));
     // Foam over the shallows (its own white: albedo ~0.8, lit by sun and sky, in the sun's and
     // the clouds' shadows), hiding the glint and the water beneath where it's dense.
     if (in.surf.x + in.surf.y > 0.05 || waterDepth < 0.12) {

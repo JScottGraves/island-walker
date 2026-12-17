@@ -61,6 +61,9 @@ final class OceanRenderer {
     /// derivatives and slope moments.
     let displacement: [MTLTexture]
     let derivatives: MTLTexture
+    /// Sunlight the waves focus on the sea floor (Caustics), from the shortest cascade.
+    let caustics: Caustics
+    let causticsEnabled: Bool
     let moments: MTLTexture
     /// Whitecap foam (oceanFoam) of the cascades with whitecaps, in their patches' space (fixed
     /// in the world, so a breaking crest moves on and leaves its foam to fade), this frame's
@@ -321,6 +324,8 @@ final class OceanRenderer {
             return t
         }
         foam = [try foamMaps(), try foamMaps()]
+        caustics = try Caustics(device: device, library: library)
+        causticsEnabled = (tuning["caustics"] ?? 1) > 0
         let envDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 128, height: 128, mipmapped: true)
         envDesc.usage = [.shaderRead, .shaderWrite]
         envDesc.storageMode = .private
@@ -381,9 +386,11 @@ final class OceanRenderer {
                                + pow(spectrum.tradeSwell.measuredSignificantHeight, 2)).squareRoot()),
                         Float(spectrum.swell.measuredSignificantHeight),
                         Float(2 * Double.pi / spectrum.swell.peakOmega), Float(tuning["shallow"] ?? 0.6)),
-            // Waves come from the opposite of where they travel (unused since the surf is refracted).
-            surfFrom: SIMD4(Float(-cos(spectrum.swell.direction)), Float(-sin(spectrum.swell.direction)),
-                            Float(-cos(windTowards)), Float(-sin(windTowards))),
+            // Glitter facets ~1 cm (sparkle=, 0 off) and slicks' strength (slick=, 0 off).
+            // The still line's swing by the shore (swashBase): backwash drawdown and setup, shares
+            // of the run-up's scale (backwash=, setup=).
+            surfFrom: SIMD4(Float(tuning["backwash"] ?? 1.0), Float(tuning["setup"] ?? 0.4),
+                            Float(tuning["sparkle"] ?? 0.01), Float(tuning["slick"] ?? 0.5)),
             waves: SIMD4(Float(tradePeriod), Float(swellPeriod), Float(WaveRefraction.breakerIndex), 7),
             // The bathymetry (10 m grid, the surf's bake 40 m) smooths reef edges and bars into
             // gentler slopes than the real bed's: their Iribarren numbers ×1.5.
@@ -535,6 +542,13 @@ final class OceanRenderer {
         if foamUpdated { blit.generateMipmaps(for: foam[foamCurrent]) }
         if rebuild { blit.generateMipmaps(for: environment) }
         blit.endEncoding()
+        // The floor's caustics from the shortest cascade, when it moved (some pixel sees its waves).
+        // (The floor reads them once the map has been drawn: until then it holds nothing.)
+        if causticsEnabled && (list.contains(3) || !caustics.drawn) && uniforms.sunDirection.z > 0.02 {
+            caustics.update(cmd, derivatives: derivatives, sun: SIMD3<Float>(uniforms.sunDirection),
+                            patch: Float(spectrum.patchSizes[3]))
+        }
+        params.time.w = caustics.drawn ? 1 : 0
         previousValid = true
     }
 
@@ -599,12 +613,14 @@ final class OceanRenderer {
 
     /// Sea-state overrides for tuning, from the environment: ISLAND_OCEAN="trade=2,tradeT=8,
     /// swell=1.5,fetch=40000,chop=1.2,shallow=0.6,surfwave=1.5,shelter=1,lee=0.6,leeL=12,reef=1,
-    /// plunge=1,lip=1,range=2"
+    /// plunge=1,lip=1,range=2,caustics=1,sparkle=0.01,slick=0.5"
     /// (trade swell height and period, north swell height, local wind fetch (m), choppiness, the
     /// depth-limited Hs/h, the surf waves' height scale; shelter=0 turns SeaShelter off, lee and
     /// leeL its wind lee's strength and length (× the land's height), reef the depth (m) that
     /// breaks the wind sea; plunge scales the breakers' Iribarren number, lip=0 leaves out their
-    /// lips (SurfLip), range is the sea mesh's ring radius in nodes). Unset keys keep the defaults.
+    /// lips (SurfLip), range is the sea mesh's ring radius in nodes; caustics=0 leaves out the
+    /// floor's caustics, sparkle is the glitter's facet size (m, 0 off), slick the slicks'
+    /// strength (0 off)). Unset keys keep the defaults.
     static func tuning() -> [String: Double] {
         var out: [String: Double] = [:]
         for pair in (ProcessInfo.processInfo.environment["ISLAND_OCEAN"] ?? "").split(separator: ",") {
@@ -682,6 +698,7 @@ final class OceanRenderer {
         enc.setFragmentBytes(&uniforms, length: MemoryLayout<TerrainRenderer.Uniforms>.stride, index: 1)
         enc.setFragmentTextures([derivatives, moments, environment, tiles], range: 6..<10)
         enc.setFragmentTexture(foam[foamCurrent], index: 12)
+        enc.setFragmentTexture(caustics.texture, index: 13)
         enc.setFragmentBuffer(usageBuffers[frameIndex % usageBuffers.count], offset: 0, index: 8)
         enc.setFragmentBuffer(lip.foam, offset: 0, index: 9)
         var t = terrainParams

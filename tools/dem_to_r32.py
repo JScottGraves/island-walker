@@ -13,7 +13,8 @@ the land tiles' wherever they are above 0; everywhere else takes the sea tiles' 
 kept at least 0.2 m under the sea so the two datums can't make new land along the shore, and
 land at least 5 cm above it, so the bundle's height steps (~7 cm) can't flip either; then the
 heights within ~40 m of the shoreline are blurred a little so the waterline follows the coast,
-not the cells.
+not the cells, and along low shores the floor is deepened into a beach's steep underwater
+step (shoreface) for the shorebreak.
 Sea cells no tile covers are filled smoothly from their neighbours. Tiles listed earlier
 win where tiles overlap, so list the finest first.
 Needs numpy and tifffile (+ imagecodecs for the LZW tiles).
@@ -144,6 +145,50 @@ def smooth_shore(grid, band=4, sigma=2.0):
     return out
 
 
+def shoreface(grid, cell, slope=0.08, depth=2.5, band=(60.0, 150.0), low=(4.0, 10.0)):
+    """Deepens the sea floor along low shores into a beach's steep underwater step: `slope` at
+    the waterline, levelling off towards `depth` metres, blended out between `band` metres from
+    the shore (never raising the floor). The 10 m grid smooths the real step away, and without it
+    every wave breaks hundreds of metres out and spills (research/anywater.md). Sea cliffs and
+    rocky headlands (land within a few cells over `low` metres) keep their floor."""
+    land = grid > 0
+    reach = int(math.ceil(band[1] / cell)) + 1
+    # Chamfer distance (cells) from the land, 4- and 8-neighbour steps alternating (≈ Euclidean).
+    dist = np.where(land, 0.0, np.inf)
+    grown = land.copy()
+    for k in range(1, reach + 1):
+        nxt = grown.copy()
+        nxt[1:] |= grown[:-1]
+        nxt[:-1] |= grown[1:]
+        nxt[:, 1:] |= grown[:, :-1]
+        nxt[:, :-1] |= grown[:, 1:]
+        if k % 2 == 0:
+            nxt[1:, 1:] |= grown[:-1, :-1]
+            nxt[:-1, :-1] |= grown[1:, 1:]
+            nxt[1:, :-1] |= grown[:-1, 1:]
+            nxt[:-1, 1:] |= grown[1:, :-1]
+        dist[nxt & ~grown] = k - 0.5
+        grown = nxt
+    near = np.isfinite(dist) & ~land
+    d = np.where(near, dist, 0.0)
+    d = blur(d, 1.0) * cell
+    # How high the nearby land stands: beaches only.
+    share = blur(land.astype(np.float32), 3.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        high = blur(np.where(land, grid, 0), 3.0) / share
+    high = np.where(np.isfinite(high), high, 0.0)
+    t = np.clip((high - low[0]) / (low[1] - low[0]), 0.0, 1.0)
+    beach = 1.0 - t * t * (3 - 2 * t)
+    u = np.clip((d - band[0]) / (band[1] - band[0]), 0.0, 1.0)
+    weight = beach * (1.0 - u * u * (3 - 2 * u))
+    profile = -depth * (1.0 - np.exp(-d * slope / depth))
+    target = np.minimum(profile, grid)
+    out = grid.copy()
+    out[near] = (grid + (target - grid) * weight)[near].astype(np.float32)
+    out[near] = np.minimum(out[near], -0.2)
+    return out
+
+
 def main():
     args = sys.argv[6:]
     land_paths, sea_paths = (args[:args.index("--bathymetry")], args[args.index("--bathymetry") + 1:]) \
@@ -170,6 +215,8 @@ def main():
         result[~sea] = np.maximum(result[~sea], 0.05)
         # A smooth waterline along the coast rather than the cells (smooth_shore).
         result = smooth_shore(result)
+        # A beach's steep underwater step for the shorebreak (shoreface).
+        result = shoreface(result, cell)
     else:
         result[sea] = -1.0
     result.astype("<f4").tofile(out)
