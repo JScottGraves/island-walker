@@ -761,6 +761,9 @@ terrain far away. Built here in that order of value.
   penumbra spans at least one cell where the occluder stands (from the hit distance).
   Pass 1 takes the mean of its traced 2×2 neighbours on the same surface instead of
   tracing again, which keeps the cost flat (worst single run 24.0 ms, seed 42 summit 07:00).
+  (2026-12-21: the scattered rays' noise striped everything in a wide penumbra at 17:30.
+  `rayTracedSun` now bisects for the terrain's horizon instead, over a penumbra 0.4 of a
+  cell wide.)
 
 
 ## 12. Ground cover (GC1)

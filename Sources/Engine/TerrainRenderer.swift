@@ -1431,7 +1431,7 @@ public final class TerrainRenderer {
             previousViewProjection: previousViewProjection,
             previousCamera: SIMD4(previousCamera, 0),
             frame: SIMD4(Float(width), Float(height), Float(frameNumber % 4096), historyValid ? 1 : 0),
-            jitter: SIMD4(jitter.x, jitter.y, Float(renderScale), 0))
+            jitter: SIMD4(jitter.x, jitter.y, Float(renderScale), antialiasing != .off ? 1 : 0))
         setLamps(&u)
         // The walker's body: this frame's matrices (and last frame's, for its motion) and its
         // parts placed for the sun and lamp rays.
