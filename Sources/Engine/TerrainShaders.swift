@@ -360,6 +360,17 @@ constant float kSunConeRadius = 0.01;
 // horizon map leaves the answer to rays (sunWithoutRays).
 constant float kSunConeWidest = 0.05;
 
+// The penumbra's tails: over 1 − kSunLitTail of the disc in sight counts as all of it and
+// under kSunDarkTail as none (remapped continuously between), so its edge probes stand where
+// the disc above a line is those shares of it: kSunLitEdge of the cone under the sun's centre
+// and kSunDarkEdge over it. Most points the wide penumbra reaches are on its lit side, which
+// the wider lit tail settles in one ray. (A wider dark tail costs more than it saves: its
+// exact zeros stop the buildings' shadows being shared over blocks.)
+constant float kSunLitTail = 0.1;
+constant float kSunLitEdge = 0.70;
+constant float kSunDarkTail = 0.04;
+constant float kSunDarkEdge = 0.835;
+
 // How far along d the terrain stops a ray from `origin` (metres), or −1 if it escapes.
 float terrainHit(float3 origin, float3 d, float maxHeight, primitive_acceleration_structure terrain) {
     intersector<triangle_data> isect;
@@ -375,11 +386,12 @@ float terrainHit(float3 origin, float3 d, float maxHeight, primitive_acceleratio
 }
 
 // Half-width (radians) of the penumbra an occluder draws from `distance` metres away: at
-// least a cell of the shadow mesh (`cell` metres) across there. A ridge of that mesh is a row
-// of flat triangles, and at low sun a narrower penumbra draws each one's edge as a straight
-// tooth, a comb along the shadow.
+// least 0.4 of a shadow-mesh cell (`cell` metres) there. A ridge of that mesh is a row of flat
+// triangles, and at low sun a much narrower penumbra draws each one's edge as a straight
+// tooth, a comb along the shadow; a wider one puts more points in the penumbra, where each
+// takes six rays.
 float terrainPenumbra(float distance, float cell) {
-    return clamp(0.8 * cell / max(distance, 1.0), kSunConeRadius, kSunConeWidest);
+    return clamp(0.4 * cell / max(distance, 1.0), kSunConeRadius, kSunConeWidest);
 }
 
 // Share of the sun the terrain leaves in sight. Terrain is a height field, so of the rays
@@ -396,15 +408,10 @@ float rayTracedSun(constant Uniforms &u, float3 p, float3 n, float3 l, float2 pi
     float3 up = cross(side, l);
     // Leave the surface along the normal so the ray can't hit its own triangle.
     float3 origin = p + n * 1.0;
-    float hit = terrainHit(origin, normalize(l - up * kSunConeWidest), maxHeight, terrain);
+    float hit = terrainHit(origin, normalize(l - up * (kSunLitEdge * kSunConeWidest)), maxHeight, terrain);
     if (hit < 0.0) return 1.0;
     float cone = terrainPenumbra(hit, cell);
-    if (cone < kSunConeWidest) {
-        hit = terrainHit(origin, normalize(l - up * cone), maxHeight, terrain);
-        if (hit < 0.0) return 1.0;
-        cone = terrainPenumbra(hit, cell);
-    }
-    if (terrainHit(origin, normalize(l + up * cone), maxHeight, terrain) >= 0.0) return 0.0;
+    if (terrainHit(origin, normalize(l + up * (kSunDarkEdge * cone)), maxHeight, terrain) >= 0.0) return 0.0;
     // Four rays among 16 steps across the penumbra, shifted by a fraction of a step with the
     // pixel and frame, which dithers the banding away. Without history to average the dither
     // (u.jitter.w 0) it holds still, rather than flicker.
@@ -427,7 +434,8 @@ float rayTracedSun(constant Uniforms &u, float3 p, float3 n, float3 l, float2 pi
     float horizon = cone * ((0.5 * float(below + above) + shift) / 8.0 - 1.0);
     // The part of a disc above a line y radii over its centre.
     float y = clamp(horizon / width, -1.0, 1.0);
-    return 0.5 - (asin(y) + y * sqrt(1.0 - y * y)) / M_PI_F;
+    float share = 0.5 - (asin(y) + y * sqrt(1.0 - y * y)) / M_PI_F;
+    return saturate((share - kSunDarkTail) / (1.0 - kSunLitTail - kSunDarkTail));
 }
 
 // How far the sun stands above the terrain's horizon (radians), from the 16-sector
@@ -2765,23 +2773,26 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         uint2 last = (size - 1u) & ~1u;
         uint2 corners[4] = { min(base, last), min(base + uint2(off.x, 0u), last), min(base + uint2(0u, off.y), last),
                              min(base + off, last) };
-        float lo = 1.0, hi = 0.0, sum = 0.0;
-        bool same = true, foliage = crown;
+        float sum = 0.0, near = 0.0, count = 0.0;
+        bool foliage = crown;
         for (int k = 0; k < 4; k++) {
             SunSurface t = sunSurface(surface, depth, corners[k]);
             float4 c = out.read(corners[k]);
             // A crown pass 0 left has no answer yet.
-            bool known = c.b < 0.5;
-            same = same && known && !t.sky && length(t.p - s.p) < 0.02 * distance + 2.0;
-            foliage = foliage && known && t.tree && !t.sky;
-            float v = c.r;
-            lo = min(lo, v);
-            hi = max(hi, v);
-            sum += v;
+            bool known = c.b < 0.5 && !t.sky;
+            foliage = foliage && known && t.tree;
+            sum += c.r;
+            // Corners on this pixel's own surface.
+            if (known && length(t.p - s.p) < 0.02 * distance + 2.0) {
+                near += c.r;
+                count += 1.0;
+            }
         }
-        // On one surface, their mean: penumbrae are at least a shadow-mesh cell wide, so they
-        // vary smoothly across two pixels.
-        if (foliage || same) visibility = 0.25 * sum;
+        // The mean of those on its surface, if two or more (grass blades against the ground
+        // behind have fewer than four): penumbrae are many pixels wide, so they vary smoothly
+        // across two.
+        if (foliage) visibility = 0.25 * sum;
+        else if (count >= 2.0) visibility = near / count;
     }
     if (visibility < 0.0) {
         // Crown pixels leave towards the sun: a card's normal may face away from it. Anything
