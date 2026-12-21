@@ -98,7 +98,7 @@ struct Uniforms {
     float4x4 previousViewProjection; // last frame's, without its jitter (reprojection, motion)
     float4 previousCamera;  // last frame's camera position (xyz)
     float4 frame;           // render target width, height (px), frame number, history valid (0/1)
-    float4 jitter;          // this frame's sub-pixel jitter (px, y down) in viewProjection; render scale
+    float4 jitter;          // this frame's sub-pixel jitter (px, y down) in viewProjection; render scale; 1 with temporal history
     float4 lampPosition[4]; // floodlights (Floodlights): world position (m), cos of the inner cone
     float4 lampDirection[4];// their aim (unit), cos of the outer cone
     float4 lampLight;       // how many are lit (w; 0 by day)
@@ -356,18 +356,28 @@ constant float kTreeShadowFade = 40.0;
 // CPU bake, which also hides the mesh's facets in shadow edges.
 constant float kSunConeRadius = 0.01;
 
-// Fraction of rays towards the sun's disc that escape the terrain. A per-pixel rotation
-// (interleaved gradient noise) spreads the samples into a smooth penumbra.
+// How far a pixel's sun samples are turned about the sun's disc (radians): interleaved
+// gradient noise over the screen, moved on by the golden ratio each frame so the temporal
+// antialiasing averages it into a smooth penumbra. Held still, its diagonal pattern shows:
+// with the sun on a ridge the whole scene is one wide penumbra, striped from edge to edge.
+// Without history to average it (u.jitter.w 0) it does hold still, rather than flicker.
+float sunSpin(constant Uniforms &u, float2 pixel) {
+    float noise = 52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715)));
+    return 6.2831853 * fract(noise + 0.618034 * u.frame.z * u.jitter.w);
+}
+
+// Fraction of rays towards the sun's disc that escape the terrain. A per-pixel, per-frame
+// rotation (sunSpin) spreads the samples into a smooth penumbra.
 // Two rays from opposite sides of the disc first: where they agree the point is almost
 // surely fully lit or fully shadowed. At an edge, eight rays over a cone wide enough that
 // the penumbra spans at least one cell of the shadow mesh (`cell` metres) at the
 // occluder's distance: a ridge of that mesh is a row of flat triangles, and at low sun a
 // narrower penumbra draws each one's edge as a straight tooth, a comb along the shadow.
-float rayTracedSun(float3 p, float3 n, float3 l, float2 pixel, float distance, float maxHeight, float cell,
+float rayTracedSun(constant Uniforms &u, float3 p, float3 n, float3 l, float2 pixel, float distance, float maxHeight, float cell,
                    primitive_acceleration_structure terrain) {
     float3 t = normalize(cross(l, abs(l.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
     float3 b = cross(l, t);
-    float spin = 6.2831853 * fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715))));
+    float spin = sunSpin(u, pixel);
     // Leave the surface along the normal so the ray can't hit its own triangle.
     float3 origin = p + n * 1.0;
     intersector<triangle_data> isect;
@@ -2396,7 +2406,7 @@ float treeSunlight(constant Uniforms &u, constant TreeShadows &t, depth2d_array<
                    float distance, float2 pixel) {
     float range = t.range.x;
     if (distance >= range) return 1.0;
-    float a = 6.2831853 * fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715))));
+    float a = sunSpin(u, pixel);
     float2x2 spin = float2x2(float2(cos(a), sin(a)), float2(-sin(a), cos(a)));
     float3 rel = p - u.cameraPosition;
     uint c = distance < t.cascades[0].info.z ? 0u : (distance < t.cascades[1].info.z ? 1u : 2u);
@@ -2456,11 +2466,11 @@ float buildingRayLength(const device uchar *structures, SunSurface s, float3 l) 
 // Sun through the buildings (BuildingRenderer's acceleration structure) for a pixel within
 // `length` of one along the sun (buildingRayLength). Two rays across the sun's disc, like the
 // terrain's, leaving 2 cm off the surface.
-float buildingSun(primitive_acceleration_structure buildings, float3 buildingOrigin,
+float buildingSun(constant Uniforms &u, primitive_acceleration_structure buildings, float3 buildingOrigin,
                   SunSurface s, float3 l, float length, float2 pixel) {
     float3 t = normalize(cross(l, abs(l.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
     float3 b = cross(l, t);
-    float spin = 6.2831853 * fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715))));
+    float spin = sunSpin(u, pixel);
     // The buildings' triangles are stored relative to buildingOrigin, where floats keep
     // their millimetres (world coordinates tens of kilometres out only keep 4 mm).
     float3 origin = s.p - buildingOrigin + s.n * 0.02;
@@ -2760,7 +2770,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         // else starts no lower than the shadow mesh: from under it (a valley floor the coarse
         // mesh bridges over) a ray would pass out through the backs of the ridges around it.
         float3 origin = crown ? s.p : float3(s.p.xy, max(s.p.z, meshHeight));
-        visibility = rayTracedSun(origin, crown ? l : s.n, l, float2(g) + 0.5, distance, u.maxHeight,
+        visibility = rayTracedSun(u, origin, crown ? l : s.n, l, float2(g) + 0.5, distance, u.maxHeight,
                                   u.cloudLayer.w / float(meshHeights.get_width()), terrain);
     }
     // The ground's own small relief (nearSunMarch, at quarter resolution), multiplied into the
@@ -2781,7 +2791,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     float reach = kBuildingShadows && visibility > 0.0 && !s.sky ? buildingRayLength(structures, s, l) : 0.0;
     if (reach > 0.0) {
         float shared = pass == 1u ? sharedBuildingSun(surface, depth, out, s, g, size, distance) : -1.0;
-        built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
+        built = shared >= 0.0 ? shared : buildingSun(u, buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
     }
     // The walker's body, per pixel (with the trees' share: the buildings' is shared over blocks).
     if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walkerBody, walker, s.p + s.n * 0.02, l, 300.0);
