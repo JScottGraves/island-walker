@@ -326,7 +326,7 @@ extension Gait {
     /// Down from a leap, moving at `speed` (m/s) and having come down at `falling`: every hand
     /// and foot planted where it is, the walk picked up in step at the leading foot's
     /// touchdown, and the landing absorbed.
-    mutating func endLeap(speed: Double, falling: Double, ground: (Double, Double) -> Double) {
+    mutating func endLeap(speed: Double, falling: Double, ground: (Double, Double) -> Double, frame: Frame? = nil) {
         let lead = leapPlan?.lead ?? 0
         leapPlan = nil
         lift = 0
@@ -336,6 +336,6 @@ extension Gait {
         for l in 0..<4 { feet[l].stance = false }
         timing = Self.parameters(speed: speed)
         phase = timing.touchdown[lead]
-        land(ground: ground, speed: falling)
+        land(ground: ground, speed: falling, frame: frame)
     }
 }

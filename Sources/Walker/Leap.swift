@@ -215,57 +215,75 @@ public struct Leap: Sendable {
 extension Body {
     /// It climbs down square to a side it walks off within this of square-on (rad).
     static let descentAngle = 60 * Double.pi / 180
+    /// How far out from a box's side a hop off it lands (m).
+    static let hopLanding = 0.65
 
-    /// Climbing down off the box it stands on, going along `d`: over the side it's walking off,
-    /// if that's near enough square-on, with room for both hands on it and level ground in
-    /// front to land on. Nil if there isn't (it jumps down as it is).
+    /// Off the box it stands on, going along `d`: over the side it's walking off, or the one
+    /// next to that, if that's near enough square-on, with room for both hands on it and level
+    /// ground in front to land on. Climbing down, or a hop if it's no higher than one (or onto
+    /// a box beside it about as high). Nil if there isn't (it jumps down as it is).
     func descent(direction d: SIMD2<Double>, world: WalkerWorld) -> Leap? {
         let p = SIMD2(position.x, position.y), z = position.z
         for b in world.boxes where b.contains(p.x, p.y) && abs(b.top - z) < 0.02 {
-            guard let (side, out, outward) = b.side(from: p, along: d) else { continue }
-            guard (d * outward).sum() >= cos(Self.descentAngle) else { continue }
-            guard out > 0.2, out < 0.9 else { continue }
-            let edge = p + outward * out, across = SIMD2(outward.y, -outward.x), other = 1 - side
-            func ground(_ x: Double, _ y: Double) -> Double {
-                let g = edge + outward * y + across * x
-                return world.ground(g.x, g.y, feet: z)
+            guard let first = b.side(from: p, along: d) else { continue }
+            // The other side it's going towards (none if it's going square to the first).
+            let rest = d - first.outward * (d * first.outward).sum()
+            let second = (rest * rest).sum() > 1e-6 ? b.side(from: p, along: rest) : nil
+            for (side, out, outward) in [first, second].compactMap({ $0 }) where (d * outward).sum() >= cos(Self.descentAngle) && out < 0.9 {
+                if let leap = leap(off: b, side: side, out: out, outward: outward, world: world) { return leap }
             }
-            // Level under its hands and feet where it lands, the box's side above its way there.
-            func landing(_ x: Double, _ land: Double?) -> SIMD3<Double>? {
-                guard abs(b.local(edge + across * x)[other]) <= b.half[other] - 0.3 else { return nil }
-                let low = ground(x, land ?? 1), fall = z - low
-                guard fall > Body.highestHop, fall <= Body.highestClimb + Body.highestStep else { return nil }
-                let y = land ?? Leap.landing(fall)
-                for side in [-0.25, 0, 0.25] {
-                    for ahead in stride(from: -0.4, through: 0.401, by: 0.1) where abs(ground(x + side, y + ahead) - low) > Body.highestStep { return nil }
-                }
-                for ahead in stride(from: 0.1, to: y - 0.4, by: 0.1) where ground(x, ahead) > low + Body.highestStep { return nil }
-                let at = edge + outward * y + across * x
-                guard world.depth(at.x, at.y) <= Body.deepestWading else { return nil }
-                var landed = self
-                landed.position = SIMD3(at.x, at.y, low)
-                landed.heading = atan2(outward.x, outward.y)
-                return landed.overlaps(world: world) ? nil : landed.position
-            }
-            // As far out as it would, else nearer in on something small, else to one side.
-            let nearest = Body.radius + Body.halfSpine + 0.05
-            var to: SIMD3<Double>?
-            search: for x in [0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45] {
-                for land in [nil, 0.95, 0.85, 0.75, nearest] {
-                    to = landing(x, land)
-                    if to != nil { break search }
-                }
-            }
-            guard let to else { continue }
-            // A side to walk down as far as the hands and feet reach (this box's, or one under
-            // it), or eaves over nothing.
-            let inside = edge - outward * 0.1
-            let face = [0.4, 0.8, 1.2].allSatisfy { deep in
-                z - deep < to.z + 0.1 || world.boxes.contains { $0.contains(inside.x, inside.y) && $0.bottom <= z - deep && $0.top >= z - deep }
-            }
-            return Leap(downFrom: position, to: to, edge: edge, outward: outward, face: face, speed: (velocity * outward).sum())
         }
         return nil
+    }
+
+    /// Off box `b` it stands on, over its side `side` (`out` m off, facing `outward`).
+    private func leap(off b: ColliderBox, side: Int, out: Double, outward: SIMD2<Double>, world: WalkerWorld) -> Leap? {
+        let p = SIMD2(position.x, position.y), z = position.z
+        let edge = p + outward * out, across = SIMD2(outward.y, -outward.x), other = 1 - side
+        func ground(_ x: Double, _ y: Double) -> Double {
+            let g = edge + outward * y + across * x
+            return world.ground(g.x, g.y, feet: z)
+        }
+        // Level under its hands and feet where it lands, the box's side above its way there.
+        func landing(_ x: Double, _ land: Double?) -> SIMD3<Double>? {
+            guard abs(b.local(edge + across * x)[other]) <= b.half[other] - 0.3 else { return nil }
+            let low = ground(x, land ?? 1), fall = z - low
+            guard fall >= -Body.highestStep, fall <= Body.highestClimb + Body.highestStep else { return nil }
+            let hop = fall <= Body.highestHop
+            guard hop || out > 0.2 else { return nil }
+            let y = land ?? (hop ? Self.hopLanding : Leap.landing(fall))
+            for side in [-0.25, 0, 0.25] {
+                for ahead in stride(from: -0.4, through: 0.401, by: 0.1) where abs(ground(x + side, y + ahead) - low) > Body.highestStep { return nil }
+            }
+            for ahead in stride(from: 0.1, to: y - 0.4, by: 0.1) where ground(x, ahead) > low + Body.highestStep { return nil }
+            let at = edge + outward * y + across * x
+            guard world.depth(at.x, at.y) <= Body.deepestWading else { return nil }
+            var landed = self
+            landed.position = SIMD3(at.x, at.y, low)
+            landed.heading = atan2(outward.x, outward.y)
+            return landed.overlaps(world: world) ? nil : landed.position
+        }
+        // As far out as it would, else nearer in on something small, else to one side.
+        let nearest = Body.radius + Body.halfSpine + 0.05
+        var to: SIMD3<Double>?
+        search: for x in [0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45] {
+            for land in [nil, 0.95, 0.85, 0.75, nearest] {
+                to = landing(x, land)
+                if to != nil { break search }
+            }
+        }
+        guard let to else { return nil }
+        if z - to.z <= Body.highestHop {
+            guard out < 0.75 else { return nil }
+            return Leap(hopFrom: position, to: to, over: z, heading: atan2(outward.x, outward.y), velocity: velocity)
+        }
+        // A side to walk down as far as the hands and feet reach (this box's, or one under
+        // it), or eaves over nothing.
+        let inside = edge - outward * 0.1
+        let face = [0.4, 0.8, 1.2].allSatisfy { deep in
+            z - deep < to.z + 0.1 || world.boxes.contains { $0.contains(inside.x, inside.y) && $0.bottom <= z - deep && $0.top >= z - deep }
+        }
+        return Leap(downFrom: position, to: to, edge: edge, outward: outward, face: face, speed: (velocity * outward).sum())
     }
 
     /// Goes off on `leap`.

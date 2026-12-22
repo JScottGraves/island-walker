@@ -377,7 +377,9 @@ public struct Body: Sendable {
         switch ahead {
         case .free: break
         case .hop(let to, _): down = to.z < position.z - Body.highestStep
-        case .blocked: down = [push, way].contains { $0.map { descent(direction: $0, world: world) != nil } ?? false }
+        case .blocked: down = [push, way].contains {
+                $0.flatMap { descent(direction: $0, world: world) }.map { $0.to.z < position.z - Body.highestStep } ?? false
+            }
         }
         if case .released(let leaning) = perch {
             perch = .released(leaning: down && push != nil ? leaning + h : 0)
@@ -636,7 +638,9 @@ public struct Body: Sendable {
                     }
                     if abs(top - previous) > Body.highestStep {
                         let edge = p + d * ((Double(i) - 0.5) * ds)
-                        return edgeNormal(at: edge, d: d, up: rel > previous, world: world)
+                        let normal = edgeNormal(at: edge, d: d, up: rel > previous, world: world)
+                        // (Not one it's going along: on a narrow top it would never get off.)
+                        if (velocity * normal).sum() < -0.01 * speed { return normal }
                     }
                     break
                 }
