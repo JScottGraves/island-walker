@@ -77,7 +77,12 @@ extension Gait {
 
     /// Limb `l`'s hip (shoulder) at progress `p` (climb frame), as `pose` will put it.
     func climbJoint(_ l: Int, _ climb: Climb, lead: Int, at p: Double) -> SIMD3<Double> {
-        let s = skeleton, t = climbTrunk(climb, lead: lead, at: p)
+        limbJoint(l, climbTrunk(climb, lead: lead, at: p), middle: SIMD3(0, -climb.out(at: p), climb.centre(at: p).z))
+    }
+
+    /// Limb `l`'s hip (shoulder) with the trunk carried as `t` and its middle at `middle`.
+    func limbJoint(_ l: Int, _ t: ClimbTrunk, middle: SIMD3<Double>) -> SIMD3<Double> {
+        let s = skeleton
         let centre = SIMD3<Double>(0, 0, Climb.middle)
         let crouchPitch = atan2(Self.crouchFore - Self.crouchHind, s.pivots[s.chest].y - s.pivots[s.pelvis].y)
         var m = Self.rigid(Self.rotZ(t.yaw) * Self.rotX(t.pitch - crouchPitch) * Self.rotY(t.roll), from: centre,
@@ -85,20 +90,23 @@ extension Gait {
         if l >= 2 {
             for i in [s.abdomen, s.chest] { m = m * Self.rigid(Self.rotX(-t.flex * 0.5), from: s.pivots[i], to: s.pivots[i]) }
         }
-        let j = Self.apply(m, s.pivots[s.limbs[l].upper])
-        let c = climb.centre(at: p)
-        return SIMD3(j.x, j.y - climb.out(at: p), j.z + c.z - Climb.middle)
+        return Self.apply(m, s.pivots[s.limbs[l].upper]) + middle - centre
     }
 
     /// How far limb `l` has to stretch (share of its length) at progress `p` for its foot on
     /// `contact`, laid at `posture`.
     func climbStretch(_ l: Int, _ contact: SIMD3<Double>, _ posture: SIMD3<Double>, _ climb: Climb, lead: Int, at p: Double) -> Double {
+        limbStretch(l, contact, posture, from: climbJoint(l, climb, lead: lead, at: p))
+    }
+
+    /// The same from its hip (shoulder) at `joint`.
+    func limbStretch(_ l: Int, _ contact: SIMD3<Double>, _ posture: SIMD3<Double>, from joint: SIMD3<Double>) -> Double {
         let s = skeleton, limb = s.limbs[l]
         let length = simd_distance(s.pivots[limb.upper], s.pivots[limb.lower]) + simd_distance(s.pivots[limb.lower], s.pivots[limb.end])
         // (All three turns are about x.)
         let digits = Self.rotX(posture.x - posture.y + posture.z), end = Self.rotX(posture.x - posture.y)
         let ankle = contact + digits * (s.pivots[limb.digits] - s.neutralBall[l]) + end * (s.pivots[limb.end] - s.pivots[limb.digits])
-        return simd_distance(ankle, climbJoint(l, climb, lead: lead, at: p)) / length
+        return simd_distance(ankle, joint) / length
     }
 
     // ---- The moves ----
@@ -236,9 +244,9 @@ extension Gait {
     /// Which way limb `l`'s knee (elbow) bends climbing, off the hip-ankle line `dir` (unit,
     /// body frame), from `rest`: the knees up and out, clear of the wall; the elbows down, out
     /// and back from it, and up over the edge as the chest comes over. Turned at most
-    /// `mostTurn` from last frame's.
+    /// `mostTurn` from last frame's. (`toward` says where instead, on a leap.)
     static func climbBend(_ l: Int, _ rest: SIMD3<Double>, along dir: SIMD3<Double>, _ c: ClimbPose, outward: Double) -> SIMD3<Double> {
-        var pole = l < 2 ? SIMD3<Double>(0.55 * outward, 0.30, 0.75) : SIMD3<Double>(0.75 * outward, -0.5, -0.5 + 0.75 * c.raised[l])
+        var pole = c.toward.map { $0[l] } ?? (l < 2 ? SIMD3<Double>(0.55 * outward, 0.30, 0.75) : SIMD3<Double>(0.75 * outward, -0.5, -0.5 + 0.75 * c.raised[l]))
         pole -= dir * simd_dot(pole, dir)
         var side = rest
         if simd_length(pole) > 1e-6 {

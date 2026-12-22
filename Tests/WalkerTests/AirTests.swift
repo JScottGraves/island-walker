@@ -39,7 +39,7 @@ final class AirTests: XCTestCase {
             let ground = { (x: Double, y: Double) in world.ground(x, y, feet: feet) }
             if gait == nil { gait = Gait(skeleton: s, position: body.position, heading: body.heading, ground: ground) }
             let pose = gait!.update(dt: Self.dt, position: body.position, heading: body.heading, velocity: body.velocity,
-                                    ground: ground, sliding: body.state == .sliding ? 1 : 0, air: t < 0 && start.z > 0 ? .fall : body.air, climb: body.climb)
+                                    ground: ground, sliding: body.state == .sliding ? 1 : 0, air: t < 0 && start.z > 0 ? .fall : body.air, climb: body.climb, leap: body.hop)
             let hips = (pose.parts[s.pelvis] * SIMD4(s.pivots[s.pelvis], 1)).z
             if t >= 0 { frames.append(Frame(t: t, body: body, pose: pose, hips: hips)) }
         }
@@ -61,9 +61,10 @@ final class AirTests: XCTestCase {
         // Crouched: all four down by the end of it (a foot in the air comes down), the hips lowered.
         XCTAssertTrue(crouch.last!.pose.contact.allSatisfy { $0 })
         XCTAssertLessThan(crouch.map(\.hips).min()!, rest - 0.05)
-        // Pushing off: the hind feet on the ground after the hands have left it.
+        // Pushing off: a hind foot on the ground after both hands have left it (the feet stand
+        // one ahead of the other, as it was walking, and the one behind leaves first).
         let early = frames.filter { if case .flight(let f) = $0.body.air { return f < 0.12 } else { return false } }
-        XCTAssertTrue(early.contains { $0.pose.contact[0] && $0.pose.contact[1] && !$0.pose.contact[2] && !$0.pose.contact[3] })
+        XCTAssertTrue(early.contains { ($0.pose.contact[0] || $0.pose.contact[1]) && !$0.pose.contact[2] && !$0.pose.contact[3] })
         // Mid-flight: nothing touching, the hind feet tucked up off the ground under them.
         let mid = frames.filter { if case .flight(let f) = $0.body.air { return f > 0.4 && f < 0.6 } else { return false } }
         XCTAssertFalse(mid.isEmpty)

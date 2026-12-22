@@ -61,3 +61,29 @@ Progress is the share of the climb's time (0.75 s and 0.5 s more a metre).
 - *Mastering the parkour climb-up*. https://breakingmuscle.com/get-up-that-wall-mastering-the-parkour-climb-up/
 - *Physics-based animation in Gibbon: Beyond the Trees* (keep the centre of mass's speed
   continuous between holds). https://www.gamedeveloper.com/programming/deep-dive-physics-based-animation-in-gibbon-beyond-the-trees
+
+## Climbing down
+
+What animals do:
+
+- Most mid-sized monkeys come down vertical supports sideways or head first; tail first is what heavier lemurs do. Head first, the body is head down along the support with all four gripping it, 30–43% slower than going up and with more of the stride in contact ([vertical descent in 21 primate species](https://pmc.ncbi.nlm.nih.gov/articles/PMC12912726/); it has no Old World monkeys, so choosing head first for the macaque is our inference).
+- Landing from 0.3–0.9 m, cats take it on the forelimbs first, elbows straight at contact and then folding, with the higher peak force on the forelimbs ([PeerJ 8007](https://peerj.com/articles/8007/)).
+
+What the walker does (`Leap`, `.descent`), keeping the way it was going so the player never loses the heading:
+
+| Time (2.59 m) | Body | Hands and feet |
+|---|---|---|
+| 0–0.33 s | walks its feet up to the edge, the chest dropping over it | the first hand over the edge onto the face |
+| 0.33–0.6 s | head down to 56° | the second hand lower down, the feet on the edge |
+| 0.6–1.06 s | down the face, 78° | a hand further down, a foot, then the other over onto the face |
+| 1.06–1.4 s | pushes off, falls freely, the nose coming up | hands reaching; they land one after the other, then the feet |
+
+Lower than 1.75 m the hands reach the ground nearly from the edge and the feet spring straight off it. Off eaves there is no face, so it springs from the edge. Off a side at more than 60° from square, or with no level ground in front, it jumps down like a hop.
+
+## Hops
+
+Leaping primates push off with the hind limbs, 1.4–4.1 m/s at take-off, and turn the trunk in flight for the landing ([Janisch 2024](https://par.nsf.gov/biblio/10523834)); see also macaque-gait.md, "Hops and falls".
+
+- It keeps the speed it came at through the crouch and the flight; it used to stop dead to crouch. Coming at a ledge it takes off up to 0.6 m further out (0.22 s of travel), and running it lands further in.
+- The back arches as the hind legs drive and rounds as they tuck; the trunk pitches up (32° for 0.85 m) and nose down for the landing.
+- The hands leave and land one after the other, the hands before the feet, and the walk picks up in step from the leading foot.

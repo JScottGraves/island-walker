@@ -181,7 +181,7 @@ final class ClimbTests: XCTestCase {
                 let ground = { (x: Double, y: Double) in w.ground(x, y, feet: feet) }
                 if gait == nil { gait = Gait(skeleton: skeleton, position: b.position, heading: b.heading, ground: ground) }
                 let pose = gait!.update(dt: Self.dt, position: b.position, heading: b.heading, velocity: b.velocity,
-                                        ground: ground, air: b.air, climb: b.climb)
+                                        ground: ground, air: b.air, climb: b.climb, leap: b.hop)
                 for m in pose.parts { for c in 0..<4 { for r in 0..<4 { XCTAssertTrue(m[c][r].isFinite) } } }
                 // (From the reach on: on a high edge the hands get there as the spring does.)
                 if let c = b.climb, c.progress > 0.32, c.progress < 0.64 {
@@ -212,7 +212,7 @@ final class ClimbTests: XCTestCase {
             let ground = { (x: Double, y: Double) in w.ground(x, y, feet: feet) }
             if gait == nil { gait = Gait(skeleton: skeleton, position: b.position, heading: b.heading, ground: ground) }
             let pose = gait!.update(dt: 1 / rate, position: b.position, heading: b.heading, velocity: b.velocity,
-                                    ground: ground, air: b.air, climb: b.climb)
+                                    ground: ground, air: b.air, climb: b.climb, leap: b.hop)
             if b.climb != nil { climbed = true } else if climbed { after += 1 / rate }
             if climbed { out.append((b, pose, pose.contact)) }
         }

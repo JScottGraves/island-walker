@@ -1,0 +1,143 @@
+import XCTest
+import simd
+@testable import Walker
+
+/// Hops and the climb down off a box (Leap): hands first, each in turn, nothing sliding,
+/// snapping or going through the box, and it moves on from the landing.
+final class LeapTests: XCTestCase {
+    /// A box from x = −8 to 0, `top` high, its bottom at `bottom`.
+    func box(top: Double, bottom: Double = 0) -> ColliderBox {
+        ColliderBox(centre: SIMD2(-4, 0), axis: SIMD2(1, 0), half: SIMD2(4, 2), bottom: bottom, top: top)
+    }
+
+    struct Frame { var body: Body; var pose: Gait.Pose }
+
+    /// Walking east, from the leap's first frame to `after` s past its end.
+    func leap(_ w: WalkerWorld, from start: SIMD3<Double>, heading: SIMD2<Double> = SIMD2(1, 0), running: Bool = false,
+              rate: Double = 60, after: Double = 0.8) throws -> [Frame] {
+        let skeleton = try Skeleton.robotMacaque()
+        var b = Body(x: start.x, y: start.y, world: w)
+        b.position.z = start.z
+        b.heading = atan2(heading.x, heading.y)
+        var gait: Gait?
+        var out: [Frame] = [], begun = false, past = 0.0
+        for _ in 0..<Int(6 * rate) where past < after {
+            b.update(move: heading, running: running, faceTravel: true, yaw: 0, dt: 1 / rate, world: w)
+            let feet = b.position.z
+            let ground = { (x: Double, y: Double) in w.ground(x, y, feet: feet) }
+            if gait == nil { gait = Gait(skeleton: skeleton, position: b.position, heading: b.heading, ground: ground) }
+            let pose = gait!.update(dt: 1 / rate, position: b.position, heading: b.heading, velocity: b.velocity,
+                                    ground: ground, air: b.air, climb: b.climb, leap: b.hop)
+            if b.hop != nil { begun = true } else if begun { past += 1 / rate }
+            if begun { out.append(Frame(body: b, pose: pose)) }
+        }
+        XCTAssertTrue(begun)
+        return out
+    }
+
+    static let falls = [1.2, 1.6, 2.0, 2.59, 3.0]
+
+    func testClimbsDownABoxHeadFirstAndWalksOn() throws {
+        for top in Self.falls {
+            let f = try leap(WalkerWorld(terrain: { _, _ in 0 }, boxes: [box(top: top)]), from: SIMD3(-2, 0, top))
+            XCTAssertEqual(f[0].body.hop?.kind, .descent(face: true), "top \(top)")
+            let down = f.filter { $0.body.hop != nil }
+            // Its hands on the face, under the edge, one before the other; its nose down.
+            var held: [Int?] = [nil, nil]
+            for (k, x) in down.enumerated() {
+                for h in 0..<2 where held[h] == nil && x.pose.contact[2 + h] && x.pose.ball[2 + h].z < top - 0.2 { held[h] = k }
+            }
+            XCTAssertNotNil(held[0], "top \(top)")
+            XCTAssertNotNil(held[1], "top \(top)")
+            XCTAssertNotEqual(held[0], held[1], "top \(top)")
+            let nose = down.map { Gait.rotation($0.pose.parts[Self.pelvis]).columns.1.z }.min()!
+            XCTAssertLessThan(nose, -0.6, "top \(top)")
+            // The hands land before the feet.
+            func landed(_ l: Int) -> Int { down.firstIndex { $0.pose.contact[l] && $0.pose.ball[l].z < 0.05 } ?? down.count }
+            XCTAssertLessThan(Swift.max(landed(2), landed(3)), Swift.min(landed(0), landed(1)) + 1, "top \(top)")
+            // Down on the ground clear of it, moving on.
+            let end = try XCTUnwrap(f.first { $0.body.hop == nil })
+            XCTAssertEqual(end.body.position.z, 0, accuracy: 1e-6)
+            XCTAssertGreaterThan(end.body.position.x, 0.9)
+            for x in f where x.body.hop == nil { XCTAssertGreaterThan(x.body.speed, 0.5, "top \(top)") }
+        }
+    }
+
+    /// Off a roof's eaves there's no face: it springs from the edge.
+    func testSpringsOffEaves() throws {
+        let roof = box(top: 2.9, bottom: 2.7)
+        let f = try leap(WalkerWorld(terrain: { _, _ in 0 }, boxes: [roof]), from: SIMD3(-2, 0, 2.9))
+        XCTAssertEqual(f[0].body.hop?.kind, .descent(face: false))
+        XCTAssertEqual(f.last!.body.position.z, 0, accuracy: 1e-6)
+    }
+
+    /// Slantways off a side it turns square to it; nearly along it, it just jumps off.
+    func testClimbsDownAtASlant() throws {
+        let w = WalkerWorld(terrain: { _, _ in 0 }, boxes: [box(top: 2)])
+        let f = try leap(w, from: SIMD3(-1.6, -1, 2), heading: simd_normalize(SIMD2(1, 0.6)))
+        let end = try XCTUnwrap(f.first { $0.body.hop == nil })
+        XCTAssertEqual(f[0].body.hop?.kind, .descent(face: true))
+        XCTAssertEqual(end.body.position.z, 0, accuracy: 1e-6)
+        XCTAssertGreaterThan(end.body.position.x, 0.9)
+    }
+
+    static let pelvis = try! Skeleton.robotMacaque().index("pelvis")!
+
+    func cases() -> [(String, WalkerWorld, SIMD3<Double>, Bool)] {
+        let step = { (h: Double) in WalkerWorld(terrain: { x, _ in x > 0 ? h : 0 }) }
+        var out: [(String, WalkerWorld, SIMD3<Double>, Bool)] = [
+            ("up", step(0.85), SIMD3(-2.3, 0, 0), false), ("up a little", step(0.5), SIMD3(-2.1, 0, 0), false),
+            ("up running", step(0.85), SIMD3(-4, 0, 0), true), ("from a stand", step(0.85), SIMD3(-0.65, 0, 0), false),
+            ("down", step(-0.85), SIMD3(-2.2, 0, 0), false),
+            ("gap", WalkerWorld(terrain: { x, _ in x > 0 && x < 0.7 ? -3 : 0 }), SIMD3(-2, 0, 0), false),
+            ("eaves", WalkerWorld(terrain: { _, _ in 0 }, boxes: [box(top: 2.9, bottom: 2.7)]), SIMD3(-2, 0, 2.9), false),
+        ]
+        for top in Self.falls {
+            for back in [2.0, 2.3] {
+                out.append(("off \(top) from \(back)", WalkerWorld(terrain: { _, _ in 0 }, boxes: [box(top: top)]), SIMD3(-back, 0, top), false))
+            }
+        }
+        return out
+    }
+
+    /// Hands and feet that are down stay where they are; no part snaps or jumps.
+    func testNothingSlidesOrSnaps() throws {
+        for (name, w, start, running) in cases() {
+            let f = try leap(w, from: start, running: running)
+            var fastest = 0.0, slip = 0.0, jump = 0.0, at = 0.0
+            for (a, b) in zip(f, f.dropFirst()) {
+                for (m, n) in zip(a.pose.parts, b.pose.parts) {
+                    let r = Gait.rotation(m).transpose * Gait.rotation(n)
+                    let turn = acos(Swift.min(Swift.max((r.columns.0.x + r.columns.1.y + r.columns.2.z - 1) / 2, -1), 1)) * 180 / .pi
+                    if turn > fastest { fastest = turn; at = b.body.hop?.elapsed ?? -1 }
+                }
+                for l in 0..<4 {
+                    let moved = simd_distance(a.pose.ball[l], b.pose.ball[l])
+                    jump = Swift.max(jump, moved)
+                    if a.pose.contact[l] && b.pose.contact[l] { slip = Swift.max(slip, moved) }
+                }
+            }
+            print(String(format: "%@: fastest %.0f° a frame at %.2f s, slip %.3f m, furthest %.3f m", name, fastest, at, slip, jump))
+            XCTAssertLessThan(fastest, 50, name)
+            XCTAssertLessThan(slip, 0.012, name)
+            XCTAssertLessThan(jump, 0.3, name)
+        }
+    }
+
+    /// The trunk, knees and elbows stay out of the box all the way down it.
+    func testStaysOutOfTheBox() throws {
+        let s = try Skeleton.robotMacaque()
+        let joints = ["pelvis", "chest", "head", "l_shank", "r_shank", "l_forearm", "r_forearm", "l_foot", "r_foot", "l_hand", "r_hand"].map { s.index($0)! }
+        for top in Self.falls {
+            let f = try leap(WalkerWorld(terrain: { _, _ in 0 }, boxes: [box(top: top)]), from: SIMD3(-2, 0, top), after: 0)
+            for x in f {
+                let p = x.body.position, h = x.body.heading
+                for i in joints {
+                    let q = Gait.apply(x.pose.parts[i], s.pivots[i])
+                    let w = p + SIMD3(cos(h), -sin(h), 0) * q.x + SIMD3(sin(h), cos(h), 0) * q.y + SIMD3(0, 0, q.z)
+                    XCTAssertFalse(w.x < -0.03 && w.z < top - 0.03, "top \(top): \(s.names[i]) in the box at \(x.body.hop?.elapsed ?? -1)")
+                }
+            }
+        }
+    }
+}
