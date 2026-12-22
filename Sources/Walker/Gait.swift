@@ -188,9 +188,9 @@ public struct Gait: Sendable {
 
     public let skeleton: Skeleton
     /// Phase of the stride (left hind touching down at 0).
-    public private(set) var phase = 0.0
+    public internal(set) var phase = 0.0
     /// The timing in use, eased towards the speed's.
-    public private(set) var timing: Parameters
+    public internal(set) var timing: Parameters
     struct Foot {
         var stance = true
         /// Where it's planted (world), or where it lifted off.
