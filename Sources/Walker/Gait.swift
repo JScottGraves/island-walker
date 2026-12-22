@@ -319,6 +319,9 @@ public struct Gait: Sendable {
             last = position
             falling = false
             leapPlan = nil
+            // Straight on from one climb into the next (off a crate's top up onto what it's
+            // against): up on the first one's top, then planned afresh for the second.
+            if let plan = climbPlan, !plan.plans(climb) { endClimb(ground: ground) }
             return climbing(dt: dt, frame: frame, climb: climb, ground: ground)
         }
         if climbPlan != nil { endClimb(ground: ground) }

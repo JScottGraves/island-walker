@@ -32,6 +32,9 @@ extension Gait {
         var lift: Double, pitch: Double, roll: Double
         var drop: [Double]
         var bend: [SIMD3<Double>]?
+        /// The climb it's for (where it set off from, and the top).
+        var from = SIMD3<Double>.zero, top = 0.0
+        func plans(_ climb: Climb) -> Bool { from == climb.from && top == climb.top }
     }
 
     private static let degree = Double.pi / 180
@@ -119,6 +122,7 @@ extension Gait {
         let lead = start[0].y <= start[1].y ? 0 : 1
         var plan = ClimbPlan(lead: lead, start: start, base: feet.map { ground($0.contact.x, $0.contact.y) },
                              posture: posture.map { SIMD3(0, $0.x, $0.y) }, lift: lift, pitch: pitch, roll: roll, drop: drop)
+        (plan.from, plan.top) = (climb.from, climb.top)
         let trail = 1 - lead
         // The hand across from the leading foot goes first.
         let first = 2 + trail, second = 2 + lead
