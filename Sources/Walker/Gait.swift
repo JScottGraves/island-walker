@@ -330,7 +330,7 @@ public struct Gait: Sendable {
         if let last, dt > 0 { airVelocity = (position - last) / dt }
         last = position
         if let plan = leapPlan, leap?.from != plan.from {
-            endLeap(speed: simd_length(moving), falling: Swift.max(-before.z, 0), ground: ground)
+            endLeap(speed: simd_length(moving), falling: Swift.max(-before.z, 0), ground: ground, centre: position)
         }
         if let leap {
             falling = false
@@ -339,7 +339,7 @@ public struct Gait: Sendable {
         let landed = falling && now != .fall
         falling = now == .fall
         for l in 0..<4 { postureLeft[l] = Swift.max(postureLeft[l] - dt / Self.postureEase, 0) }
-        if landed { land(ground: ground, speed: Swift.max(-before.z, -airVelocity.z, 0)) }
+        if landed { land(ground: ground, speed: Swift.max(-before.z, -airVelocity.z, 0), centre: position) }
         if falling { return airborne(dt: dt, frame: frame, ground: ground) }
         slideMix += (sliding - slideMix) * (1 - exp(-dt / (sliding > slideMix ? Self.slideBlend.into : Self.slideBlend.out)))
         let m = slideMix * slideMix * (3 - 2 * slideMix)
@@ -410,6 +410,7 @@ public struct Gait: Sendable {
                     prev = z
                 }
             }
+            target = Self.kept(target, centre: frame.position, ground: ground)
             var f = feet[l]
             func swingTo(_ s: Double, _ target: SIMD3<Double>) {
                 let e = s * s * (3 - 2 * s)
@@ -422,6 +423,7 @@ public struct Gait: Sendable {
                 easePosture(l)
                 var down = f.contact
                 down.z = ground(down.x, down.y)
+                down = Self.kept(down, centre: frame.position, ground: ground)
                 f.planted = down
                 f.contact = down
                 f.stance = true
@@ -558,15 +560,40 @@ public struct Gait: Sendable {
         return t * t * (3 - 2 * t)
     }
 
+    /// Where a hand or foot at `q` comes down with the body's centre at `centre`: there, or,
+    /// if that's down off the edge of the top the body stands on (a drop it would hop, not
+    /// step: a box's side), drawn in towards the centre to the last spot still on that top.
+    static func kept(_ q: SIMD3<Double>, centre: SIMD3<Double>, ground: (Double, Double) -> Double) -> SIMD3<Double> {
+        let top = ground(centre.x, centre.y)
+        guard ground(q.x, q.y) < top - highestStep else { return q }
+        let run = SIMD2(q.x - centre.x, q.y - centre.y)
+        let n = Swift.max(Int((run * run).sum().squareRoot() / 0.02), 1)
+        // Only off an edge (a drop of over 15 cm in 2), not down a slope.
+        var last = SIMD2(centre.x, centre.y), prev = top, edge = false
+        for i in 1...n {
+            let a = SIMD2(centre.x, centre.y) + run * (Double(i) / Double(n))
+            let z = ground(a.x, a.y)
+            if z < prev - 0.15 { edge = true; break }
+            last = a
+            prev = z
+        }
+        guard edge else { return q }
+        // A hand's width in from the edge where there's room.
+        let inset = Swift.max(simd_length(last - SIMD2(centre.x, centre.y)) - 0.04, 0)
+        let at = SIMD2(centre.x, centre.y) + (simd_length(run) > 0 ? simd_normalize(run) * inset : .zero)
+        return SIMD3(at.x, at.y, ground(at.x, at.y))
+    }
+
     /// Down: every hand and foot planted where it is, and the landing absorbed as deep as it
     /// came down fast.
-    mutating func land(ground: (Double, Double) -> Double, speed: Double) {
+    mutating func land(ground: (Double, Double) -> Double, speed: Double, centre: SIMD3<Double>? = nil) {
         absorbing = (Swift.min(Self.absorb.least + Self.absorb.perSpeed * speed, Self.deepestAbsorb), 0,
                      Self.absorbBack.least + Self.absorbBack.perSpeed * speed)
         for l in 0..<4 {
             var f = feet[l]
             if !f.stance {
                 f.planted = SIMD3(f.contact.x, f.contact.y, ground(f.contact.x, f.contact.y))
+                if let centre { f.planted = Self.kept(f.planted, centre: centre, ground: ground) }
                 f.contact = f.planted
                 f.stance = true
             }

@@ -65,4 +65,49 @@ final class YardTests: XCTestCase {
             XCTAssertGreaterThan(lowest, crate.top - 0.05, name)
         }
     }
+
+    /// Up on the side crate with the push held, then pushed every way round while it stays
+    /// Down off the container's long side onto the crate against it, from along the side:
+    /// Pushed about at random on each box's top (turned, stopped, let go, pushed again): while
+    /// it stands on a top, no foot is below it.
+    func testWanderingOnTheTopsNoFootHangsBelow() throws {
+        let skeleton = try Skeleton.robotMacaque()
+        let w = Self.world
+        var seed: UInt64 = 42
+        func next() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(1 << 53) }
+        var bad: [String] = []
+        for (i, box) in Self.boxes.enumerated() where box.top - box.bottom > 0.5 {
+            for run in 0..<12 {
+                let q = SIMD2(next() * 2 - 1, next() * 2 - 1) * box.half * 0.6
+                let p = box.centre + box.axis * q.x + SIMD2(box.axis.y, -box.axis.x) * q.y
+                var b = Body(x: p.x, y: p.y, world: w)
+                b.position.z = box.top
+                b.heading = next() * 2 * .pi
+                var gait: Gait?
+                var move = SIMD2<Double>(0, 0), change = 0.0, worst = 0.0, at = ""
+                for n in 0..<(10 * 60) {
+                    let t = Double(n) / 60
+                    if t >= change {
+                        let a = next() * 2 * .pi
+                        move = next() < 0.25 ? .zero : SIMD2(sin(a), cos(a))
+                        change = t + 0.2 + next() * 1.2
+                    }
+                    b.update(move: move, running: false, faceTravel: true, yaw: 0, dt: 1 / 60, world: w)
+                    let feet = b.position.z
+                    let ground = { (u: Double, v: Double) in w.ground(u, v, feet: feet) }
+                    if gait == nil { gait = Gait(skeleton: skeleton, position: b.position, heading: b.heading, ground: ground) }
+                    let pose = gait!.update(dt: 1 / 60, position: b.position, heading: b.heading, velocity: b.velocity,
+                                            ground: ground, air: b.air, climb: b.climb, leap: b.hop)
+                    guard t > 1.5, b.climb == nil, b.hop == nil, b.state == .walking,
+                          let on = w.boxes.first(where: { $0.contains(b.position.x, b.position.y) && abs($0.top - b.position.z) < 1e-6 }) else { continue }
+                    for l in 0..<4 {
+                        let off = on.top - pose.ball[l].z
+                        if off > worst { worst = off; at = String(format: "limb %d at %.2f s, %@", l, t, pose.contact[l] ? "down" : "up") }
+                    }
+                }
+                if worst > 0.08 { bad.append(String(format: "box %d run %d: a foot %.2f m below the top, %@", i, run, worst, at)) }
+            }
+        }
+        XCTAssertEqual(bad, [])
+    }
 }
