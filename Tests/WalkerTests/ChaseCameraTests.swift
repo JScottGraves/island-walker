@@ -26,6 +26,27 @@ final class ChaseCameraTests: XCTestCase {
         XCTAssertEqual(view.bodyOpacity, 1)
     }
 
+    /// Stood at the foot of a container with it behind: the camera rises over it rather than
+    /// closing in on the body, looking down at it.
+    func testRisesOverAColliderBehindTheBody() {
+        // A 2.6 m container south of y = -0.7, the body facing north.
+        let container = ColliderBox(centre: SIMD2(0, -2.0), axis: SIMD2(1, 0), half: SIMD2(3, 1.3), bottom: 0, top: 2.6)
+        let world = WalkerWorld(terrain: { _, _ in 0 }, boxes: [container])
+        let body = Body(x: 0, y: 0, world: world)
+        var camera = ChaseCamera(yaw: 0, pitch: -0.2)
+        let view = settle(&camera, body, world)
+        XCTAssertEqual(view.distance, ChaseCamera.defaultDistance, accuracy: 0.05)
+        XCTAssertGreaterThan(view.eye.z, 2.6 + ChaseCamera.clearance)
+        XCTAssertEqual(view.bodyOpacity, 1)
+        // Looking down towards the pivot.
+        XCTAssertLessThan(view.forward.z, sin(-0.2))
+        // A block too tall to rise over still pulls it in.
+        let tall = ColliderBox(centre: SIMD2(0, -2.0), axis: SIMD2(1, 0), half: SIMD2(3, 1.3), bottom: 0, top: 8)
+        let walled = WalkerWorld(terrain: { _, _ in 0 }, boxes: [tall])
+        var c2 = ChaseCamera(yaw: 0, pitch: -0.2)
+        XCTAssertLessThan(settle(&c2, Body(x: 0, y: 0, world: walled), walled).distance, 1.5)
+    }
+
     func testScrollKeepsTheDistanceInItsRange() {
         var camera = ChaseCamera(yaw: 0, pitch: 0)
         camera.zoom(by: 100)
