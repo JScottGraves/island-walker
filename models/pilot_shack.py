@@ -43,6 +43,7 @@ WINDOW_X, WINDOW_W, WINDOW_Z0, WINDOW_Z1 = -0.95, 1.1, 1.0, 1.95
 LAMP_Z = 2.5                  # the bulkhead's base, above the door's head
 LAMP_TILT = 35.0              # its beam tipped this far out from straight down (degrees)
 MAST_Y, MAST_TOP = 0.9, 7.2
+ROOF_STRIPS = 4               # the roof's colliders, front to back
 
 
 def mats():
@@ -165,6 +166,23 @@ def mast(M, coll):
                   (-HALF_L + 0.05, y + 0.04, 1.9)], 0.009, M["rubber"], coll, resolution=1)
 
 
+def colliders(M, coll):
+    """COL_ boxes: the walls (up to the roof's low back edge), and the roof over them in
+    ROOF_STRIPS strips front to back, eaves and all, each from under its low edge to the iron's
+    top at its high edge: the walker walks in under the eaves to the wall, climbs the roof over
+    them (grabbing the eaves, its feet on the wall) and walks on it a strip at a time, 0.1 m
+    steps down its fall. (The engine raises a collider to the drawn parts in its footprint,
+    but not to parts inside another collider: the walls' box stays under the roof's.)"""
+    box("COL_walls", -HALF_L, HALF_L, -HALF_D, HALF_D, 0.0, BACK_H, M["concrete"], coll)
+    x0, x1 = -HALF_L - ROOF_OVER_SIDE, HALF_L + ROOF_OVER_SIDE
+    y0, y1 = -HALF_D - ROOF_OVER_FRONT, HALF_D + ROOF_OVER_BACK
+    top = 0.06 + 0.006 + CORRUGATION_DEPTH    # the sheet's lift, half its thickness, its waves
+    for k in range(ROOF_STRIPS):
+        ya = y0 + (y1 - y0) * k / ROOF_STRIPS
+        yb = y0 + (y1 - y0) * (k + 1) / ROOF_STRIPS
+        box(f"COL_roof{k}", x0, x1, ya, yb, roof_z(yb) - 0.12, roof_z(ya) + top, M["concrete"], coll)
+
+
 def build():
     reset()
     M = mats()
@@ -225,8 +243,7 @@ def build():
     bulkhead(M, lamp_c)
     mast(M, mast_c)
 
-    # ---- Collider: the hut's walls. ----
-    box("COL_shack", -HALF_L, HALF_L, -HALF_D, HALF_D, 0.0, 2.0, M["concrete"], col_c)
+    colliders(M, col_c)
     for ob in col_c.objects:
         ob.display_type = "WIRE"
         ob.hide_render = True

@@ -26,6 +26,41 @@ final class ChaseCameraTests: XCTestCase {
         XCTAssertEqual(view.bodyOpacity, 1)
     }
 
+    /// Stood at the foot of a container with it behind: the camera rises over it rather than
+    /// closing in on the body, looking down at it.
+    func testRisesOverAColliderBehindTheBody() {
+        // A 2.6 m container south of y = -0.7, the body facing north.
+        let container = ColliderBox(centre: SIMD2(0, -2.0), axis: SIMD2(1, 0), half: SIMD2(3, 1.3), bottom: 0, top: 2.6)
+        let world = WalkerWorld(terrain: { _, _ in 0 }, boxes: [container])
+        let body = Body(x: 0, y: 0, world: world)
+        var camera = ChaseCamera(yaw: 0, pitch: -0.2)
+        let view = settle(&camera, body, world)
+        XCTAssertGreaterThan(view.distance, ChaseCamera.nearest)
+        XCTAssertGreaterThan(view.eye.z, 2.6 + ChaseCamera.clearance)
+        XCTAssertEqual(view.bodyOpacity, 1)
+        // At its foot it sees the pivot over the container's far edge, not just the roof.
+        XCTAssertFalse(Self.hidden(by: container, from: view.eye, to: view.pivot))
+        // Walked 2.5 m on, it sees the body down to its hips (`sightDrop` under the pivot).
+        var c3 = ChaseCamera(yaw: 0, pitch: -0.2)
+        let on = settle(&c3, Body(x: 0, y: 1.8, world: world), world)
+        XCTAssertFalse(Self.hidden(by: container, from: on.eye, to: on.pivot - SIMD3(0, 0, ChaseCamera.sightDrop)))
+        // Looking down towards the pivot.
+        XCTAssertLessThan(view.forward.z, sin(-0.2))
+        // A block too tall to rise over still pulls it in.
+        let tall = ColliderBox(centre: SIMD2(0, -2.0), axis: SIMD2(1, 0), half: SIMD2(3, 1.3), bottom: 0, top: 8)
+        let walled = WalkerWorld(terrain: { _, _ in 0 }, boxes: [tall])
+        var c2 = ChaseCamera(yaw: 0, pitch: -0.2)
+        XCTAssertLessThan(settle(&c2, Body(x: 0, y: 0, world: walled), walled).distance, 1.5)
+    }
+
+    /// Whether the sight line from a to b passes through box.
+    static func hidden(by box: ColliderBox, from a: SIMD3<Double>, to b: SIMD3<Double>) -> Bool {
+        (0...200).contains { k in
+            let q = a + (b - a) * (Double(k) / 200)
+            return box.contains(q.x, q.y) && q.z < box.top && q.z > box.bottom
+        }
+    }
+
     func testScrollKeepsTheDistanceInItsRange() {
         var camera = ChaseCamera(yaw: 0, pitch: 0)
         camera.zoom(by: 100)

@@ -8,7 +8,9 @@ import simd
 /// turns it at once; running with the mouse left alone, it swings round behind the body. On
 /// its way back from the pivot it stops short of the ground (keeping the walker's near-plane
 /// clearance, so it never looks through a cliff), walls, tall colliders and trunks: pulled in
-/// at once, easing back out over a second or two. Close up the body fades out.
+/// at once, easing back out over a second or two. Close up the body fades out. A collider
+/// behind the body it can't stand back past (the container it has just dropped off) it rises
+/// over instead, up to `highestLift`, looking down at the pivot.
 ///
 /// Free look (left button held): the mouse orbits the camera while steering keeps the heading
 /// it had at the press, and running doesn't swing it; let go and it swings back behind the body
@@ -46,6 +48,13 @@ public struct ChaseCamera: Sendable {
     var pivotVelocity = SIMD3<Double>(0, 0, 0)
     public private(set) var allowed = ChaseCamera.defaultDistance
     var current: Double?
+    /// How far it's raised over a collider behind the body (m), eased.
+    public private(set) var lift = 0.0
+    /// The most it rises over a collider (m), and how fast it rises and settles back (s).
+    public static let highestLift = 3.0
+    static let liftEase = (up: 0.12, down: 0.8)
+    /// Raised, it must see this far under the pivot (m): the body to its hips, not just the head.
+    public static let sightDrop = 1.0
     var blend = 0.0
     var idle = 0.0
     /// The heading steering keeps while free look holds or swings back.
@@ -152,23 +161,59 @@ public struct ChaseCamera: Sendable {
         }
         let p = pivot ?? target
 
-        // How far back it may go along the view: marched out from the pivot.
+        // How far back it may go along the view: marched out from the pivot, rising over a
+        // collider in the way (not the ground, walls or trunks).
         allowed = 0
+        var rise = 0.0
         let step = 0.1
         var s = step
+        let up = SIMD3<Double>(0, 0, 1)
         while s <= distance + 1e-9 {
-            guard clear(p - f * s, world: world) else { break }
+            var q = p - f * s + up * rise
+            if !clear(q, world: world) {
+                let more = colliderRise(q, world: world)
+                guard more > 0, rise + more <= ChaseCamera.highestLift, clear(q + up * more, world: world) else { break }
+                rise += more
+                q += up * more
+            }
             allowed = s
             s += step
         }
         if allowed >= distance - step { allowed = distance }
+        // Raised over a collider, it must also see the body past it (dropped off a container,
+        // the roof's far edge would hide it): higher, then closer, until it does.
+        if rise > 0 {
+            let near = world.boxes.filter { b in
+                let d = b.closest(SIMD2(p.x, p.y)) - SIMD2(p.x, p.y)
+                return (d * d).sum().squareRoot() < distance + 1 && b.top > p.z - 3
+            }
+            // The hips if it can, else the pivot (at the container's very foot the hips need
+            // more than `highestLift`).
+            search: for drop in [ChaseCamera.sightDrop, 0] {
+                var s = allowed
+                while s >= ChaseCamera.nearest - 1e-9 {
+                    var r = 0.0
+                    while r <= ChaseCamera.highestLift + 1e-9 {
+                        let q = p - f * s + up * r
+                        if clear(q, world: world), !near.contains(where: { Self.hides($0, from: q, to: p - up * drop) }) {
+                            allowed = s
+                            rise = r
+                            break search
+                        }
+                        r += step
+                    }
+                    s -= step
+                }
+            }
+        }
         let wanted = Swift.min(distance, allowed)
         if let c = current, c <= wanted {
             current = c + (wanted - c) * (1 - exp(-1.5 * dt))
         } else {
             current = wanted
         }
-        var eye = p - f * (current ?? wanted)
+        lift += (rise - lift) * (1 - exp(-dt / (rise > lift ? ChaseCamera.liftEase.up : ChaseCamera.liftEase.down)))
+        var eye = p - f * (current ?? wanted) + up * lift
         // The walker's near-plane rule: ground near the eye stays well below it.
         eye.z = Walker.eyeZ(x: eye.x, y: eye.y, feet: eye.z, eyeHeight: 0, ground: world.terrain)
 
@@ -181,12 +226,17 @@ public struct ChaseCamera: Sendable {
             + SIMD3(sin(body.heading), cos(body.heading), 0) * e.y + SIMD3(0, 0, e.z)
         let t = blend * blend * (3 - 2 * blend)
         let shown = eye + (head - eye) * t
+        // Raised, it looks down at the pivot (unraised that's the view's own direction).
+        var look = f
+        if lift > 1e-6, let d = Optional(p - eye), simd_length(d) > 0.5 {
+            look = simd_normalize(simd_normalize(d) * (1 - t) + f * t)
+        }
 
         // Faded out under a metre from the body, gone in first person.
         let near = Self.distanceToBody(shown, body: body)
         var opacity = Swift.min(Swift.max((near - 0.3) / 0.7, 0), 1)
         opacity *= 1 - Swift.min(blend / 0.5, 1)
-        return View(eye: shown, forward: f, bodyOpacity: opacity, pivot: p, distance: current ?? wanted)
+        return View(eye: shown, forward: look, bodyOpacity: opacity, pivot: p, distance: current ?? wanted)
     }
 
     /// Whether the camera may stand at q: clear of the ground (by the near-plane clearance's
@@ -210,6 +260,41 @@ public struct ChaseCamera: Sendable {
         }
         for t in world.trunks {
             if hypot(t.x - q.x, t.y - q.y) < t.radius + c && q.z < world.terrain(t.x, t.y) + 4 { return false }
+        }
+        return true
+    }
+
+    /// How far q must rise to clear the colliders that keep it out (0 if none does): over the
+    /// top of each, with the clearance to spare.
+    func colliderRise(_ q: SIMD3<Double>, world: WalkerWorld) -> Double {
+        let xy = SIMD2(q.x, q.y), c = ChaseCamera.clearance
+        var rise = 0.0
+        for b in world.boxes where q.z > b.bottom - c && q.z < b.top + c && b.top > q.z - 3 {
+            let d = b.closest(xy) - xy
+            if (d * d).sum().squareRoot() < c { rise = Swift.max(rise, b.top + c + 0.01 - q.z) }
+        }
+        return rise
+    }
+
+    /// Whether box b (its top raised 0.1 m) stands between a and c: a slab test in its own frame.
+    static func hides(_ b: ColliderBox, from a: SIMD3<Double>, to c: SIMD3<Double>) -> Bool {
+        func local(_ q: SIMD3<Double>) -> SIMD3<Double> {
+            let l = b.local(SIMD2(q.x, q.y))
+            return SIMD3(l.x, l.y, q.z)
+        }
+        let o = local(a), e = local(c) - o
+        let lo = SIMD3(-b.half.x, -b.half.y, b.bottom), hi = SIMD3(b.half.x, b.half.y, b.top + 0.1)
+        var t0 = 0.0, t1 = 1.0
+        for i in 0..<3 {
+            if abs(e[i]) < 1e-12 {
+                if o[i] < lo[i] || o[i] > hi[i] { return false }
+                continue
+            }
+            var ta = (lo[i] - o[i]) / e[i], tb = (hi[i] - o[i]) / e[i]
+            if ta > tb { swap(&ta, &tb) }
+            t0 = Swift.max(t0, ta)
+            t1 = Swift.min(t1, tb)
+            if t0 > t1 { return false }
         }
         return true
     }

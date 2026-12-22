@@ -331,10 +331,19 @@ final class StructureModelTests: XCTestCase {
         let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
         XCTAssertGreaterThan(hi.z, 6)
         XCTAssertLessThan(hi.z, 8.5)
-        XCTAssertEqual(model.colliders.count, 1)
-        let c = model.colliders[0]
-        XCTAssertEqual(c.hi.x - c.lo.x, 4.2, accuracy: 0.3)
-        XCTAssertEqual(c.hi.y - c.lo.y, 3.0, accuracy: 0.3)
+        // Colliders: the walls (about 4.2 by 3 m, up to the roof's low edge) and the roof over
+        // them in four strips, eaves and all, stepping down from the front (+v) to the back.
+        XCTAssertEqual(model.boxes.count, 5)
+        let walls = model.boxes.filter { $0.bottom < 0.1 }
+        XCTAssertEqual(walls.count, 1)
+        XCTAssertEqual(walls[0].hi.x - walls[0].lo.x, 4.2, accuracy: 0.3)
+        XCTAssertEqual(walls[0].hi.y - walls[0].lo.y, 3.0, accuracy: 0.3)
+        XCTAssertEqual(walls[0].top, 2.45, accuracy: 0.05)
+        let roof = model.boxes.filter { $0.bottom > 2 }.sorted { $0.lo.y > $1.lo.y }
+        XCTAssertEqual(roof.count, 4)
+        XCTAssertEqual(roof[0].top, 2.92, accuracy: 0.05)
+        for (a, b) in zip(roof, roof.dropFirst()) { XCTAssertLessThan(b.top, a.top) }
+        for r in roof { XCTAssertGreaterThan(r.hi.x - r.lo.x, walls[0].hi.x - walls[0].lo.x) }
     }
 
     /// The chocks and tow bar left on the apron, as built by models/chocks_towbar.py: small,
