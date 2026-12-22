@@ -107,9 +107,12 @@ public struct Body: Sendable {
     /// before it leaps again (straight off a small top it came down on).
     var sinceLanding = Double.infinity
     static let landingPause = 0.25
-    /// Up on a box with the same push that took it up there: it stays on top, stopping at the
-    /// edges, till that's let go. A new push takes it down.
-    var staysUp = false
+    /// Up on a box it climbed or hopped onto, it stays on top, stopping at the edges, while the
+    /// push that took it up there is held. Once that's let go, a new push takes it down when
+    /// it's kept up at an edge for `leanTime`.
+    enum Perch: Equatable { case held, released(leaning: Double) }
+    var perch: Perch?
+    static let leanTime = 0.4
     /// The climb under way (`Climb`), or nil.
     public internal(set) var climb: Climb?
 
@@ -211,7 +214,7 @@ public struct Body: Sendable {
 
     mutating func step(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, standing: Bool = false,
                        faceTravel: Bool, yaw: Double, h: Double, world: WalkerWorld) {
-        if (move * move).sum() < 0.01 { staysUp = false }
+        if (move * move).sum() < 0.01, perch != nil, climb == nil, hop == nil { perch = .released(leaning: 0) }
         if climb != nil {
             advanceClimb(h: h, world: world)
             return
@@ -313,20 +316,7 @@ public struct Body: Sendable {
             guard s > 1e-9 else { break }
             var ahead = probe(direction: velocity / s, reach: s * h, world: world)
             if ahead == .free, let normal = sideBlock(h: h, world: world) { ahead = .blocked(normal: normal) }
-            if staysUp, let normal = brink(ahead, direction: velocity / s, world: world) {
-                let into = (velocity * normal).sum()
-                if into < 0 {
-                    // Slowing down till its hands are by the edge, then no further.
-                    let hands = SIMD2(position.x, position.y) - normal * 0.5
-                    if abs(world.ground(hands.x, hands.y, feet: position.z) - position.z) <= Body.highestStep {
-                        velocity -= normal * into * (1 - exp(-h / 0.06))
-                        moveHorizontally(by: velocity * h, world: world)
-                        return
-                    }
-                    velocity -= normal * into
-                }
-                continue
-            }
+            if perch != nil, stay(at: ahead, going: velocity / s, pushing: pushing > 0.3 ? move / pushing : nil, h: h, world: world) { return }
             // Off a box it climbs down all the same: slantways, when its side meets the edge
             // first, or onto something lower that a hop wouldn't land on.
             if case .blocked(let normal) = ahead, stance == .fours, pushing > 0.3, sinceLanding >= Body.landingPause,
@@ -374,19 +364,39 @@ public struct Body: Sendable {
         velocity = .zero
     }
 
-    /// The normal (back onto the top) of the edge it would go down over, going along `d` off the
-    /// box it stands on to what's `ahead`; nil if it isn't on one, or goes on level or up.
-    func brink(_ ahead: Ahead, direction d: SIMD2<Double>, world: WalkerWorld) -> SIMD2<Double>? {
-        guard let b = world.boxes.first(where: { $0.contains(position.x, position.y) && abs($0.top - position.z) < 0.02 }) else { return nil }
-        switch ahead {
-        case .free: return nil
-        case .hop(let to, _):
-            guard to.z < position.z - Body.highestStep, let side = b.side(from: SIMD2(position.x, position.y), along: d) else { return nil }
-            return -side.outward
-        case .blocked(let normal):
-            let over = SIMD2(position.x, position.y) - normal * (Body.radius + Body.halfSpine + 0.1)
-            return world.ground(over.x, over.y, feet: position.z) < position.z - Body.highestStep ? normal : nil
+    /// Keeps it on top of the box it's perched on, going along `way` with that `ahead` and
+    /// pushed along `push` (nil if it isn't): true if that would take it down over an edge, and
+    /// it stopped there instead.
+    mutating func stay(at ahead: Ahead, going way: SIMD2<Double>, pushing push: SIMD2<Double>?, h: Double, world: WalkerWorld) -> Bool {
+        let p = SIMD2(position.x, position.y)
+        guard let b = world.boxes.first(where: { $0.contains(p.x, p.y) && abs($0.top - position.z) < 0.02 }) else {
+            perch = nil
+            return false
         }
+        var down = false
+        switch ahead {
+        case .free: break
+        case .hop(let to, _): down = to.z < position.z - Body.highestStep
+        case .blocked: down = [push, way].contains { $0.map { descent(direction: $0, world: world) != nil } ?? false }
+        }
+        if case .released(let leaning) = perch {
+            perch = .released(leaning: down && push != nil ? leaning + h : 0)
+            if down, push != nil, leaning >= Body.leanTime {
+                perch = nil
+                return false
+            }
+        }
+        guard down else { return false }
+        // Slowing down till its hands are by the edge, then no further.
+        let outward = b.side(from: p, along: way)?.outward ?? way
+        let hands = p + outward * 0.5
+        if (velocity * outward).sum() > 0, abs(world.ground(hands.x, hands.y, feet: position.z) - position.z) <= Body.highestStep {
+            velocity *= exp(-h / 0.06)
+            moveHorizontally(by: velocity * h, world: world)
+        } else {
+            velocity = .zero
+        }
+        return true
     }
 
     /// Scrambling's share of the walk's speed on a slope of `slope` degrees.

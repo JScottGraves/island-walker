@@ -298,7 +298,7 @@ extension Body {
         if heading < 0 { heading += 2 * .pi }
         if leap.elapsed >= leap.duration {
             hop = nil
-            if leap.to.z > leap.from.z + Body.highestStep { staysUp = true }
+            if leap.to.z > leap.from.z + Body.highestStep { perch = .held }
             velocity = leap.exit
             sinceLanding = 0
             state = .walking

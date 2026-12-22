@@ -104,6 +104,55 @@ final class LeapTests: XCTestCase {
         }
     }
 
+    /// Round the whole cargo yard (Airstrip's layout), climbing onto each piece from all round
+    /// it, walking and running: held, the push never takes it down again, nor does a tap of a
+    /// new one; kept up at an edge it does.
+    func testStaysOnTopAllRoundTheYard() {
+        func piece(_ x: Double, _ y: Double, _ turn: Double, _ half: SIMD2<Double>, _ bottom: Double, _ top: Double) -> ColliderBox {
+            let a = -turn * .pi / 180
+            return ColliderBox(centre: SIMD2(x, y), axis: SIMD2(cos(a), sin(a)), half: half, bottom: bottom, top: top)
+        }
+        let crate = SIMD2(0.75, 0.6), pallets = SIMD2(0.6, 0.5)
+        let boxes = [piece(0, 0, 0, SIMD2(3.029, 1.219), 0, 2.591), piece(3.81, 0.25, 0, crate, 0, 1.2), piece(3.81, 0.25, 3, crate, 1.2, 2.4),
+                     piece(5.34, 0.25, 0, crate, 0, 1.2), piece(6.72, 0.1, 0, pallets, 0, 0.85), piece(-1.3, -1.95, 6, crate, 0, 1.2),
+                     piece(-3.75, -0.5, -8, pallets, 0, 0.85)]
+        let w = WalkerWorld(terrain: { _, _ in 0 }, boxes: boxes)
+        var climbed = 0, wentDown = 0
+        for (i, b) in boxes.enumerated() {
+            for degrees in stride(from: 0.0, to: 360, by: 20) {
+                for (aside, running) in [(-0.3, false), (0, false), (0.3, false), (0, true)] {
+                    let d = SIMD2(cos(degrees * .pi / 180), sin(degrees * .pi / 180))
+                    let p = b.centre - d * 2.2 + SIMD2(-d.y, d.x) * aside
+                    guard !boxes.contains(where: { simd_distance($0.closest(p), p) < 0.65 }) else { continue }
+                    var body = Body(x: p.x, y: p.y, world: w)
+                    body.heading = atan2(d.x, d.y)
+                    var highest = 0.0
+                    func push(_ move: SIMD2<Double>, _ seconds: Double) {
+                        for _ in 0..<Int(seconds * 60) {
+                            body.update(move: move, running: running, faceTravel: true, yaw: 0, dt: 1 / 60, world: w)
+                            if body.climb == nil && body.hop == nil { highest = Swift.max(highest, body.position.z) }
+                        }
+                    }
+                    push(d, 5)
+                    guard highest > 0.5 else { continue }
+                    climbed += 1
+                    let name = "piece \(i) at \(degrees)°, \(aside) aside, running \(running)"
+                    XCTAssertGreaterThan(body.position.z, highest - 0.5, "\(name): held")
+                    let up = body.position.z
+                    push(.zero, 0.3)
+                    push(d, 0.3)
+                    push(.zero, 0.2)
+                    XCTAssertGreaterThan(body.position.z, up - 0.5, "\(name): tapped")
+                    push(d, 5)
+                    if body.position.z < up - 0.5 { wentDown += 1 }
+                }
+            }
+        }
+        print("round the yard: climbed \(climbed) times, went down on a new push \(wentDown)")
+        XCTAssertGreaterThan(climbed, 100)
+        XCTAssertGreaterThan(wentDown, climbed / 2)
+    }
+
     /// The cargo yard's way down: off the container onto the pallets against its end, taken on
     /// the spot, then off them; never reared up or turned over.
     func testComesDownAStackInLeaps() throws {

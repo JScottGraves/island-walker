@@ -323,7 +323,7 @@ extension Body {
             heading = c.heading
             velocity = c.inward * Climb.exitSpeed
             state = .walking
-            staysUp = true
+            perch = .held
             classify(world)
         } else {
             climb = c
