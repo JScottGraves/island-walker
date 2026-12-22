@@ -39,7 +39,7 @@ final class DigitsTests: XCTestCase {
             let pose = gait!.update(dt: 1 / 60, position: body.position, heading: body.heading, velocity: body.velocity, ground: ground,
                                     air: body.air, climb: body.climb, leap: body.hop)
             let parts = digits.update(dt: 1 / 60, parts: pose.parts, holds: Digits.holds(pose), position: body.position,
-                                      heading: body.heading, solid: world.solid(feet: feet))
+                                      heading: body.heading, solid: world.solid())
             each(Frame(t: Double(k) / 60, body: body, pose: pose, parts: parts, bends: digits.bends!))
         }
     }

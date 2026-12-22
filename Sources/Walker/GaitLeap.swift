@@ -124,6 +124,11 @@ extension Gait {
         let first = 2 + trail, second = 2 + lead
         let top = leap.from.z, k = Leap.pace, off = leap.takeoff, end = leap.duration
         let x = { (l: Int) in self.skeleton.neutralBall[l].x }
+        /// On the top's surface there, as drawn.
+        func onTop(_ p: SIMD3<Double>) -> SIMD3<Double> {
+            let w = leap.world(p), g = ground(w.x, w.y)
+            return abs(g - p.z) < 0.15 ? SIMD3(p.x, p.y, g) : p
+        }
         // Under the body as it is by `t` (s), where it drifts sideways to a landing.
         func onFace(_ l: Int, _ deep: Double, by t: Double) -> SIMD3<Double> {
             SIMD3(1.1 * x(l) + leap.middle(at: t).x, Self.wallStandoff, top - deep)
@@ -140,7 +145,7 @@ extension Gait {
         }
         /// A foot up to the edge.
         func step(_ l: Int, _ a: Double, _ b: Double, back: Double) -> LeapMove {
-            LeapMove(window: (a * k)...(b * k), target: SIMD3(x(l), -back, top), posture: Self.onTheEdge, midway: SIMD3(0, 20, 40) * d,
+            LeapMove(window: (a * k)...(b * k), target: onTop(SIMD3(x(l), -back, top)), posture: Self.onTheEdge, midway: SIMD3(0, 20, 40) * d,
                      bent: (SIMD3(0, 0.06, 0.14), SIMD3(0, -0.06, 0.12)))
         }
         func land(_ l: Int, _ window: ClosedRange<Double>, ahead: Double, _ past: (y1: Double, z1: Double, y2: Double, z2: Double)) -> LeapMove {
@@ -168,7 +173,7 @@ extension Gait {
             // Low enough to reach down from the edge, the feet pushing off from it. Off eaves,
             // the first hand on the edge too.
             let legs = (-0.17, -0.23, -0.20, -0.55)
-            let hold = LeapMove(window: (0.03 * k)...(0.26 * k), target: SIMD3(1.1 * x(first), -0.05, top), posture: SIMD3(0, -25, -25) * d,
+            let hold = LeapMove(window: (0.03 * k)...(0.26 * k), target: onTop(SIMD3(1.1 * x(first), -0.05, top)), posture: SIMD3(0, -25, -25) * d,
                                 midway: SIMD3(0, -15, -40) * d, bent: (SIMD3(0, 0.06, 0.14), SIMD3(0, -0.06, 0.12)))
             plan.moves[first] = [face ? reach(first, 0.03, 0.26, 0.40, out: 0.16, up: 0.16) : hold,
                                  land(first, (0.44 * k)...(end - 0.12), ahead: 0.04, armsReach)]

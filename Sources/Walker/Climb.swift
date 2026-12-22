@@ -28,6 +28,8 @@ public struct Climb: Sendable {
     /// The top's height every `surfaceStep` in from the edge (a roof falls away in steps);
     /// empty for a level one.
     let surface: [Double]
+    /// The colliders whose tops the hands and feet come down on.
+    let tops: [ColliderBox]
     static let surfaceStep = 0.1
     /// How long the whole climb takes (s) and how far into it (s).
     public let duration: Double
@@ -69,7 +71,7 @@ public struct Climb: Sendable {
 
     /// `speed`: how fast it was closing on the face (m/s).
     public init(from: SIMD3<Double>, to: SIMD3<Double>, face: SIMD2<Double>, inward: SIMD2<Double>, top: Double,
-                footing: Double = 0, speed: Double = 0, surface: [Double] = []) {
+                footing: Double = 0, speed: Double = 0, surface: [Double] = [], tops: [ColliderBox] = []) {
         self.from = from
         self.to = to
         self.face = face
@@ -77,6 +79,7 @@ public struct Climb: Sendable {
         self.top = top
         self.footing = footing
         self.surface = surface
+        self.tops = tops
         let rise = top - from.z
         duration = Self.time.least + Self.time.perMetre * rise
         slopes = (-Swift.max(speed, 0) * duration, -Self.exitSpeed * duration)
@@ -141,6 +144,12 @@ public struct Climb: Sendable {
     func surface(in d: Double) -> Double {
         guard !surface.isEmpty else { return top }
         return surface[Swift.min(Swift.max(Int((d / Self.surfaceStep).rounded()), 0), surface.count - 1)]
+    }
+
+    /// How far under the box's top a hand or foot put down at `p` (climb frame) comes to rest.
+    func sunk(_ p: SIMD3<Double>) -> Double {
+        let w = world(p)
+        return tops.filter { abs($0.top - p.z) < 0.02 && $0.contains(w.x, w.y) }.map { $0.sunk(w.x, w.y) }.min() ?? 0
     }
 
     /// The climb's own frame: x along the face from the body's line, y into the collider from
@@ -292,7 +301,8 @@ extension Body {
                     return abs(g - b.top) <= Body.highestHop ? g : b.top
                 }
                 best = (enter, Climb(from: position, to: SIMD3(land.x, land.y, landZ), face: face, inward: inward, top: b.top,
-                                     footing: footing, speed: (velocity * inward).sum(), surface: surface))
+                                     footing: footing, speed: (velocity * inward).sum(), surface: surface,
+                                     tops: world.boxes.filter { $0.relief != nil && abs($0.top - b.top) <= Body.highestHop }))
             }
         }
         return best?.climb

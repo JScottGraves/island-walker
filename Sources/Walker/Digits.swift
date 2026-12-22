@@ -307,12 +307,12 @@ public struct Digits: Sendable {
 }
 
 extension WalkerWorld {
-    /// What the walker's fingers and toes touch: under the ground its feet (at `feet`) stand on,
-    /// or in a structure's collider.
-    public func solid(feet: Double) -> Solid {
+    /// What the walker's fingers and toes touch: under the ground, or in a structure's collider, as
+    /// its top is drawn.
+    public func solid() -> Solid {
         { p in
-            p.z < self.ground(p.x, p.y, feet: feet)
-                || self.boxes.contains { p.z < $0.top && p.z > $0.bottom && $0.contains(p.x, p.y) }
+            p.z < self.terrain(p.x, p.y)
+                || self.boxes.contains { p.z < $0.top && p.z > $0.bottom && $0.contains(p.x, p.y) && p.z < $0.top - $0.deep(p.x, p.y) }
         }
     }
 }

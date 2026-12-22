@@ -172,6 +172,10 @@ extension Gait {
                 ClimbMove(window: 0.44...0.66, target: stand(trail, ahead: -0.22), kind: .over, posture: flat),
             ]
         }
+        // Down on what's drawn of the top.
+        for l in 0..<4 {
+            for i in plan.moves[l].indices where plan.moves[l][i].kind != .wall { plan.moves[l][i].target.z -= climb.sunk(plan.moves[l][i].target) }
+        }
         for l in 0..<4 { fitReach(l, &plan, climb) }
         return plan
     }

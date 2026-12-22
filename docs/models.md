@@ -455,7 +455,11 @@ originals `torso-meshy.blend`, `arm-meshy.blend`, `leg-meshy.blend`.) The export
 about 5.9 MB, 3.6 MB of it the twelve maps.
 The Walker module's `Digits` bends the fingers, thumbs and toes, last, over the gait or the
 clips: each bone closes from wide open till it touches a `Solid`, a function saying whether a
-point is inside something. `WalkerWorld.solid` is the ground and the boxes on it. **For holding
+point is inside something. `WalkerWorld.solid` is the ground and the boxes on it, their tops as
+drawn: a prop's top can lie well under its flat `COL_` box (the container's ribbed roof by 3 to
+5 cm), so `SurfaceRelief` reads the drawn height over each box from the model at load. The body
+still stands on the box; palms and soles rest on the relief (`WalkerWorld.footing`), and fingers
+and toes close onto it. Nothing to do for a new prop: up to 12 cm under the box is found. **For holding
 things**, the same closing is the grip: give the hand `Digits.Hold.grip` and a `Solid` that also
 covers the object, and the fingers and thumb wrap it (`DigitsTests.testAHandClosesRoundABar`).
 Still to be built for that: reaching the hand to the object, and carrying it with the hand.

@@ -31,12 +31,12 @@ final class WalkerScene {
                 }
             } else if let model = (try? Hangar.model(s)) ?? (try? StructureModel(s)) {
                 let axis = SIMD2(s.axis.x, s.axis.y)
-                for c in model.boxes {
+                for (c, relief) in zip(model.boxes, model.reliefs()) {
                     let mid = (c.lo + c.hi) / 2
                     let centre = s.world(u: mid.x, v: mid.y)
                     boxes.append(ColliderBox(centre: SIMD2(centre.x, centre.y), axis: axis,
                                              half: SIMD2((c.hi.x - c.lo.x) / 2, (c.hi.y - c.lo.y) / 2),
-                                             bottom: s.elevation + c.bottom, top: s.elevation + c.top))
+                                             bottom: s.elevation + c.bottom, top: s.elevation + c.top, relief: relief))
                 }
             }
         }
@@ -83,7 +83,7 @@ struct BodyAnimator {
     mutating func pose(_ body: Body, world: WalkerWorld, opacity: Double, dt: Double) -> WalkerBodyPose {
         guard let skeleton = Self.skeleton else { return WalkerScene.pose(body, world: world, opacity: opacity) }
         let feet = body.position.z
-        let ground = { (x: Double, y: Double) in world.ground(x, y, feet: feet) }
+        let ground = { (x: Double, y: Double) in world.footing(x, y, feet: feet) }
         // Set down afresh where it starts, or when it has jumped (a teleport, a new view).
         if gait == nil || last.map({ simd_distance($0, body.position) > 3 }) ?? true {
             gait = Gait(skeleton: skeleton, position: body.position, heading: body.heading, ground: ground)
@@ -94,7 +94,7 @@ struct BodyAnimator {
                              sliding: body.state == .sliding ? 1 : 0, air: body.air, climb: body.climb, leap: body.hop)
         var parts = standing?.update(dt: dt, body: body, gait: g.parts, ground: ground) ?? g.parts
         parts = digits?.update(dt: dt, parts: parts, holds: Digits.holds(g, upright: standing?.weight ?? 0), position: body.position,
-                               heading: body.heading, solid: world.solid(feet: feet)) ?? parts
+                               heading: body.heading, solid: world.solid()) ?? parts
         return WalkerBodyPose(position: body.position, heading: body.heading, opacity: opacity, parts: parts)
     }
 }
