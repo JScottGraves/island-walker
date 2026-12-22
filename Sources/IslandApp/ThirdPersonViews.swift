@@ -32,6 +32,10 @@ enum ThirdPerson {
         -> (eye: SIMD3<Double>, forward: SIMD3<Float>, pose: WalkerBodyPose, body: Body, camera: ChaseCamera) {
         let world = scene.world(near: c.x, c.y)
         var body = Body(x: c.x, y: c.y, world: world)
+        // On top of a collider when the view stands inside one (`tp-climb-down`).
+        if let top = world.boxes.filter({ $0.contains(c.x, c.y) }).map(\.top).max(), top > body.position.z {
+            body.position.z = top
+        }
         body.heading = c.yaw
         // One still step: settles the body's state, slope and depth where it stands.
         body.update(move: .zero, running: false, faceTravel: true, yaw: c.yaw, dt: 1.0 / 60, world: world)
@@ -272,6 +276,27 @@ enum ThirdPerson {
             let p = b.centre - side * (b.half.y + 2.5)
             print(String(format: "  tp-hop: a %.2f m rise, %.1f × %.1f m", h.rise, 2 * b.half.x, 2 * b.half.y))
             cam("tp-hop", p.x, p.y, yaw: atan2(side.x, side.y), pitch: 0)
+        }
+
+        // The cargo on the apron (Airstrip's cargo yard): `tp-climb-crate` 2.5 m from the step
+        // crate's side and `tp-climb-container` from the container's, walking at them
+        // (`--walk 1.6 --sequence`); `tp-climb-down` on the container's top, walking off its
+        // end beside the pallets.
+        if let structures = bundle?.structures() {
+            func box(of s: Structure) -> ColliderBox? {
+                scene.boxes.min { hypot($0.centre.x - s.x, $0.centre.y - s.y) < hypot($1.centre.x - s.x, $1.centre.y - s.y) }
+            }
+            for (id, name) in [("cargo-crate-step", "tp-climb-crate"), ("cargo-container", "tp-climb-container")] {
+                guard let s = structures.first(where: { $0.properties["piece"] == id }), let b = box(of: s) else { continue }
+                let side = SIMD2(b.axis.y, -b.axis.x)
+                // From the side away from the container's long face for the crate (its −v side).
+                let p = b.centre - side * (b.half.y + 2.5)
+                cam(name, p.x, p.y, yaw: atan2(side.x, side.y), pitch: 0)
+            }
+            if let s = structures.first(where: { $0.properties["piece"] == "cargo-container" }), let b = box(of: s) {
+                let p = b.centre - b.axis * (b.half.x - 1.5)
+                cam("tp-climb-down", p.x, p.y, yaw: atan2(-b.axis.x, -b.axis.y), pitch: -0.1)
+            }
         }
 
         // In the floodlight's pool when there is one (at night the body is lit and casts its shadow).

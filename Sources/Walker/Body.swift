@@ -14,10 +14,13 @@ import Foundation
 ///    up to 1 m, and blocks beyond (the body slides along it);
 ///  * a drop steeper than 70° is stepped down to 0.4 m and hopped down to 1 m; the body stops
 ///    at the edge of a deeper one, unless the ground comes back within 1 m (a gap, hopped across);
+///  * a structure's collider (a crate, a container) 1–2.7 m high is climbed: walking into its
+///    side it rears up, grabs the top edge, walks its hind feet up the face and pulls itself
+///    over (`Climb`); off the top of one it drops down to the ground (a long hop);
 ///  * water slows it and stops it `deepestWading` deep. No swimming, no jump button.
 public struct Body: Sendable {
     public enum State: String, Sendable {
-        case walking, scrambling, wading, hopping, falling, sliding
+        case walking, scrambling, wading, hopping, falling, sliding, climbing
     }
 
     /// Feet: x, y and the height of the ground they stand on (m).
@@ -72,6 +75,10 @@ public struct Body: Sendable {
     public static let steepestSlope = 70.0
     public static let highestStep = 0.4
     public static let highestHop = 1.0
+    /// The highest collider it climbs (a 20 ft shipping container is 2.59 m), and how high
+    /// dropping off one it springs before it falls (m).
+    public static let highestClimb = 2.7
+    public static let dropLift = 0.1
     public static let widestGap = 1.0
     public static let deepestWading = 0.9
     /// How far the probe ahead steps (m).
@@ -103,8 +110,13 @@ public struct Body: Sendable {
         /// The crouch before it leaves the ground (s), held at `from`.
         var crouch = 0.0
         var elapsed = 0.0
+        /// Dropping off a collider taller than a hop: up at this speed (m/s), then falling
+        /// freely to `to` (the arc's `lift` unused).
+        var launch: Double?
     }
     var hop: Hop?
+    /// The climb under way (`Climb`), or nil.
+    public internal(set) var climb: Climb?
 
     /// How far along its hop's flight (0…1), or nil when not hopping (0 while crouching).
     public var hopProgress: Double? { hop.map { Swift.min(Swift.max($0.elapsed - $0.crouch, 0) / $0.duration, 1) } }
@@ -206,6 +218,10 @@ public struct Body: Sendable {
 
     mutating func step(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, standing: Bool = false,
                        faceTravel: Bool, yaw: Double, h: Double, world: WalkerWorld) {
+        if climb != nil {
+            advanceClimb(h: h, world: world)
+            return
+        }
         if var hop {
             hop.elapsed += h
             // Crouched, ready to go.
@@ -215,7 +231,12 @@ public struct Body: Sendable {
             }
             let s = Swift.min((hop.elapsed - hop.crouch) / hop.duration, 1)
             let flat = hop.from + (hop.to - hop.from) * s
-            position = SIMD3(flat.x, flat.y, flat.z + 4 * hop.lift * s * (1 - s))
+            if let v = hop.launch {
+                let t = s * hop.duration
+                position = SIMD3(flat.x, flat.y, s >= 1 ? hop.to.z : hop.from.z + v * t - 0.5 * Body.gravity * t * t)
+            } else {
+                position = SIMD3(flat.x, flat.y, flat.z + 4 * hop.lift * s * (1 - s))
+            }
             if s >= 1 {
                 self.hop = nil
                 state = .walking
@@ -271,6 +292,13 @@ public struct Body: Sendable {
         default: shifting = false
         }
         let move = shifting ? .zero : move
+
+        // Pushing into a collider's side that it can climb: up it.
+        let pushing = (move * move).sum().squareRoot()
+        if pushing > 0.3, stance == .fours, state != .wading, let c = climbStart(direction: move / pushing, world: world) {
+            startClimb(c)
+            return
+        }
 
         // Sprinting only on gentle ground, walking (not scrambling or wading).
         let sprint = sprinting && state == .walking && slope <= Body.sprintSlope
@@ -521,6 +549,11 @@ public struct Body: Sendable {
                 j += 1
             }
             if -rise <= Body.highestHop, let to = landing(from: m) { return .hop(to: to, top: z) }
+            // Off the top of a collider it could climb: dropped down from it.
+            if -rise <= Body.highestClimb, world.boxes.contains(where: { $0.contains(p.x, p.y) && abs($0.top - z) < 0.02 }),
+               let to = landing(from: m) {
+                return .hop(to: to, top: z)
+            }
         }
         return .blocked(normal: edgeNormal(at: edge, d: d, up: up, world: world))
     }
@@ -602,6 +635,13 @@ public struct Body: Sendable {
         let lift = Swift.max(0.2, top + 0.1 - 0.5 * (from.z + to.z))
         let crouch = Body.crouchTime.least + Body.crouchTime.perMetre * Swift.min(Swift.max(to.z - from.z, 0), Body.highestHop)
         hop = Hop(from: from, to: to, duration: duration, lift: lift, crouch: crouch)
+        let fall = from.z - to.z
+        if fall > Body.highestHop + 1e-9 {
+            // Up a little (`dropLift`), then falling freely: as long as that takes.
+            let v = (2 * Body.gravity * Body.dropLift).squareRoot()
+            hop?.launch = v
+            hop?.duration = (v + (v * v + 2 * Body.gravity * fall).squareRoot()) / Body.gravity
+        }
         state = .hopping
         verticalSpeed = 0
     }
@@ -692,7 +732,7 @@ public struct Body: Sendable {
     }
 
     public func pose(world: WalkerWorld) -> Pose {
-        guard hop == nil, state != .falling else { return Pose(position: position, heading: heading) }
+        guard hop == nil, climb == nil, state != .falling else { return Pose(position: position, heading: heading) }
         let f = SIMD2(sin(heading), cos(heading)), r = SIMD2(f.y, -f.x)
         let c = SIMD2(position.x, position.y), z = position.z
         func g(_ q: SIMD2<Double>) -> Double { world.ground(q.x, q.y, feet: z) }

@@ -225,6 +225,8 @@ public struct Gait: Sendable {
     var airLift = 0.0, airPitch = 0.0, headUp = 0.0, spread = 0.0, flail = 0.0
     var absorbing: (depth: Double, t: Double, back: Double)?
     var takeoffDrop = [0.0, 0.0, 0.0, 0.0]
+    /// Climbing (Climb): where each foot was when the climb began; nil when not climbing.
+    var climbFrom: [SIMD3<Double>]?
     var takeoffZ = 0.0
     /// Each foot's posture as last posed, and, after a take-off or landing, the one it's
     /// eased from (and how much of it is left, 1…0) so a foot doesn't snap flat or curled.
@@ -289,8 +291,16 @@ public struct Gait: Sendable {
     /// `sliding` (0 or 1): sliding back down ground too steep to stand on, it flattens against
     /// it and scrabbles (blended in and out).
     public mutating func update(dt: Double, position: SIMD3<Double>, heading: Double, velocity moving: SIMD2<Double>,
-                                ground: (Double, Double) -> Double, sliding: Double = 0, air now: Body.Air? = nil) -> Pose {
+                                ground: (Double, Double) -> Double, sliding: Double = 0, air now: Body.Air? = nil,
+                                climb: Climb? = nil) -> Pose {
         let frame = Frame(position: position, heading: heading)
+        if let climb {
+            if let last, dt > 0 { airVelocity = (position - last) / dt }
+            last = position
+            air = nil
+            return climbing(dt: dt, frame: frame, climb: climb, ground: ground)
+        }
+        if climbFrom != nil { endClimb(ground: ground) }
         // Its velocity from frame to frame (the hop's arc, the fall).
         let before = airVelocity, previousZ = last?.z ?? position.z
         if let last, dt > 0 { airVelocity = (position - last) / dt }
@@ -785,7 +795,7 @@ public struct Gait: Sendable {
     }
 
     func pose(frame: Frame, ground: (Double, Double) -> Double, lift: Double, pitch: Double, roll: Double,
-              flex: Double, drop held: [Double]?, headUp: Double = 0, airborne: Bool = false) -> Pose {
+              flex: Double, drop held: [Double]?, headUp: Double = 0, airborne: Bool = false, fitReach: Bool = true) -> Pose {
         let s = skeleton
         var parts = Array(repeating: matrix_identity_double4x4, count: s.names.count)
         var set = Array(repeating: false, count: s.names.count)
@@ -895,7 +905,7 @@ public struct Gait: Sendable {
             lower(held)
             applied = held
         }
-        for _ in 0..<4 {
+        for _ in 0..<(fitReach ? 4 : 0) {
             var drop = [0.0, 0.0, 0.0, 0.0]
             for (l, limb) in s.limbs.enumerated() {
                 let joint = Self.apply(l < 2 ? root : root * spine, s.pivots[limb.upper])

@@ -317,6 +317,37 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(shack.elevation, runway.gradeHeight(u: runway.local(x: shack.x, y: shack.y).u), accuracy: 1e-6)
     }
 
+    /// The cargo yard: the container, crates and pallets on the apron's open half, level on
+    /// its grade line, the top crate of the stack on the one below, clear of the buildings.
+    func testCargoYardOnTheApron() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let runway = structures.first { $0.kind == "airstrip" }!
+        let apron = try XCTUnwrap(structures.first { $0.kind == "apron" })
+        let cargo = structures.filter { $0.kind == "cargo" }
+        XCTAssertEqual(cargo.count, Airstrip.cargoLayout.count)
+        func piece(_ id: String) throws -> Structure { try XCTUnwrap(cargo.first { $0.properties["piece"] == id }) }
+        let container = try piece("cargo-container")
+        XCTAssertEqual(container.properties["model"], "shipping-container")
+        let lower = try piece("cargo-crate-stack-1"), upper = try piece("cargo-crate-stack-2")
+        XCTAssertEqual(upper.elevation, lower.elevation + 1.2, accuracy: 1e-9)
+        for c in cargo {
+            let a = apron.local(x: c.x, y: c.y)
+            XCTAssertLessThan(abs(a.u), apron.zones[0].halfLength - 5)
+            XCTAssertLessThan(abs(a.v), apron.zones[0].halfWidth - 5)
+            XCTAssertTrue(c.zones.isEmpty)
+            if c.id != upper.id {
+                XCTAssertEqual(c.elevation, runway.gradeHeight(u: runway.local(x: c.x, y: c.y).u), accuracy: 1e-6)
+            }
+            for other in structures where ["hangar", "fuel-tank", "floodlight", "pilot-shack", "chocks", "extinguisher-cart"].contains(other.kind) {
+                let d = ((other.x - c.x) * (other.x - c.x) + (other.y - c.y) * (other.y - c.y)).squareRoot()
+                XCTAssertGreaterThan(d, 20, other.kind)
+            }
+        }
+    }
+
     /// The wheel chocks and tow bar: left on the apron a few metres out from the hangar's
     /// door, where a plane last stood, clear of the tank, the pole and the pilot shack.
     func testChocksInFrontOfTheHangarDoor() throws {

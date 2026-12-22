@@ -98,7 +98,7 @@ enum Snapshots {
     /// and `hangar-roof` at the apron's hangar; `fuel-tank`, `fuel-tank-close`,
     /// `fuel-dispenser` and `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
     /// `pilot-shack…` at the pilot shack; `chocks…` at the chocks; `extinguisher-cart…` at the
-    /// extinguisher cart by the floodlight.
+    /// extinguisher cart by the floodlight; `cargo…` at the cargo yard the walker climbs.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         // From the bundle even with `--structures off`, so the same spots can be compared.
         guard let s = IslandSource.bundle()?.structures().first(where: { $0.kind == "airstrip" }),
@@ -239,6 +239,18 @@ enum Snapshots {
             }
             views.append(look("extinguisher-cart", from: (1.1, 3.0), at: (0, 0), pitch: -14))
             views.append(look("extinguisher-cart-wide", from: (5, 16), at: (-0.5, 0), pitch: 9))
+        }
+        if let yard = IslandSource.bundle()?.structures().first(where: { $0.properties["piece"] == "cargo-container" }) {
+            // `cargo` out on the apron, the container with the crates and pallets off its end;
+            // `cargo-close` nearer, along the row of crates.
+            func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double)
+                -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = yard.world(u: from.u, v: from.v), b = yard.world(u: at.u, v: at.v)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                                pitch: pitch * radians), nil)
+            }
+            views.append(look("cargo", from: (10, -14), at: (2, 0), pitch: 2))
+            views.append(look("cargo-close", from: (8.5, -4.5), at: (4.5, 0), pitch: -2))
         }
         return views
     }

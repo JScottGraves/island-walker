@@ -39,7 +39,7 @@ final class AirTests: XCTestCase {
             let ground = { (x: Double, y: Double) in world.ground(x, y, feet: feet) }
             if gait == nil { gait = Gait(skeleton: s, position: body.position, heading: body.heading, ground: ground) }
             let pose = gait!.update(dt: Self.dt, position: body.position, heading: body.heading, velocity: body.velocity,
-                                    ground: ground, sliding: body.state == .sliding ? 1 : 0, air: t < 0 && start.z > 0 ? .fall : body.air)
+                                    ground: ground, sliding: body.state == .sliding ? 1 : 0, air: t < 0 && start.z > 0 ? .fall : body.air, climb: body.climb)
             let hips = (pose.parts[s.pelvis] * SIMD4(s.pivots[s.pelvis], 1)).z
             if t >= 0 { frames.append(Frame(t: t, body: body, pose: pose, hips: hips)) }
         }

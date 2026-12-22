@@ -90,6 +90,17 @@ public struct Airstrip: StructureKind {
         public var extinguisherCartOut = 2.6
         public var extinguisherCartAside = 0.9
         public var extinguisherCartTurn = 24.0
+        /// A cargo yard for the walker to climb (Meshy models with exact box colliders): a 20 ft
+        /// shipping container with, off its end, a stack of two crates, a single crate and a
+        /// pile of pallets in a row (each a step or a climb up from the next), another crate
+        /// beside it and pallets at its other end. It stands on the open half of the apron
+        /// (away from the hangar), this far along it from the middle and this far back from its
+        /// middle line (towards the hangar's side). nil models for none.
+        public var cargoContainerModel: String? = "shipping-container"
+        public var cargoCrateModel: String? = "cargo-crate"
+        public var cargoPalletModel: String? = "pallet-stack"
+        public var cargoAlong = 38.0
+        public var cargoBack = 6.0
         public init() {}
     }
 
@@ -227,6 +238,59 @@ public struct Airstrip: StructureKind {
             + pilotShack(on: apron, runway: runway, side: pick.side, u: pick.u)
             + chocks(on: apron, runway: runway, u: pick.u, hangar: shed.first)
             + extinguisherCart(on: apron, runway: runway, u: pick.u, pole: pole.first)
+            + cargoYard(on: apron, runway: runway, side: pick.side, u: pick.u)
+    }
+
+    /// The cargo yard (`Params.cargo…`): where each piece stands in the yard's frame (along
+    /// the apron, out towards its back), its turn (degrees) and which model (container, crate
+    /// or pallets: `Params`); a crate on a crate
+    /// stands on the lower one's top. Sizes are the models' (models/cargo_props.py).
+    static let cargoLayout: [(id: String, model: String, along: Double, back: Double, turn: Double, on: String?)] = [
+        ("cargo-container", "container", 0, 0, 0, nil),
+        // Off the container's +u end, touching: two crates stacked (2.4 m: a step onto the
+        // container's 2.59 m roof), one crate (1.2 m: a climb onto the stack) and the pallets
+        // (0.85 m: a hop, then a step onto the crate).
+        ("cargo-crate-stack-1", "crate", 3.81, 0.25, 0, nil),
+        ("cargo-crate-stack-2", "crate", 3.81, 0.25, 3, "cargo-crate-stack-1"),
+        ("cargo-crate-step", "crate", 5.34, 0.25, 0, nil),
+        ("cargo-pallets-step", "pallets", 6.72, 0.1, 0, nil),
+        // Beside its long side, a crate pushed up against it, a little skew; pallets off its
+        // other end (1.74 m up to its roof: a climb).
+        ("cargo-crate-side", "crate", -1.3, -1.95, 6, nil),
+        ("cargo-pallets-end", "pallets", -3.75, -0.5, -8, nil),
+    ]
+    static let cargoHeights: [String: Double] = ["cargo-crate": 1.2, "pallet-stack": 0.85, "shipping-container": 2.591]
+
+    /// The cargo yard on the apron's open half (+u, away from the hangar at its −u end):
+    /// level pieces on the apron's grade line, on its concrete (no zones), each a structure
+    /// of kind "cargo" with its model and its place in the layout ("piece": the planner
+    /// numbers ids by kind). None that would stand off the slab.
+    func cargoYard(on apron: Structure, runway: Structure, side: Double, u apronU: Double) -> [Structure] {
+        let p = params
+        guard let slab = apron.zones.first else { return [] }
+        var out: [Structure] = []
+        var tops: [String: Double] = [:]
+        let condition = apron.properties["condition"] ?? "abandoned"
+        for piece in Self.cargoLayout {
+            let named = piece.model == "container" ? p.cargoContainerModel : piece.model == "crate" ? p.cargoCrateModel : p.cargoPalletModel
+            guard let model = named else { continue }
+            let along = p.cargoAlong + piece.along, across = side * (p.cargoBack + piece.back)
+            guard abs(along) < slab.halfLength - 5, abs(across) < slab.halfWidth - 5 else { continue }
+            let base: Double
+            if let below = piece.on {
+                guard let top = tops[below] else { continue }
+                base = top
+            } else {
+                base = runway.gradeHeight(u: apronU + along)
+            }
+            let (x, y) = apron.world(u: along, v: across)
+            let heading = (runway.heading + piece.turn + 360).truncatingRemainder(dividingBy: 360)
+            tops[piece.id] = base + (Self.cargoHeights[model] ?? 1)
+            out.append(Structure(id: piece.id, kind: "cargo", x: x, y: y, heading: heading,
+                                 elevation: base, slope: 0, zones: [],
+                                 properties: ["condition": condition, "model": model, "piece": piece.id]))
+        }
+        return out
     }
 
     /// The fire extinguisher cart (`Params.extinguisherCartModel`) parked by the floodlight
