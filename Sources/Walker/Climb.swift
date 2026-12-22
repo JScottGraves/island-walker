@@ -124,6 +124,8 @@ extension Body {
     /// It climbs a face it comes at within this of square-on (rad) and within this of its front (m).
     static let climbAngle = 50 * Double.pi / 180
     static let climbReach = 0.12
+    /// How far inside the top's edges the footprint's circles' centres must be to stand on it (m).
+    static let climbFooting = 0.2
 
     /// A climb up the side of a collider it is pushing into along `d`: one 1–2.7 m above its
     /// feet, reaching down to them, met square-on enough within `climbReach` of its front,
@@ -155,7 +157,8 @@ extension Body {
             let inward = b.axis * n.x + SIMD2(b.axis.y, -b.axis.x) * n.y
             guard (d * inward).sum() >= cos(Body.climbAngle) else { continue }
             // The face's point on the body's line, far enough from the side's ends for both hands.
-            let out = ((b.world(SIMD2(n.x * b.half.x, n.y * b.half.y)) - p) * inward).sum()
+            // The side it enters is the near one: −n in the box's frame.
+            let out = ((b.world(SIMD2(-n.x * b.half.x, -n.y * b.half.y)) - p) * inward).sum()
             let face = p + inward * out
             let other = 1 - side
             guard abs(b.local(face)[other]) <= b.half[other] - 0.25 else { continue }
@@ -165,8 +168,12 @@ extension Body {
             let inset = depth >= 2 * Body.climbLanding ? Body.climbLanding : depth / 2
             let land = face + inward * inset
             let spine = inward * Body.halfSpine
+            // Each circle's centre at least `climbFooting` inside the top's edges (a post's top
+            // has the centres on it but not the body).
             let supported = [land - spine, land, land + spine].allSatisfy {
-                b.contains($0.x, $0.y) && abs(world.ground($0.x, $0.y, feet: b.top) - b.top) < 0.02
+                let q = b.local($0)
+                return abs(q.x) <= b.half.x - Body.climbFooting && abs(q.y) <= b.half.y - Body.climbFooting
+                    && abs(world.ground($0.x, $0.y, feet: b.top) - b.top) < 0.02
             }
             guard supported else { continue }
             var landed = self

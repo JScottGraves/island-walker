@@ -31,7 +31,7 @@ public struct Body: Sendable {
     public var verticalSpeed = 0.0
     /// Which way the body faces: radians clockwise from north, like the camera's yaw.
     public var heading = 0.0
-    public private(set) var state = State.walking
+    public internal(set) var state = State.walking
     /// Steepness of the ground under it over about a metre (degrees) and the water's depth (m).
     public private(set) var slope = 0.0
     public private(set) var depth = 0.0
@@ -523,8 +523,8 @@ public struct Body: Sendable {
 
         /// A landing `beyond` metres past index j along d, on ground at most a step from
         /// where it lands and clear of every obstacle; nil if there's none.
-        func landing(from j: Int) -> SIMD3<Double>? {
-            let end = j + Int((0.5 / ds).rounded())
+        func landing(from j: Int, beyond: Double = 0.5) -> SIMD3<Double>? {
+            let end = j + Int((beyond / ds).rounded())
             for i in j..<end where abs(at(i + 1) - at(i)) > steep { return nil }
             let q = p + d * (Double(end) * ds)
             let g = z + at(end)
@@ -550,8 +550,10 @@ public struct Body: Sendable {
             }
             if -rise <= Body.highestHop, let to = landing(from: m) { return .hop(to: to, top: z) }
             // Off the top of a collider it could climb: dropped down from it.
+            // The collider blocks at the foot of its side (unlike a ledge a hop high), so it
+            // lands with its whole footprint clear of it.
             if -rise <= Body.highestClimb, world.boxes.contains(where: { $0.contains(p.x, p.y) && abs($0.top - z) < 0.02 }),
-               let to = landing(from: m) {
+               let to = landing(from: m, beyond: Body.radius + Body.halfSpine + 0.05) {
                 return .hop(to: to, top: z)
             }
         }
