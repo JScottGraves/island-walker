@@ -247,9 +247,9 @@ final class BodyTests: XCTestCase {
     }
 
     func testStandsOnALowColliderAndIsBlockedByATallOne() {
-        // A 0.6 m crate (hopped onto) and, 6 m north, a 3 m block.
+        // A 0.6 m crate (hopped onto) and, 6 m north, a block taller than it climbs.
         let crate = ColliderBox(centre: SIMD2(2, 0), axis: SIMD2(1, 0), half: SIMD2(1, 1), bottom: 0, top: 0.6)
-        let block = ColliderBox(centre: SIMD2(2, 6), axis: SIMD2(1, 0), half: SIMD2(1, 1), bottom: 0, top: 3)
+        let block = ColliderBox(centre: SIMD2(2, 6), axis: SIMD2(1, 0), half: SIMD2(1, 1), bottom: 0, top: Body.highestClimb + 0.5)
         let world = WalkerWorld(terrain: { _, _ in 0 }, boxes: [crate, block])
         var b = Body(x: -1, y: 0, world: world)
         walk(&b, world, move: SIMD2(1, 0), seconds: 1.8)

@@ -13,12 +13,14 @@ final class ClimbTests: XCTestCase {
 
     func world(_ boxes: ColliderBox...) -> WalkerWorld { WalkerWorld(terrain: { _, _ in 0 }, boxes: boxes) }
 
-    /// Walks `move` for `seconds`, checking the trunk never passes through the box below its top.
+    /// Walks `move` for `seconds` (standing still once up a climb, `stopOnTop`: not walking on
+    /// off a narrow top's far side), checking the trunk never passes through the box below its top.
     @discardableResult
-    func walk(_ b: inout Body, _ w: WalkerWorld, move: SIMD2<Double>, seconds: Double) -> [Body.State] {
+    func walk(_ b: inout Body, _ w: WalkerWorld, move: SIMD2<Double>, seconds: Double, stopOnTop: Bool = false) -> [Body.State] {
         var states: [Body.State] = []
         for _ in 0..<Int(seconds / Self.dt) {
-            b.update(move: move, running: false, faceTravel: true, yaw: 0, dt: Self.dt, world: w)
+            let up = stopOnTop && states.contains(.climbing) && b.climb == nil
+            b.update(move: up ? .zero : move, running: false, faceTravel: true, yaw: 0, dt: Self.dt, world: w)
             if states.last != b.state { states.append(b.state) }
             for x in w.boxes where x.contains(b.position.x, b.position.y) && b.position.z < x.top - 1e-6 {
                 XCTAssertGreaterThan(b.position.z + Climb.middle, x.top, "trunk inside the box")
@@ -108,7 +110,8 @@ final class ClimbTests: XCTestCase {
         var b = Body(x: -0.1, y: 0, world: w)
         b.position.z = 1.2
         b.heading = .pi / 2
-        let states = walk(&b, w, move: SIMD2(1, 0), seconds: 3)
+        // (Stopping once up: walking on, it would cross the 2.4 m top and drop off its far side.)
+        let states = walk(&b, w, move: SIMD2(1, 0), seconds: 3, stopOnTop: true)
         XCTAssertTrue(states.contains(.climbing))
         XCTAssertFalse(states.contains(.hopping))
         XCTAssertEqual(b.position.z, 2.591, accuracy: 1e-6)
