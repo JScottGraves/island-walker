@@ -1,13 +1,15 @@
 import Foundation
 
 /// Climbing a structure's collider (a crate, a stack of them, a shipping container) taller
-/// than a hop and up to `Body.highestClimb`: walking into its side, the body rears up against
-/// the face, grabs the top edge with both hands (springing up for it on a tall one), walks its
-/// hind feet up the face while it pulls itself up, and rolls over the edge onto the top.
+/// than a hop and up to `Body.highestClimb`: walking into its side, the body gathers itself,
+/// springs up the face and catches the top edge one hand after the other, walks its hind feet
+/// up the face as it pulls, rolls its chest over the edge and steps up onto the top, walking on
+/// (research/climbing-motion.md).
 ///
 /// The body's path (`centre(at:)`, its trunk's middle) and the trunk's pitch (`pitch(at:)`)
-/// are keyed at the reach, the pull and the mantle and eased between (a monotone cubic, so
-/// nothing overshoots); the gait places the hands and feet along it (`Gait`).
+/// are keyed at the gather, the catch, the pull and the mantle and eased between (a monotone
+/// cubic, so nothing overshoots). It carries the speed it came at into the climb and leaves it
+/// walking (`exitSpeed`). The gait places the hands and feet along it (`Gait`).
 public struct Climb: Sendable {
     /// The feet's centre where it starts and where it stands on the top at the end.
     public let from: SIMD3<Double>
@@ -23,6 +25,10 @@ public struct Climb: Sendable {
     /// How far in from the face the wall the hind feet walk up is (m): 0 for a box's own side,
     /// more under a roof's overhang (the face is the eaves' edge, the wall behind it).
     public let footing: Double
+    /// The top's height every `surfaceStep` in from the edge (a roof falls away in steps);
+    /// empty for a level one.
+    let surface: [Double]
+    static let surfaceStep = 0.1
     /// How long the whole climb takes (s) and how far into it (s).
     public let duration: Double
     public internal(set) var elapsed = 0.0
@@ -36,60 +42,92 @@ public struct Climb: Sendable {
     }
     /// The height climbed (m).
     public var rise: Double { top - from.z }
+    /// How far its landing is in from the face (m).
+    var landing: Double { ((SIMD2(to.x, to.y) - face) * inward).sum() }
 
     /// The trunk's middle over the feet's centre (the pose turns the trunk about it).
     public static let middle = 0.85
-    /// Reared up at a high edge, the trunk's middle this far below it (m): the shoulders, 0.3 m
-    /// above the middle at the reach's pitch, are then ~0.6 m below the edge, the 0.83 m arms
-    /// reaching the grip with room to spare.
-    public static let reachBelow = 0.9
+    /// Hanging from a high edge, the trunk's middle this far below it (m): the arms nearly
+    /// straight, the shoulders 0.3 m above the middle at the reach's pitch.
+    public static let reachBelow = 0.92
     /// Climb time: this, and this more a metre climbed (s).
-    public static let time = (least: 0.9, perMetre: 0.4)
-    /// Rearing up against the face: the trunk pitched this far (rad) for a 1 m climb, up to
+    public static let time = (least: 0.75, perMetre: 0.5)
+    /// Reared up at the catch: the trunk pitched this far (rad) for a 1 m climb, up to
     /// `steepestPitch` for a 2.6 m one.
-    public static let leastPitch = 40 * Double.pi / 180
+    public static let leastPitch = 48 * Double.pi / 180
     public static let steepestPitch = 72 * Double.pi / 180
+    /// It comes off the climb walking on at this speed (m/s).
+    public static let exitSpeed = 0.9
 
     /// The keys: progress, the middle's distance out from the face (m, positive outside),
     /// its height (m) and the trunk's pitch (rad, nose up).
     let keys: [(s: Double, out: Double, z: Double, pitch: Double)]
+    /// How fast `out` changes at the start and end (m per unit of progress).
+    let slopes: (start: Double, end: Double)
+    /// How far between a 1 m climb (0) and a 2.6 m one (1).
+    let tallness: Double
 
+    /// `speed`: how fast it was closing on the face (m/s).
     public init(from: SIMD3<Double>, to: SIMD3<Double>, face: SIMD2<Double>, inward: SIMD2<Double>, top: Double,
-                footing: Double = 0) {
+                footing: Double = 0, speed: Double = 0, surface: [Double] = []) {
         self.from = from
         self.to = to
         self.face = face
         self.inward = inward
         self.top = top
         self.footing = footing
+        self.surface = surface
         let rise = top - from.z
         duration = Self.time.least + Self.time.perMetre * rise
+        slopes = (-Swift.max(speed, 0) * duration, -Self.exitSpeed * duration)
         let out0 = ((face - SIMD2(from.x, from.y)) * inward).sum()
         let outEnd = -((SIMD2(to.x, to.y) - face) * inward).sum()
-        let reach = Self.leastPitch + (Self.steepestPitch - Self.leastPitch) * Swift.min(Swift.max((rise - 1) / 1.6, 0), 1)
-        let m = Self.middle
+        let h = Swift.min(Swift.max((rise - 1) / 1.6, 0), 1)
+        tallness = h
+        func mix(_ low: Double, _ high: Double) -> Double { low + (high - low) * h }
+        let reach = mix(Self.leastPitch, Self.steepestPitch)
+        let degree = Double.pi / 180
+        let m = Self.middle, stood = from.z + m
+        // Hanging: `reachBelow` under a high edge; at a low one barely above standing.
+        let hang = Swift.max(stood + 0.12, top - Self.reachBelow)
+        let caught = hang + mix(0.10, 0.03), pulled = Swift.max(top - 0.42 * h, caught)
         keys = [
-            // Standing where it walked up to the face.
-            (0, out0, from.z + m, 0),
-            // Reared up, hands on the edge (springing for a high one: the middle `reachBelow`
-            // under it, the shoulders then within an arm's reach of the edge).
-            (0.24, Swift.min(0.32, out0), Swift.max(from.z + m + 0.05, top - Self.reachBelow), reach),
-            // Pulled up, the chest at the edge.
-            (0.62, Swift.min(0.26, out0), top - 0.12, reach - 6 * Double.pi / 180),
-            // Rolling over the edge, the hips coming up over it.
-            (0.84, -0.2, top + 0.62, 22 * Double.pi / 180),
-            // Stood on the top.
+            // Walking up to the face.
+            (0, out0, stood, 0),
+            // Gathered to spring (the gait lowers the hips; `gather`).
+            (0.10, Swift.min(0.60, out0), stood, mix(14, 10) * degree),
+            // Sprung, the hands catching the edge.
+            (0.27, Swift.min(mix(0.42, 0.38), out0), hang, reach),
+            // Hanging a moment, the first foot finding the face.
+            (0.36, Swift.min(mix(0.38, 0.36), out0), caught, reach + 2 * degree),
+            // Pushed up off it, pulling.
+            (0.50, Swift.min(0.34, out0), pulled, reach - mix(8, 0) * degree),
+            // The chest over the edge, the arms pressing down on it.
+            (0.66, Swift.min(0.29, out0), top + mix(0.28, 0.12), mix(36, 54) * degree),
+            // Rolling over it, the hips coming up.
+            (0.82, -0.1, top + 0.60, 30 * degree),
+            // Walking on the top.
             (1, outEnd, to.z + m, 0),
         ]
     }
 
+    /// How far the hips and shoulders sink as it gathers itself to spring (m, down): the gait's
+    /// (the body's own path never dips under the ground).
+    func gather(at s: Double) -> Double {
+        let deep = 0.1 * (0.6 + 0.4 * tallness)
+        return Self.monotone([(0, 0), (0.10, deep), (0.24, 0)], s)
+    }
+
     /// The trunk's middle (world) at `s` (0…1).
     public func centre(at s: Double) -> SIMD3<Double> {
-        let out = Self.monotone(keys.map { ($0.s, $0.out) }, s)
+        let out = self.out(at: s)
         let z = Self.monotone(keys.map { ($0.s, $0.z) }, s)
         let xy = face - inward * out
         return SIMD3(xy.x, xy.y, z)
     }
+
+    /// The trunk's middle's distance out from the face (m) at `s`.
+    func out(at s: Double) -> Double { Self.monotone(keys.map { ($0.s, $0.out) }, s, slopes: slopes) }
 
     /// The trunk's pitch (rad, nose up) at `s`.
     public func pitch(at s: Double) -> Double { Self.monotone(keys.map { ($0.s, $0.pitch) }, s) }
@@ -99,14 +137,34 @@ public struct Climb: Sendable {
         s >= 1 ? to : centre(at: s) - SIMD3(0, 0, Self.middle)
     }
 
-    /// A monotone cubic (Fritsch–Carlson) through `points` (x ascending) at `x`, held at the ends.
-    static func monotone(_ points: [(Double, Double)], _ x: Double) -> Double {
+    /// The top's height this far in from the edge (m).
+    func surface(in d: Double) -> Double {
+        guard !surface.isEmpty else { return top }
+        return surface[Swift.min(Swift.max(Int((d / Self.surfaceStep).rounded()), 0), surface.count - 1)]
+    }
+
+    /// The climb's own frame: x along the face from the body's line, y into the collider from
+    /// the face, z up (world).
+    func local(_ w: SIMD3<Double>) -> SIMD3<Double> {
+        let d = SIMD2(w.x, w.y) - face
+        return SIMD3((d * along).sum(), (d * inward).sum(), w.z)
+    }
+    func world(_ p: SIMD3<Double>) -> SIMD3<Double> {
+        let xy = face + along * p.x + inward * p.y
+        return SIMD3(xy.x, xy.y, p.z)
+    }
+
+    /// A monotone cubic (Fritsch–Carlson) through `points` (x ascending) at `x`, held at the
+    /// ends; `slopes` there as near those given as stays monotone.
+    static func monotone(_ points: [(Double, Double)], _ x: Double, slopes: (start: Double, end: Double) = (0, 0)) -> Double {
         let n = points.count
         guard x > points[0].0 else { return points[0].1 }
         guard x < points[n - 1].0 else { return points[n - 1].1 }
         var d = [Double](repeating: 0, count: n - 1)
         for i in 0..<(n - 1) { d[i] = (points[i + 1].1 - points[i].1) / (points[i + 1].0 - points[i].0) }
         var m = [Double](repeating: 0, count: n)
+        if slopes.start * d[0] > 0 { m[0] = slopes.start }
+        if slopes.end * d[n - 2] > 0 { m[n - 1] = slopes.end }
         for i in 1..<(n - 1) { m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2 }
         for i in 0..<(n - 1) where d[i] == 0 { m[i] = 0; m[i + 1] = 0 }
         for i in 0..<(n - 1) where d[i] != 0 {
@@ -227,8 +285,14 @@ extension Body {
             landed.heading = atan2(inward.x, inward.y)
             guard !landed.overlaps(world: world) else { continue }
             if best == nil || enter < best!.t {
+                // The top as it lies under the hands and feet.
+                let surface = (0..<16).map { k -> Double in
+                    let q = face + inward * Swift.max(Double(k) * Climb.surfaceStep, 0.02)
+                    let g = world.ground(q.x, q.y, feet: b.top)
+                    return abs(g - b.top) <= Body.highestHop ? g : b.top
+                }
                 best = (enter, Climb(from: position, to: SIMD3(land.x, land.y, landZ), face: face, inward: inward, top: b.top,
-                                     footing: footing))
+                                     footing: footing, speed: (velocity * inward).sum(), surface: surface))
             }
         }
         return best?.climb
@@ -241,8 +305,8 @@ extension Body {
         verticalSpeed = 0
     }
 
-    /// A step of the climb: along its path, turning square to the face; stood on the top at
-    /// the end, walking on.
+    /// A step of the climb: along its path, turning square to the face; up on the top at the
+    /// end, walking on.
     mutating func advanceClimb(h: Double, world: WalkerWorld) {
         guard var c = climb else { return }
         c.elapsed += h
@@ -257,6 +321,7 @@ extension Body {
             climb = nil
             position = c.to
             heading = c.heading
+            velocity = c.inward * Climb.exitSpeed
             state = .walking
             classify(world)
         } else {

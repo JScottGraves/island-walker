@@ -225,8 +225,9 @@ public struct Gait: Sendable {
     var airLift = 0.0, airPitch = 0.0, headUp = 0.0, spread = 0.0, flail = 0.0
     var absorbing: (depth: Double, t: Double, back: Double)?
     var takeoffDrop = [0.0, 0.0, 0.0, 0.0]
-    /// Climbing (Climb): where each foot was when the climb began; nil when not climbing.
-    var climbFrom: [SIMD3<Double>]?
+    /// Climbing (Climb): what each hand and foot does on it, and how the trunk was carried as
+    /// it began; nil when not climbing.
+    var climbPlan: ClimbPlan?
     var takeoffZ = 0.0
     /// Each foot's posture as last posed, and, after a take-off or landing, the one it's
     /// eased from (and how much of it is left, 1…0) so a foot doesn't snap flat or curled.
@@ -253,6 +254,23 @@ public struct Gait: Sendable {
         var drop = [0.0, 0.0, 0.0, 0.0]
         /// Each foot's heel lift and digits' curl (rad), as posed.
         var posture = Array(repeating: SIMD2<Double>(0, 0), count: 4)
+        /// Which way each knee (elbow) bends off the hip-ankle line (body frame, unit).
+        var bend = Array(repeating: SIMD3<Double>(0, 0, 0), count: 4)
+    }
+
+    /// What climbing adds to a pose: the trunk turned (rad, to the left) and shifted (m, right),
+    /// the head turned, each foot laid as the climb has it, and where the knees and elbows point.
+    struct ClimbPose {
+        var yaw = 0.0, sway = 0.0, headYaw = 0.0
+        /// Each foot's tilt (its sole turned up to face a wall, rad), heel lift and digits' curl.
+        var ends: [SIMD3<Double>]
+        /// How much the knees and elbows point as they do climbing (0…1), not as at rest.
+        var pole = 0.0
+        /// Each elbow raised to clear the edge (0…1).
+        var raised = [0.0, 0.0, 0.0, 0.0]
+        /// The bends last frame, and the most they may turn from them (rad).
+        var bend: [SIMD3<Double>]?
+        var mostTurn = 0.0
     }
 
     public init(skeleton: Skeleton, position: SIMD3<Double>, heading: Double, ground: (Double, Double) -> Double) {
@@ -300,7 +318,7 @@ public struct Gait: Sendable {
             air = nil
             return climbing(dt: dt, frame: frame, climb: climb, ground: ground)
         }
-        if climbFrom != nil { endClimb(ground: ground) }
+        if climbPlan != nil { endClimb(ground: ground) }
         // Its velocity from frame to frame (the hop's arc, the fall).
         let before = airVelocity, previousZ = last?.z ?? position.z
         if let last, dt > 0 { airVelocity = (position - last) / dt }
@@ -760,6 +778,10 @@ public struct Gait: Sendable {
     static func rotY(_ a: Double) -> simd_double3x3 {
         simd_double3x3(columns: (SIMD3(cos(a), 0, -sin(a)), SIMD3(0, 1, 0), SIMD3(sin(a), 0, cos(a))))
     }
+    /// About z (up): to the left for positive angles.
+    static func rotZ(_ a: Double) -> simd_double3x3 {
+        simd_double3x3(columns: (SIMD3(cos(a), sin(a), 0), SIMD3(-sin(a), cos(a), 0), SIMD3(0, 0, 1)))
+    }
     /// x ↦ to + r (x − from).
     static func rigid(_ r: simd_double3x3, from: SIMD3<Double>, to: SIMD3<Double>) -> simd_double4x4 {
         let t = to - r * from
@@ -795,7 +817,8 @@ public struct Gait: Sendable {
     }
 
     func pose(frame: Frame, ground: (Double, Double) -> Double, lift: Double, pitch: Double, roll: Double,
-              flex: Double, drop held: [Double]?, headUp: Double = 0, airborne: Bool = false, fitReach: Bool = true) -> Pose {
+              flex: Double, drop held: [Double]?, headUp: Double = 0, airborne: Bool = false, fitReach: Bool = true,
+              climbing: ClimbPose? = nil) -> Pose {
         let s = skeleton
         var parts = Array(repeating: matrix_identity_double4x4, count: s.names.count)
         var set = Array(repeating: false, count: s.names.count)
@@ -805,8 +828,8 @@ public struct Gait: Sendable {
         let centre = SIMD3<Double>(0, 0, 0.85)
         let crouchPitch = atan2(Self.crouchFore - Self.crouchHind, s.pivots[s.chest].y - s.pivots[s.pelvis].y)
         let crouch = (Self.crouchFore + Self.crouchHind) / 2
-        var root = Self.rigid(Self.rotX(pitch - crouchPitch) * Self.rotY(roll), from: centre,
-                              to: centre + SIMD3(0, 0, lift - crouch))
+        var root = Self.rigid(Self.rotZ(climbing?.yaw ?? 0) * Self.rotX(pitch - crouchPitch) * Self.rotY(roll), from: centre,
+                              to: centre + SIMD3(climbing?.sway ?? 0, 0, lift - crouch))
 
         // Each foot (hand) laid on the ground or swinging, before the leg is bent to it: how
         // its digits and itself turn, and where that puts its ankle (wrist).
@@ -836,7 +859,7 @@ public struct Gait: Sendable {
             // Heel (palm) lift: late in stance it peels up about the ball; in swing it starts
             // lifted and flattens out, the toes (fingers) curled.
             let lift = (hind ? 32.0 : 26.0) * Double.pi / 180 * (1 + 0.4 * timing.gallop)
-            let base = Self.tilt(to: normal)
+            let base = climbing.map { Self.rotX($0.ends[l].x) } ?? Self.tilt(to: normal)
             // The heel's lift and the digits' (curl = heel: flat on the ground), on the ground
             // `through` its stance, or in the air `sw` through its swing.
             func posture(stance: Bool, through: Double, sw: Double) -> (heel: Double, curl: Double) {
@@ -865,6 +888,10 @@ public struct Gait: Sendable {
                 let other = posture(stance: q < 0.5, through: q / 0.5, sw: (q - 0.5) / 0.5)
                 heel += (other.heel - heel) * k
                 curl += (other.curl - curl) * k
+            }
+            if let climbing {
+                heel = climbing.ends[l].y
+                curl = climbing.ends[l].z
             }
             let lateral = base * SIMD3<Double>(1, 0, 0)
             let digitsTurn = Self.rotation(axis: lateral, angle: -heel + curl) * base
@@ -938,12 +965,14 @@ public struct Gait: Sendable {
         put(s.chest, chest)
         // The head held level: the neck and head take back most of the chest's pitch.
         let chestPitch = atan2(Self.rotation(chest).columns.1.z, Self.rotation(chest).columns.1.y)
-        let neck = chest * Self.rigid(Self.rotX(-0.45 * chestPitch + 0.5 * headUp), from: s.pivots[s.neck], to: s.pivots[s.neck])
+        let look = Self.rotZ((climbing?.headYaw ?? 0) / 2)
+        let neck = chest * Self.rigid(look * Self.rotX(-0.45 * chestPitch + 0.5 * headUp), from: s.pivots[s.neck], to: s.pivots[s.neck])
         put(s.neck, neck)
-        put(s.head, neck * Self.rigid(Self.rotX(-0.45 * chestPitch + 0.5 * headUp), from: s.pivots[s.head], to: s.pivots[s.head]))
+        put(s.head, neck * Self.rigid(look * Self.rotX(-0.45 * chestPitch + 0.5 * headUp), from: s.pivots[s.head], to: s.pivots[s.head]))
 
         // Limbs.
         var ball = Array(repeating: SIMD3<Double>.zero, count: 4)
+        var bends = ball
         for (l, limb) in s.limbs.enumerated() {
             let girdle = parts[limb.girdle]
             let hind = l < 2
@@ -980,6 +1009,8 @@ public struct Gait: Sendable {
             side -= dir * simd_dot(side, dir)
             if simd_length(side) < 1e-6 { side = Self.rotation(girdle) * SIMD3(0, hind ? 1 : -1, 0) }
             side = simd_normalize(side)
+            if let climbing { side = Self.climbBend(l, side, along: dir, climbing, outward: restContact.x < 0 ? -1 : 1) }
+            bends[l] = side
             let along = (a * a - b * b + dist * dist) / (2 * dist)
             let knee = hip + dir * along + side * (Swift.max(a * a - along * along, 0)).squareRoot()
             // Each segment turned from its modelled direction and bending plane to its posed ones.
@@ -1004,6 +1035,6 @@ public struct Gait: Sendable {
             if let q = p { parts[i] = parts[q] }
         }
         let contact = feet.map { f in slideMix > 0.5 ? (f.scrabble ?? 0) < 0.5 : f.stance }
-        return Pose(parts: parts, contact: contact, ball: ball, drop: applied, posture: postures)
+        return Pose(parts: parts, contact: contact, ball: ball, drop: applied, posture: postures, bend: bends)
     }
 }

@@ -184,7 +184,7 @@ final class ClimbTests: XCTestCase {
                                         ground: ground, air: b.air, climb: b.climb)
                 for m in pose.parts { for c in 0..<4 { for r in 0..<4 { XCTAssertTrue(m[c][r].isFinite) } } }
                 // (From the reach on: on a high edge the hands get there as the spring does.)
-                if let c = b.climb, c.progress > 0.3, c.progress < 0.7 {
+                if let c = b.climb, c.progress > 0.32, c.progress < 0.64 {
                     frames += 1
                     // Both hands within 6 cm of the edge (in reach: not pulled off it by the arm).
                     if [2, 3].allSatisfy({ abs(pose.ball[$0].z - top) < 0.06 && abs(pose.ball[$0].x - 0.5) < 0.15 }) { gripped += 1 }
@@ -195,6 +195,74 @@ final class ClimbTests: XCTestCase {
             XCTAssertGreaterThan(Double(gripped) / Double(frames), 0.9, "top \(top)")
             XCTAssertEqual(b.position.z, top, accuracy: 1e-6)
             for l in 0..<4 { XCTAssertEqual(last!.ball[l].z, top, accuracy: 0.05) }
+        }
+    }
+
+    /// Every frame of a climb of `top` m, and a second of walking on after it.
+    func frames(top: Double, rate: Double = 120) throws -> [(body: Body, pose: Gait.Pose, down: [Bool])] {
+        let skeleton = try Skeleton.robotMacaque()
+        let w = world(box(top: top, length: 8))
+        var b = Body(x: -1.5, y: 0, world: w)
+        var gait: Gait?
+        var out: [(body: Body, pose: Gait.Pose, down: [Bool])] = []
+        var after = 0.0, climbed = false
+        for _ in 0..<Int(8 * rate) where after < 1 {
+            b.update(move: SIMD2(1, 0), running: false, faceTravel: true, yaw: 0, dt: 1 / rate, world: w)
+            let feet = b.position.z
+            let ground = { (x: Double, y: Double) in w.ground(x, y, feet: feet) }
+            if gait == nil { gait = Gait(skeleton: skeleton, position: b.position, heading: b.heading, ground: ground) }
+            let pose = gait!.update(dt: 1 / rate, position: b.position, heading: b.heading, velocity: b.velocity,
+                                    ground: ground, air: b.air, climb: b.climb)
+            if b.climb != nil { climbed = true } else if climbed { after += 1 / rate }
+            if climbed { out.append((b, pose, pose.contact)) }
+        }
+        return out
+    }
+
+    /// Hands and feet that are down stay where they are, on the ground, the face and the top.
+    func testNothingSlidesOnTheClimb() throws {
+        for top in [1.2, 1.6, 2.0, 2.59, 3.0] {
+            let f = try frames(top: top)
+            for (a, b) in zip(f, f.dropFirst()) where b.body.climb != nil {
+                for l in 0..<4 where a.down[l] && b.down[l] && b.body.climb!.progress > 0.07 {
+                    XCTAssertLessThan(simd_distance(a.pose.ball[l], b.pose.ball[l]), 0.012,
+                                      "top \(top) limb \(l) at \(b.body.climb!.progress)")
+                }
+            }
+        }
+    }
+
+    /// No joint snaps: no part turns more than 75° in a sixtieth of a second, climbing or as
+    /// the walk picks up from it, and the hands and feet don't jump.
+    func testTheClimbIsSmooth() throws {
+        for top in [1.2, 1.6, 2.0, 2.59, 3.0] {
+            let f = try frames(top: top, rate: 60)
+            for (a, b) in zip(f, f.dropFirst()) {
+                let at = b.body.climb.map { "\($0.progress)" } ?? "after"
+                for (i, (m, n)) in zip(a.pose.parts, b.pose.parts).enumerated() {
+                    let r = Gait.rotation(m).transpose * Gait.rotation(n)
+                    let c = (r.columns.0.x + r.columns.1.y + r.columns.2.z - 1) / 2
+                    let turn = acos(Swift.min(Swift.max(c, -1), 1)) * 180 / .pi
+                    XCTAssertLessThan(turn, 75, "top \(top) part \(i) at \(at)")
+                }
+                for l in 0..<4 { XCTAssertLessThan(simd_distance(a.pose.ball[l], b.pose.ball[l]), 0.25, "top \(top) limb \(l) at \(at)") }
+            }
+        }
+    }
+
+    /// One hand catches the edge before the other, and the hind feet push in turn; it walks on
+    /// off the climb without stopping.
+    func testLimbsMoveInTurnAndItWalksOn() throws {
+        for top in [1.2, 2.59] {
+            let f = try frames(top: top)
+            var caught: [Double?] = [nil, nil]
+            for x in f {
+                guard let c = x.body.climb, c.progress > 0.1 else { continue }
+                for h in 0..<2 where caught[h] == nil && x.down[2 + h] && x.pose.ball[2 + h].z > top - 0.1 { caught[h] = c.elapsed }
+            }
+            let left = try XCTUnwrap(caught[0]), right = try XCTUnwrap(caught[1])
+            XCTAssertGreaterThan(abs(left - right), 0.04, "top \(top)")
+            for x in f where x.body.climb == nil { XCTAssertGreaterThan(x.body.speed, 0.5, "top \(top)") }
         }
     }
 }
