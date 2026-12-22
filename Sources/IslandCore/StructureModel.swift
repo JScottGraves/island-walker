@@ -46,6 +46,9 @@ public struct StructureModel: Sendable {
     /// part of an articulated model turns about, like the walker's limbs) and the node it hangs
     /// from, by name.
     public var parts: [Part] = []
+    /// Every node with nothing drawn or lit (an empty), the same way: a joint of an articulated
+    /// model that carries no part of its own.
+    public var joints: [Part] = []
     /// The images the model's textures use, as encoded in it (PNG, JPEG…): the engine decodes
     /// them (ModelTextures).
     public var images: [ModelImage] = []
@@ -430,6 +433,11 @@ public struct StructureModel: Sendable {
                                   position: Self.toStructure(SIMD3(o.x, o.y, o.z)), direction: Self.toStructure(d),
                                   innerCone: light.spot?.innerConeAngle ?? 0,
                                   outerCone: light.spot?.outerConeAngle ?? Double.pi / 4))
+            }
+            if node.mesh == nil, node.extensions?.KHR_lights_punctual == nil, let name = node.name {
+                let o = transform * SIMD4(0, 0, 0, 1)
+                joints.append(Part(name: name, vertices: mesh.vertices.count..<mesh.vertices.count,
+                                   pivot: Self.toStructure(SIMD3(o.x, o.y, o.z)), parent: parentName))
             }
             guard let meshIndex = node.mesh, let gmesh = doc.meshes?[safe: meshIndex] else { continue }
             let firstVertex = mesh.vertices.count

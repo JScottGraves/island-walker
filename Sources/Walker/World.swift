@@ -1,4 +1,5 @@
 import Foundation
+import IslandCore
 
 /// What the walker's body and the chase camera bump into, in world metres (x east, y north,
 /// z up): the ground, the sea, building walls, structure colliders and tree trunks.
@@ -33,6 +34,15 @@ public struct WalkerWorld {
             h = b.top
         }
         return h
+    }
+
+    /// What a hand or foot rests on at (x, y): `ground`, but on a collider what's drawn of its
+    /// top (`ColliderBox.relief`), which can lie a few centimetres under the box's.
+    public func footing(_ x: Double, _ y: Double, feet: Double) -> Double {
+        let h = ground(x, y, feet: feet)
+        var under = Double.infinity
+        for b in boxes where b.relief != nil && abs(b.top - h) < 1e-9 && b.contains(x, y) { under = Swift.min(under, b.sunk(x, y)) }
+        return under < .infinity ? h - under : h
     }
 
     /// Whether a collider is a wall for a body with feet at `feet`: its top beyond a hop, and
@@ -77,13 +87,26 @@ public struct ColliderBox: Sendable, Equatable {
     public var half: SIMD2<Double>
     public var bottom: Double
     public var top: Double
+    /// What's drawn of its top, where that isn't flat (nil: as flat as the box).
+    public var relief: SurfaceRelief?
 
-    public init(centre: SIMD2<Double>, axis: SIMD2<Double>, half: SIMD2<Double>, bottom: Double, top: Double) {
+    public init(centre: SIMD2<Double>, axis: SIMD2<Double>, half: SIMD2<Double>, bottom: Double, top: Double, relief: SurfaceRelief? = nil) {
         self.centre = centre
         self.axis = axis
         self.half = half
         self.bottom = bottom
         self.top = top
+        self.relief = relief
+    }
+
+    /// How far under its top a palm or a sole comes to rest at (x, y) (m).
+    func sunk(_ x: Double, _ y: Double) -> Double { at(x, y) { $0.resting($1, $2) } }
+    /// How far under its top what's drawn is.
+    func deep(_ x: Double, _ y: Double) -> Double { at(x, y) { $0.depth($1, $2) } }
+    private func at(_ x: Double, _ y: Double, _ read: (SurfaceRelief, Double, Double) -> Double) -> Double {
+        guard let relief else { return 0 }
+        let q = local(SIMD2(x, y))
+        return read(relief, q.x, q.y)
     }
 
     /// p in the box's frame (along the axis, across it).

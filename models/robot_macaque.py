@@ -14,7 +14,7 @@ an exposed mechanical neck. Black stencils (UNIT 04) and red warning labels, spa
 
 Every part that will follow one bone is its own object, its origin at that bone's joint, and
 parented down the chain (pelvis → abdomen → chest → neck → head; chest → upper arm →
-forearm → hand → fingers; pelvis → thigh → shank → foot → toes), so it
+forearm → hand → each finger's bones; pelvis → thigh → shank → foot → each toe's), so it
 can be rigidly skinned later. It is built in its walking stance: palms flat, hind feet flat.
 
 Frame: metres, +Z up, origin on the ground under the body's centre, facing +Y (the walker's
@@ -28,12 +28,13 @@ Blender through the MCP server: `setup()`, `torso()`, `head()`, `arms()`, `legs(
 `details()`, then `look_materials()`, `stage()`, and `render_round(n)`.
 """
 
+import json
 import math
 import os
 import sys
 
+import bpy     # before bmesh, which it brings when run as a Python module
 import bmesh
-import bpy
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
@@ -729,9 +730,32 @@ def meshy_part(blend, name, origin, parent=None):
     bm.from_mesh(me)
     bmesh.ops.translate(bm, verts=bm.verts, vec=origin)
     bpy.data.meshes.remove(me)
-    group = ("head" if name == "head" else "arms" if any(k in name for k in ("arm", "hand", "fingers"))
-             else "legs" if any(k in name for k in ("thigh", "shank", "foot", "toes")) else "body")
+    group = ("head" if name == "head" else "legs" if any(k in name for k in ("thigh", "shank", "foot", "toe"))
+             else "arms" if name[:2] in ("l_", "r_") else "body")
     return part(name, bm, mats, C[group], origin, parent=parent)
+
+
+def joint(name, origin, parent):
+    """A joint with nothing drawn: the engine reads where it is (StructureModel.joints)."""
+    ob = bpy.data.objects.new(name, None)
+    ob.empty_display_size = 0.02
+    ob.location = origin
+    C["arms" if "fingers" in name else "legs"].objects.link(ob)
+    bpy.context.view_layer.update()
+    ob.parent = PARTS[parent]
+    ob.matrix_parent_inverse = PARTS[parent].matrix_world.inverted()
+    PARTS[name] = ob
+
+
+def meshy_digits(blend, which, side, prefix, origin):
+    """The fingers and thumb of a hand, or a foot's toes (`which`): a part for each bone, cut
+    by models/walker_digits.py, about its joint and hung from the bone before it."""
+    with open(os.path.join(HERE, "walker_digits.json")) as f:
+        joints = json.load(f)[which]
+    for name, at in joints.items():
+        digit, bone = name.split("_")
+        before = f"{digit}_{int(bone) - 1}" if bone != "1" else which
+        meshy_part(blend, f"{prefix}{name}", origin + Vector((at[0] * side, at[1], at[2])), parent=f"{prefix}{before}")
 
 
 def meshy_head():
@@ -763,7 +787,9 @@ def meshy_arms():
     mirrored for the right arm. Then the whole arm moved back 5 cm, with the shoulder joint, to
     the chest socket (SOCKET), and the upper arm's shaft lengthened 1.4 cm so the ball's centre
     is the socket's: the ball turns in it about its own centre, and the arm keeps its slant
-    and reach (the hands land 5 cm further back)."""
+    and reach (the hands land 5 cm further back). The hand stands on its fingers, each cut into
+    its bones (models/walker_digits.py); `fingers`, undrawn, is the joint the hand's weight
+    rolls over as it lifts."""
     back = Vector((0, SOCKET.y - SHOULDER.y, 0))
     for s, prefix in ((1, "l_"), (-1, "r_")):
         sh = Vector((SOCKET.x * s, SOCKET.y, SOCKET.z))
@@ -773,7 +799,8 @@ def meshy_arms():
         meshy_part("meshy-arms.blend", f"{prefix}upper_arm", sh, parent="chest")
         meshy_part("meshy-arms.blend", f"{prefix}forearm", el, parent=f"{prefix}upper_arm")
         meshy_part("meshy-arms.blend", f"{prefix}hand", wr, parent=f"{prefix}forearm")
-        meshy_part("meshy-arms.blend", f"{prefix}fingers", fg, parent=f"{prefix}hand")
+        joint(f"{prefix}fingers", fg, f"{prefix}hand")
+        meshy_digits("meshy-arms.blend", "hand", s, prefix, wr)
 
 
 def hand(side, wrist, prefix):
@@ -853,7 +880,8 @@ def meshy_legs():
     centres and across the toes' roots. Thigh and shank are turned onto their old bones at full
     size (knee hinge along x, kneecap forward), the foot and toes scaled 0.85 so the ankle sits
     at its old height with the sole flat on the ground and the toes forward; the big toe on the
-    inner side, the right leg mirrored for the left."""
+    inner side, the right leg mirrored for the left. Each toe is cut into two bones
+    (models/walker_digits.py); `toes`, undrawn, is the ball of the foot."""
     for s, prefix in ((1, "l_"), (-1, "r_")):
         hp = Vector((HIP.x * s, HIP.y, HIP.z))
         kn = Vector((KNEE.x * s, KNEE.y, KNEE.z))
@@ -862,7 +890,8 @@ def meshy_legs():
         meshy_part("meshy-legs.blend", f"{prefix}thigh", hp, parent="pelvis")
         meshy_part("meshy-legs.blend", f"{prefix}shank", kn, parent=f"{prefix}thigh")
         meshy_part("meshy-legs.blend", f"{prefix}foot", an, parent=f"{prefix}shank")
-        meshy_part("meshy-legs.blend", f"{prefix}toes", toes, parent=f"{prefix}foot")
+        joint(f"{prefix}toes", toes, f"{prefix}foot")
+        meshy_digits("meshy-legs.blend", "foot", s, prefix, an)
 
 
 def foot(side, ankle, prefix):

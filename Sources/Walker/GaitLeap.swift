@@ -124,6 +124,11 @@ extension Gait {
         let first = 2 + trail, second = 2 + lead
         let top = leap.from.z, k = Leap.pace, off = leap.takeoff, end = leap.duration
         let x = { (l: Int) in self.skeleton.neutralBall[l].x }
+        /// On the top's surface there, as drawn.
+        func onTop(_ p: SIMD3<Double>) -> SIMD3<Double> {
+            let w = leap.world(p), g = ground(w.x, w.y)
+            return abs(g - p.z) < 0.15 ? SIMD3(p.x, p.y, g) : p
+        }
         // Under the body as it is by `t` (s), where it drifts sideways to a landing.
         func onFace(_ l: Int, _ deep: Double, by t: Double) -> SIMD3<Double> {
             SIMD3(1.1 * x(l) + leap.middle(at: t).x, Self.wallStandoff, top - deep)
@@ -140,7 +145,7 @@ extension Gait {
         }
         /// A foot up to the edge.
         func step(_ l: Int, _ a: Double, _ b: Double, back: Double) -> LeapMove {
-            LeapMove(window: (a * k)...(b * k), target: SIMD3(x(l), -back, top), posture: Self.onTheEdge, midway: SIMD3(0, 20, 40) * d,
+            LeapMove(window: (a * k)...(b * k), target: onTop(SIMD3(x(l), -back, top)), posture: Self.onTheEdge, midway: SIMD3(0, 20, 40) * d,
                      bent: (SIMD3(0, 0.06, 0.14), SIMD3(0, -0.06, 0.12)))
         }
         func land(_ l: Int, _ window: ClosedRange<Double>, ahead: Double, _ past: (y1: Double, z1: Double, y2: Double, z2: Double)) -> LeapMove {
@@ -168,7 +173,7 @@ extension Gait {
             // Low enough to reach down from the edge, the feet pushing off from it. Off eaves,
             // the first hand on the edge too.
             let legs = (-0.17, -0.23, -0.20, -0.55)
-            let hold = LeapMove(window: (0.03 * k)...(0.26 * k), target: SIMD3(1.1 * x(first), -0.05, top), posture: SIMD3(0, -25, -25) * d,
+            let hold = LeapMove(window: (0.03 * k)...(0.26 * k), target: onTop(SIMD3(1.1 * x(first), -0.05, top)), posture: SIMD3(0, -25, -25) * d,
                                 midway: SIMD3(0, -15, -40) * d, bent: (SIMD3(0, 0.06, 0.14), SIMD3(0, -0.06, 0.12)))
             plan.moves[first] = [face ? reach(first, 0.03, 0.26, 0.40, out: 0.16, up: 0.16) : hold,
                                  land(first, (0.44 * k)...(end - 0.12), ahead: 0.04, armsReach)]
@@ -244,9 +249,10 @@ extension Gait {
         }
     }
 
-    /// Where limb `l`'s foot is at `t`, its posture, and whether it's down.
+    /// Where limb `l`'s foot is at `t`, its posture, whether it's down, and how far through its
+    /// move it is.
     func leapFoot(_ l: Int, _ plan: LeapPlan, _ leap: Leap, at t: Double,
-                  ground: (Double, Double) -> Double) -> (at: SIMD3<Double>, posture: SIMD3<Double>, down: Bool) {
+                  ground: (Double, Double) -> Double) -> (at: SIMD3<Double>, posture: SIMD3<Double>, down: Bool, through: Double) {
         // One caught in mid-swing as it began comes down first.
         var at = plan.start[l], posture = plan.posture[l]
         let hanging = at.z - plan.base[l] > 0.002 && t < Self.settle
@@ -269,9 +275,9 @@ extension Gait {
             q.z = Swift.max(q.z, ground(w.x, w.y) + 0.01 * ramp(u / 0.1) * ramp((1 - u) / 0.1))
             let s = ramp(u / 0.5), r = ramp((u - 0.5) / 0.5)
             let mid = posture + (m.midway - posture) * s
-            return (q, mid + (m.posture - mid) * r, false)
+            return (q, mid + (m.posture - mid) * r, false, u)
         }
-        return (at, posture, !hanging)
+        return (at, posture, !hanging, 0)
     }
 
     // ---- The frame ----
@@ -293,7 +299,7 @@ extension Gait {
             var f = feet[l]
             f.contact = leap.world(foot.at)
             f.stance = foot.down
-            f.swing = foot.down ? 0 : 0.5
+            f.swing = foot.through
             f.early = nil
             f.scrabble = nil
             if foot.down { f.planted = f.contact }
