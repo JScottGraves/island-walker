@@ -482,8 +482,9 @@ public struct Gait: Sendable {
 
         // The body: lifted and tilted to the ground under where the feet stand at rest, eased,
         // with the gait's own bob and sway.
+        // (Not over an edge there: a hand past the side of a box tipped the trunk down it.)
         let neutralGround = skeleton.neutralBall.map { n -> Double in
-            let w = frame.world(n)
+            let w = foothold(frame.world(n), frame: frame, ground: ground)
             return ground(w.x, w.y) - position.z
         }
         let hindY = (skeleton.neutralBall[0].y + skeleton.neutralBall[1].y) / 2
@@ -662,10 +663,57 @@ public struct Gait: Sendable {
         var t = 1.0
         for _ in 0..<8 {
             let w = frame.world(hip + line * t)
-            t = 0.5 * t + 0.5 * Swift.min(Swift.max((ground(w.x, w.y) - frame.position.z - hip.z) / line.z, 0.3), 2)
+            // (Past an edge, as if the level it's on went on.)
+            let below = onLevel(w, frame: frame, ground: ground) ? ground(w.x, w.y) - frame.position.z : 0
+            t = 0.5 * t + 0.5 * Swift.min(Swift.max((below - hip.z) / line.z, 0.3), 2)
         }
-        let spot = hip + line * t
+        let spot = frame.body(foothold(frame.world(hip + line * t), frame: frame, ground: ground))
         return SIMD3(spot.x, spot.y, 0)
+    }
+
+    /// Whether the ground at `w` goes on from under the body: not over an edge higher than a
+    /// step (a box's side, a ledge) between.
+    func onLevel(_ w: SIMD3<Double>, frame: Frame, ground: (Double, Double) -> Double) -> Bool {
+        let from = SIMD2(frame.position.x, frame.position.y), way = SIMD2(w.x, w.y) - from
+        guard abs(ground(w.x, w.y) - frame.position.z) > Self.highestStep else { return true }
+        let n = Swift.max(Int((way * way).sum().squareRoot() / 0.05), 1)
+        var last = frame.position.z, run = 0.0
+        for i in 1...n {
+            let q = from + way * (Double(i) / Double(n)), z = ground(q.x, q.y)
+            let jump = z - last
+            run = abs(jump) > 0.15 ? run + jump : 0
+            if abs(run) > Self.highestStep { return false }
+            last = z
+        }
+        return true
+    }
+
+    /// How far inside an edge a foot is set down (m).
+    static let edgeMargin = 0.06
+
+    /// Where a foot meant for `w` goes: there, or, if that's over an edge from the body, the
+    /// nearest place on this side of it.
+    func foothold(_ w: SIMD3<Double>, frame: Frame, ground: (Double, Double) -> Double) -> SIMD3<Double> {
+        if onLevel(w, frame: frame, ground: ground) { return w }
+        func level(_ q: SIMD3<Double>) -> Bool { abs(ground(q.x, q.y) - frame.position.z) <= Self.highestStep }
+        for ring in 1...16 {
+            let far = Double(ring) * 0.04
+            var best: SIMD3<Double>?, nearest = Double.infinity
+            for k in 0..<24 {
+                let a = Double(k) * Double.pi / 12, d = SIMD3(sin(a), cos(a), 0)
+                let q = w + d * far
+                guard level(q) else { continue }
+                // Back to where the edge is, then in from it.
+                var out = far - 0.04, on = far
+                for _ in 0..<5 {
+                    let mid = (out + on) / 2
+                    if level(w + d * mid) { on = mid } else { out = mid }
+                }
+                if on < nearest { nearest = on; best = w + d * (on + Self.edgeMargin) }
+            }
+            if let best, level(best) { return best }
+        }
+        return w
     }
 
     // ---- Sliding ----
