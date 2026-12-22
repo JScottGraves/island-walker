@@ -323,6 +323,7 @@ extension Body {
             heading = c.heading
             velocity = c.inward * Climb.exitSpeed
             state = .walking
+            staysUp = true
             classify(world)
         } else {
             climb = c

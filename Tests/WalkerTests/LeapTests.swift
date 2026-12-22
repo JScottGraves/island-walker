@@ -80,6 +80,30 @@ final class LeapTests: XCTestCase {
         XCTAssertGreaterThan(end.body.position.x, 0.9)
     }
 
+    /// The push that took it up onto a box leaves it on top, however long it's held and
+    /// whichever way it's turned; let go, and pushed again, it goes down.
+    func testStaysOnTopTillPushedAgain() throws {
+        let small = { (top: Double) in ColliderBox(centre: SIMD2(0.75, 0), axis: SIMD2(1, 0), half: SIMD2(0.75, 0.6), bottom: 0, top: top) }
+        let long = ColliderBox(centre: SIMD2(3, 0), axis: SIMD2(1, 0), half: SIMD2(3, 1.2), bottom: 0, top: 2.59)
+        for (name, b) in [("pallets", small(0.85)), ("crate", small(1.2)), ("container", long)] {
+            let w = WalkerWorld(terrain: { _, _ in 0 }, boxes: [b])
+            for heading in [SIMD2<Double>(1, 0), simd_normalize(SIMD2(1, 0.35))] {
+                var body = Body(x: -1.5, y: -2.25 * heading.y / heading.x, world: w)
+                body.heading = atan2(heading.x, heading.y)
+                func push(_ d: SIMD2<Double>, _ seconds: Double) {
+                    for _ in 0..<Int(seconds * 60) { body.update(move: d, running: false, faceTravel: true, yaw: 0, dt: 1 / 60, world: w) }
+                }
+                push(heading, 9)
+                XCTAssertEqual(body.position.z, b.top, accuracy: 1e-6, "\(name), held")
+                push(SIMD2(0, 1), 3)
+                XCTAssertEqual(body.position.z, b.top, accuracy: 1e-6, "\(name), held and turned")
+                push(.zero, 0.1)
+                push(SIMD2(0, 1), 4)
+                XCTAssertEqual(body.position.z, 0, accuracy: 1e-6, "\(name), pushed again")
+            }
+        }
+    }
+
     /// The cargo yard's way down: off the container onto the pallets against its end, taken on
     /// the spot, then off them; never reared up or turned over.
     func testComesDownAStackInLeaps() throws {

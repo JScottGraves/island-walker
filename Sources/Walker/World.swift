@@ -101,6 +101,21 @@ public struct ColliderBox: Sendable, Equatable {
         return abs(q.x) <= half.x && abs(q.y) <= half.y
     }
 
+    /// The side something inside the footprint at `p`, going along `d`, goes out through: which
+    /// half extent, how far off it is and its outward normal.
+    func side(from p: SIMD2<Double>, along d: SIMD2<Double>) -> (index: Int, distance: Double, outward: SIMD2<Double>)? {
+        let q = local(p), dl = SIMD2((d * axis).sum(), d.x * axis.y - d.y * axis.x)
+        var index = -1, leave = Double.infinity
+        for i in 0..<2 where abs(dl[i]) > 1e-9 {
+            let t = ((dl[i] > 0 ? half[i] : -half[i]) - q[i]) / dl[i]
+            if t < leave { leave = t; index = i }
+        }
+        guard index >= 0 else { return nil }
+        var n = SIMD2<Double>(0, 0)
+        n[index] = dl[index] > 0 ? 1 : -1
+        return (index, half[index] - q[index] * n[index], axis * n.x + SIMD2(axis.y, -axis.x) * n.y)
+    }
+
     /// The nearest point of the box (its footprint, filled) to p.
     public func closest(_ p: SIMD2<Double>) -> SIMD2<Double> {
         let q = local(p)

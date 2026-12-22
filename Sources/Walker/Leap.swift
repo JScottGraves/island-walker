@@ -222,19 +222,8 @@ extension Body {
     func descent(direction d: SIMD2<Double>, world: WalkerWorld) -> Leap? {
         let p = SIMD2(position.x, position.y), z = position.z
         for b in world.boxes where b.contains(p.x, p.y) && abs(b.top - z) < 0.02 {
-            // Out through which side.
-            let q = b.local(p), dl = SIMD2((d * b.axis).sum(), d.x * b.axis.y - d.y * b.axis.x)
-            var side = -1, leave = Double.infinity
-            for i in 0..<2 where abs(dl[i]) > 1e-9 {
-                let t = ((dl[i] > 0 ? b.half[i] : -b.half[i]) - q[i]) / dl[i]
-                if t < leave { leave = t; side = i }
-            }
-            guard side >= 0 else { continue }
-            var n = SIMD2<Double>(0, 0)
-            n[side] = dl[side] > 0 ? 1 : -1
-            let outward = b.axis * n.x + SIMD2(b.axis.y, -b.axis.x) * n.y
+            guard let (side, out, outward) = b.side(from: p, along: d) else { continue }
             guard (d * outward).sum() >= cos(Self.descentAngle) else { continue }
-            let out = b.half[side] - q[side] * n[side]
             guard out > 0.2, out < 0.9 else { continue }
             let edge = p + outward * out, across = SIMD2(outward.y, -outward.x), other = 1 - side
             func ground(_ x: Double, _ y: Double) -> Double {
@@ -309,6 +298,7 @@ extension Body {
         if heading < 0 { heading += 2 * .pi }
         if leap.elapsed >= leap.duration {
             hop = nil
+            if leap.to.z > leap.from.z + Body.highestStep { staysUp = true }
             velocity = leap.exit
             sinceLanding = 0
             state = .walking
