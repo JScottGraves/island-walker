@@ -77,7 +77,7 @@ final class WalkerShadowTests: XCTestCase {
         // limbs sharing theirs; every textured vertex names a set.
         let textured = mesh.filter { $0.position.w == 14 }
         // (The finger and toe bones have a plain metal barrel in each joint.)
-        let names = WalkerBodyRenderer.model.parts.map(\.name)
+        let names = WalkerBodyRenderer.model.names
         let digits = Set(names.indices.filter { k in
             ["thumb", "index", "middle", "ring", "little", "toe"].contains { names[k].contains($0) }
         })
