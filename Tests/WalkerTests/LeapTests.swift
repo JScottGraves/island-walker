@@ -81,6 +81,28 @@ final class LeapTests: XCTestCase {
         XCTAssertGreaterThan(end.body.position.x, 0.9)
     }
 
+    /// The cargo yard's way down: off the container onto the pallets against its end, taken on
+    /// the spot, then off them; never reared up or turned over.
+    func testComesDownAStackInLeaps() throws {
+        let pallets = ColliderBox(centre: SIMD2(0.7, 0), axis: SIMD2(1, 0), half: SIMD2(0.6, 0.5), bottom: 0, top: 0.85)
+        let w = WalkerWorld(terrain: { _, _ in 0 }, boxes: [box(top: 2.59), pallets])
+        let f = try leap(w, from: SIMD3(-2, 0, 2.59), after: 2)
+        XCTAssertEqual(f[0].body.hop?.kind, .descent(face: true))
+        XCTAssertTrue(f.contains { $0.body.hop == nil && abs($0.body.position.z - 0.85) < 1e-6 })
+        XCTAssertEqual(f.last!.body.position.z, 0, accuracy: 1e-6)
+        var fastest = 0.0
+        for (a, b) in zip(f, f.dropFirst()) {
+            let up = Gait.rotation(b.pose.parts[Self.pelvis]).columns.1.z
+            XCTAssertLessThan(up, 0.6, "reared up at \(b.body.position)")
+            for (m, n) in zip(a.pose.parts, b.pose.parts) {
+                let r = Gait.rotation(m).transpose * Gait.rotation(n)
+                fastest = Swift.max(fastest, acos(Swift.min(Swift.max((r.columns.0.x + r.columns.1.y + r.columns.2.z - 1) / 2, -1), 1)) * 180 / .pi)
+            }
+        }
+        print(String(format: "down the stack: fastest %.0f° a frame", fastest))
+        XCTAssertLessThan(fastest, 50)
+    }
+
     static let pelvis = try! Skeleton.robotMacaque().index("pelvis")!
 
     func cases() -> [(String, WalkerWorld, SIMD3<Double>, Bool)] {

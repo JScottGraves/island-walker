@@ -103,6 +103,10 @@ public struct Body: Sendable {
 
     /// The hop, or the climb down off a box, under way (`Leap`), or nil.
     public internal(set) var hop: Leap?
+    /// How long since it landed from one (s), and how long it takes that landing on the spot
+    /// before it leaps again (straight off a small top it came down on).
+    var sinceLanding = Double.infinity
+    static let landingPause = 0.25
     /// The climb under way (`Climb`), or nil.
     public internal(set) var climb: Climb?
 
@@ -250,6 +254,7 @@ public struct Body: Sendable {
             recovering = Swift.max(recovering - h, 0)
             return
         }
+        sinceLanding += h
         advanceStance(standing: standing, running: running, h: h)
         // Rising or lowering it stands still (it may stop, not start or turn).
         let shifting: Bool
@@ -305,7 +310,7 @@ public struct Body: Sendable {
             var ahead = probe(direction: velocity / s, reach: s * h, world: world)
             if ahead == .free, let normal = sideBlock(h: h, world: world) {
                 // Slantways off a box its side meets the edge first: down it all the same.
-                if stance == .fours, pushing > 0.3, let down = descent(direction: velocity / s, world: world), (down.exit * normal).sum() < 0 {
+                if stance == .fours, pushing > 0.3, sinceLanding >= Body.landingPause, let down = descent(direction: velocity / s, world: world), (down.exit * normal).sum() < 0 {
                     start(down)
                     return
                 }
@@ -330,7 +335,7 @@ public struct Body: Sendable {
                 return
             case .hop(let to, let top):
                 // Upright it doesn't hop: it stops at the ledge.
-                guard stance == .fours else { velocity = .zero; return }
+                guard stance == .fours, sinceLanding >= Body.landingPause else { velocity = .zero; return }
                 startHop(to: to, over: top, world: world)
                 return
             case .blocked(let normal):

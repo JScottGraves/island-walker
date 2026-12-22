@@ -48,7 +48,7 @@ public struct Leap: Sendable {
     /// The take-off crouch of a hop: this long (s), and this much longer a metre up.
     public static let crouchTime = (least: 0.10, perMetre: 0.05)
     /// A running start takes off for a ledge this far ahead of it (s of its travel, at most m).
-    static let anticipation = (time: 0.22, most: 0.6)
+    static let anticipation = (time: 0.28, most: 0.6)
     private static let middle = Climb.middle
     private static let degree = Double.pi / 180
 
@@ -237,17 +237,21 @@ extension Body {
                 let g = edge + outward * y
                 return world.ground(g.x, g.y, feet: z)
             }
-            let low = ground(1), fall = z - low
+            let low = ground(0.6), fall = z - low
             guard fall > Body.highestHop, fall <= Body.highestClimb + Body.highestStep else { continue }
-            let land = Leap.landing(fall)
-            // Level from the foot of the side to past where the hands land.
-            guard stride(from: 0.1, through: land + 0.5, by: 0.1).allSatisfy({ abs(ground($0) - low) <= Body.highestStep }) else { continue }
-            let at = edge + outward * land, to = SIMD3(at.x, at.y, ground(land))
-            guard world.depth(at.x, at.y) <= Body.deepestWading else { continue }
-            var landed = self
-            landed.position = to
-            landed.heading = atan2(outward.x, outward.y)
-            guard !landed.overlaps(world: world) else { continue }
+            // Level from the foot of the side to past where it lands; nearer in on something
+            // small (the hands then land closer under it).
+            let nearest = Body.radius + Body.halfSpine + 0.05
+            let to = [Leap.landing(fall), 0.85, nearest].lazy.compactMap { land -> SIMD3<Double>? in
+                guard stride(from: 0.1, through: land + 0.3, by: 0.1).allSatisfy({ abs(ground($0) - low) <= Body.highestStep }) else { return nil }
+                let at = edge + outward * land
+                guard world.depth(at.x, at.y) <= Body.deepestWading else { return nil }
+                var landed = self
+                landed.position = SIMD3(at.x, at.y, ground(land))
+                landed.heading = atan2(outward.x, outward.y)
+                return landed.overlaps(world: world) ? nil : landed.position
+            }.first
+            guard let to else { continue }
             // A side to walk down as far as the hands and feet reach (this box's, or one under
             // it), or eaves over nothing.
             let inside = edge - outward * 0.1
@@ -290,6 +294,7 @@ extension Body {
         if leap.elapsed >= leap.duration {
             hop = nil
             velocity = leap.exit
+            sinceLanding = 0
             state = .walking
             classify(world)
         } else {
