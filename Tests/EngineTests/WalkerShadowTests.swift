@@ -76,7 +76,17 @@ final class WalkerShadowTests: XCTestCase {
         // Nearly all of it drawn from Meshy's textures: head, torso, arm and leg, the mirrored
         // limbs sharing theirs; every textured vertex names a set.
         let textured = mesh.filter { $0.position.w == 14 }
-        XCTAssertGreaterThan(Double(textured.count) / Double(mesh.count), 0.9)
+        // (The finger and toe bones have a plain metal barrel in each joint.)
+        let names = WalkerBodyRenderer.model.parts.map(\.name)
+        let digits = Set(names.indices.filter { k in
+            ["thumb", "index", "middle", "ring", "little", "toe"].contains { names[k].contains($0) }
+        })
+        XCTAssertEqual(digits.count, 42)
+        for (what, own, share) in [("body", false, 0.9), ("fingers and toes", true, 0.7)] {
+            let drawn = mesh.filter { digits.contains(Int($0.pattern.w)) == own }
+            let maps = drawn.filter { $0.position.w == 14 }
+            XCTAssertGreaterThan(Double(maps.count) / Double(drawn.count), share, what)
+        }
         XCTAssertTrue(textured.allSatisfy { $0.surface.z >= 0 && Int($0.surface.z) < WalkerBodyRenderer.model.textures.sets.count })
         XCTAssertEqual(Set(WalkerBodyRenderer.model.textures.sets.map(\.name)), ["meshy_head", "meshy_torso", "meshy_arm", "meshy_leg"])
         XCTAssertTrue(mesh.filter { $0.position.w != 14 }.allSatisfy { $0.surface.z == -1 })
