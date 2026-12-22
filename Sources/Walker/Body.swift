@@ -101,41 +101,37 @@ public struct Body: Sendable {
 
     // ---- Hops ----
 
-    struct Hop: Sendable {
-        var from: SIMD3<Double>
-        var to: SIMD3<Double>
-        var duration: Double
-        /// Extra height of the arc at its middle (m).
-        var lift: Double
-        /// The crouch before it leaves the ground (s), held at `from`.
-        var crouch = 0.0
-        var elapsed = 0.0
-        /// Dropping off a collider taller than a hop: up at this speed (m/s), then falling
-        /// freely to `to` (the arc's `lift` unused).
-        var launch: Double?
-    }
-    var hop: Hop?
+    /// The hop, or the climb down off a box, under way (`Leap`), or nil.
+    public internal(set) var hop: Leap?
+    /// How long since it landed from one (s), and how long it takes that landing on the spot
+    /// before it leaps again (straight off a small top it came down on).
+    var sinceLanding = Double.infinity
+    static let landingPause = 0.25
+    /// Up on a box it climbed or hopped onto, it stays on top, stopping at the edges, while the
+    /// push that took it up there is held. Once that's let go, a new push takes it down when
+    /// it's kept up at an edge for `leanTime`.
+    enum Perch: Equatable { case held, released(leaning: Double) }
+    var perch: Perch?
+    static let leanTime = 0.4
     /// The climb under way (`Climb`), or nil.
     public internal(set) var climb: Climb?
 
     /// How far along its hop's flight (0…1), or nil when not hopping (0 while crouching).
-    public var hopProgress: Double? { hop.map { Swift.min(Swift.max($0.elapsed - $0.crouch, 0) / $0.duration, 1) } }
+    public var hopProgress: Double? { hop.map { Swift.min(Swift.max($0.elapsed - $0.takeoff, 0) / ($0.duration - $0.takeoff), 1) } }
 
-    /// Off the ground, or about to be, for the animation: crouching before a hop (how far
-    /// through the crouch, 0…1), in a hop's flight (how far through it), or falling.
+    /// Off the ground, or about to be: crouching before a hop, or on its way down a box's side
+    /// (how far through that, 0…1), in a hop's flight (how far through it), or falling.
     public enum Air: Equatable, Sendable {
         case crouch(Double), flight(Double), fall
     }
     public var air: Air? {
         if let hop {
-            return hop.elapsed < hop.crouch ? .crouch(hop.elapsed / hop.crouch)
-                : .flight(Swift.min((hop.elapsed - hop.crouch) / hop.duration, 1))
+            return hop.elapsed < hop.takeoff ? .crouch(hop.elapsed / hop.takeoff)
+                : .flight(Swift.min((hop.elapsed - hop.takeoff) / (hop.duration - hop.takeoff), 1))
         }
         return state == .falling ? .fall : nil
     }
 
-    /// The crouch before a hop: this long (s), and this much longer for a hop a metre up.
-    public static let crouchTime = (least: 0.06, perMetre: 0.08)
     /// Landing faster than this (m/s, a fall of about 2 m), it stays put this long (s) to recover.
     public static let hardLanding = 6.3
     public static let recoveryTime = 0.4
@@ -218,32 +214,13 @@ public struct Body: Sendable {
 
     mutating func step(move: SIMD2<Double>, running: Bool, sprinting: Bool = false, standing: Bool = false,
                        faceTravel: Bool, yaw: Double, h: Double, world: WalkerWorld) {
+        if (move * move).sum() < 0.01, perch != nil, climb == nil, hop == nil { perch = .released(leaning: 0) }
         if climb != nil {
             advanceClimb(h: h, world: world)
             return
         }
-        if var hop {
-            hop.elapsed += h
-            // Crouched, ready to go.
-            if hop.elapsed < hop.crouch {
-                self.hop = hop
-                return
-            }
-            let s = Swift.min((hop.elapsed - hop.crouch) / hop.duration, 1)
-            let flat = hop.from + (hop.to - hop.from) * s
-            if let v = hop.launch {
-                let t = s * hop.duration
-                position = SIMD3(flat.x, flat.y, s >= 1 ? hop.to.z : hop.from.z + v * t - 0.5 * Body.gravity * t * t)
-            } else {
-                position = SIMD3(flat.x, flat.y, flat.z + 4 * hop.lift * s * (1 - s))
-            }
-            if s >= 1 {
-                self.hop = nil
-                state = .walking
-                classify(world)
-            } else {
-                self.hop = hop
-            }
+        if hop != nil {
+            advanceHop(h: h, world: world)
             return
         }
         if !faceTravel { heading = yaw }
@@ -284,6 +261,7 @@ public struct Body: Sendable {
             recovering = Swift.max(recovering - h, 0)
             return
         }
+        sinceLanding += h
         advanceStance(standing: standing, running: running, h: h)
         // Rising or lowering it stands still (it may stop, not start or turn).
         let shifting: Bool
@@ -338,6 +316,20 @@ public struct Body: Sendable {
             guard s > 1e-9 else { break }
             var ahead = probe(direction: velocity / s, reach: s * h, world: world)
             if ahead == .free, let normal = sideBlock(h: h, world: world) { ahead = .blocked(normal: normal) }
+            if perch != nil, stay(at: ahead, going: velocity / s, pushing: pushing > 0.3 ? move / pushing : nil, h: h, world: world) { return }
+            // Off a box it climbs down all the same: slantways, when its side meets the edge
+            // first, or onto something lower that a hop wouldn't land on.
+            if case .blocked(let normal) = ahead, stance == .fours, pushing > 0.3, sinceLanding >= Body.landingPause,
+               let down = descent(direction: velocity / s, world: world), (down.exit * normal).sum() < 0 {
+                start(down)
+                return
+            }
+            // Coming at a ledge with some speed it springs before it's up against it.
+            if ahead == .free, stance == .fours, pushing > 0.3, s > 0.5 {
+                let early = Swift.min(s * Leap.anticipation.time, Leap.anticipation.most)
+                let further = probe(direction: velocity / s, reach: early, world: world)
+                if case .hop(let to, _) = further, to.z > position.z + Body.highestStep { ahead = further }
+            }
             if case .blocked = ahead {} else if let normal = tooSteep(direction: velocity / s, hop: ahead != .free, world: world) {
                 ahead = .blocked(normal: normal)
             }
@@ -352,7 +344,17 @@ public struct Body: Sendable {
             case .hop(let to, let top):
                 // Upright it doesn't hop: it stops at the ledge.
                 guard stance == .fours else { velocity = .zero; return }
-                startHop(to: to, over: top)
+                guard sinceLanding >= Body.landingPause else {
+                    // Just landed on something short: it takes up its speed over its hands
+                    // before going on, rather than stopping dead.
+                    // Not so far that its hands come off the edge.
+                    let hands = SIMD2(position.x, position.y) + velocity / s * 0.5
+                    if abs(world.ground(hands.x, hands.y, feet: position.z) - position.z) > Body.highestStep { velocity = .zero; return }
+                    velocity *= exp(-h / 0.06)
+                    moveHorizontally(by: velocity * h, world: world)
+                    return
+                }
+                startHop(to: to, over: top, world: world)
                 return
             case .blocked(let normal):
                 let into = (velocity * normal).sum()
@@ -360,6 +362,41 @@ public struct Body: Sendable {
             }
         }
         velocity = .zero
+    }
+
+    /// Keeps it on top of the box it's perched on, going along `way` with that `ahead` and
+    /// pushed along `push` (nil if it isn't): true if that would take it down over an edge, and
+    /// it stopped there instead.
+    mutating func stay(at ahead: Ahead, going way: SIMD2<Double>, pushing push: SIMD2<Double>?, h: Double, world: WalkerWorld) -> Bool {
+        let p = SIMD2(position.x, position.y)
+        guard let b = world.boxes.first(where: { $0.contains(p.x, p.y) && abs($0.top - position.z) < 0.02 }) else {
+            perch = nil
+            return false
+        }
+        var down = false
+        switch ahead {
+        case .free: break
+        case .hop(let to, _): down = to.z < position.z - Body.highestStep
+        case .blocked: down = [push, way].contains { $0.map { descent(direction: $0, world: world) != nil } ?? false }
+        }
+        if case .released(let leaning) = perch {
+            perch = .released(leaning: down && push != nil ? leaning + h : 0)
+            if down, push != nil, leaning >= Body.leanTime {
+                perch = nil
+                return false
+            }
+        }
+        guard down else { return false }
+        // Slowing down till its hands are by the edge, then no further.
+        let outward = b.side(from: p, along: way)?.outward ?? way
+        let hands = p + outward * 0.5
+        if (velocity * outward).sum() > 0, abs(world.ground(hands.x, hands.y, feet: position.z) - position.z) <= Body.highestStep {
+            velocity *= exp(-h / 0.06)
+            moveHorizontally(by: velocity * h, world: world)
+        } else {
+            velocity = .zero
+        }
+        return true
     }
 
     /// Scrambling's share of the walk's speed on a slope of `slope` degrees.
@@ -536,20 +573,27 @@ public struct Body: Sendable {
             return SIMD3(q.x, q.y, g)
         }
 
+        /// The faster it comes the further in it lands, if the ground goes on level past there.
+        func carried(from j: Int, _ least: Double) -> SIMD3<Double>? {
+            let extra = Swift.min(Swift.max((speed - Body.walkSpeed) * 0.2, 0), 0.6)
+            if extra > 0, let to = landing(from: j, beyond: least + extra), landing(from: j, beyond: least + extra + 0.3) != nil { return to }
+            return landing(from: j, beyond: least) ?? landing(from: j)
+        }
+
         if up {
-            if rise <= Body.highestHop, let to = landing(from: m) { return .hop(to: to, top: z + rise) }
+            if rise <= Body.highestHop, let to = carried(from: m, 0.5) { return .hop(to: to, top: z + rise) }
         } else {
             // A gap: the ground back within a step of this level within a metre.
             var j = m
             while j < farthest - 12, Double(j - k) * ds <= Body.widestGap {
                 if abs(at(j)) <= Body.highestStep && abs(at(j + 1) - at(j)) <= steep {
-                    if let to = landing(from: j) { return .hop(to: to, top: z + Swift.max(at(j), 0)) }
+                    if let to = carried(from: j, 0.5) { return .hop(to: to, top: z + Swift.max(at(j), 0)) }
                     break
                 }
                 j += 1
             }
-            if -rise <= Body.highestHop, let to = landing(from: m) { return .hop(to: to, top: z) }
-            // Off the top of a collider it could climb: dropped down from it.
+            if -rise <= Body.highestHop, let to = carried(from: m, 0.65) { return .hop(to: to, top: z) }
+            // Off the top of a collider it could climb: down it (`descent`), or dropped from it.
             // The collider blocks at the foot of its side (unlike a ledge a hop high), so it
             // lands with its whole footprint clear of it.
             if -rise <= Body.highestClimb, world.boxes.contains(where: { $0.contains(p.x, p.y) && abs($0.top - z) < 0.02 }),
@@ -625,27 +669,6 @@ public struct Body: Sendable {
         guard l > 1e-9 else { return -d }
         let unit = g / l
         return (unit * d).sum() < -0.05 ? unit : -d
-    }
-
-    mutating func startHop(to: SIMD3<Double>, over top: Double) {
-        let from = position
-        let run = SIMD2(to.x - from.x, to.y - from.y)
-        let distance = (run * run).sum().squareRoot()
-        let duration = Swift.min(Swift.max(0.4 + 0.08 * distance + 0.06 * abs(to.z - from.z), 0.4), 0.6)
-        // Up over the top of what it hops onto (with 10 cm to spare) by the arc's middle,
-        // and a little arc however it goes.
-        let lift = Swift.max(0.2, top + 0.1 - 0.5 * (from.z + to.z))
-        let crouch = Body.crouchTime.least + Body.crouchTime.perMetre * Swift.min(Swift.max(to.z - from.z, 0), Body.highestHop)
-        hop = Hop(from: from, to: to, duration: duration, lift: lift, crouch: crouch)
-        let fall = from.z - to.z
-        if fall > Body.highestHop + 1e-9 {
-            // Up a little (`dropLift`), then falling freely: as long as that takes.
-            let v = (2 * Body.gravity * Body.dropLift).squareRoot()
-            hop?.launch = v
-            hop?.duration = (v + (v * v + 2 * Body.gravity * fall).squareRoot()) / Body.gravity
-        }
-        state = .hopping
-        verticalSpeed = 0
     }
 
     // ---- Collisions ----

@@ -1,0 +1,68 @@
+import XCTest
+import simd
+@testable import Walker
+
+/// The cargo yard on the apron (s42), its colliders as the game builds them, round the
+/// container's centre: climbs onto the crates beside one another.
+final class YardTests: XCTestCase {
+    static let origin = SIMD2(21277.44, 17757.22), ground = 35.25
+    static let raw: [[Double]] = [
+        [21274.738257561847, 17754.514115724218, 0.5, 0.8660254037844387, 0.6000000238418579, 0.5, 35.23608941768213, 36.087398240313966],
+        [21275.104012583666, 17757.33745120978, 0.6946583704589973, 0.7193398003386512, 0.75, 0.6000000238418579, 35.24593743413711, 36.44593748182083],
+        [21277.440993471126, 17757.161325312583, 0.6156614753256582, 0.788010753606722, 3.0290000438690186, 1.218999981880188, 35.25116291225608, 37.84216299236472],
+        [21279.983666380518, 17760.009730914993, 0.6156614753256582, 0.788010753606722, 0.75, 0.6000000238418579, 35.26647758274321, 36.46647763042692],
+        [21279.983666380518, 17760.009730914993, 0.6560590289905072, 0.754709580222772, 0.75, 0.6000000238418579, 36.46647758274321, 37.666477630426925],
+        [21280.925628437766, 17761.21538736801, 0.6156614753256582, 0.788010753606722, 0.75, 0.6000000238418579, 35.27262756852937, 36.47262761621309],
+        [21281.657039660673, 17762.395191429285, 0.6156614753256582, 0.788010753606722, 0.6000000238418579, 0.5, 35.27817461453258, 36.12948343716442],
+    ]
+    static let boxes = raw.map { r in
+        ColliderBox(centre: SIMD2(r[0], r[1]) - origin, axis: SIMD2(r[2], r[3]), half: SIMD2(r[4], r[5]),
+                    bottom: r[6] - ground, top: r[7] - ground)
+    }
+    static let world = WalkerWorld(terrain: { _, _ in 0 }, boxes: boxes)
+
+    /// From the crate pushed against the container's long side up onto the container (a
+    /// 1.4 m climb that starts on the crate's top): the hands reach up and grip the
+    /// container's edge, also when that climb starts the moment the one onto the crate ends
+    /// (the game's frames can carry it straight from one into the other).
+    func testFromTheSideCrateTheHandsReachUpToTheContainersEdge() throws {
+        let skeleton = try Skeleton.robotMacaque()
+        let w = Self.world, crate = Self.boxes[1], container = Self.boxes[2]
+        // Walking at the crate's free side, away from the container, and on up.
+        let toward = SIMD2(crate.axis.y, -crate.axis.x)
+        let start = crate.centre - toward * 2.6
+        var b = Body(x: start.x, y: start.y, world: w)
+        b.heading = atan2(toward.x, toward.y)
+        var walk: [Body] = []
+        for _ in 0..<(8 * 60) {
+            b.update(move: toward, running: false, faceTravel: true, yaw: 0, dt: 1 / 60, world: w)
+            walk.append(b)
+        }
+        let onto = { (top: Double) in walk.filter { $0.climb.map { abs($0.top - top) < 0.02 } ?? false } }
+        let first = onto(crate.top), second = onto(container.top)
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertFalse(second.isEmpty)
+        // As walked, and with the frames between the climbs left out.
+        for (name, frames) in [("walked", Array(walk[..<walk.lastIndex { $0.climb != nil }!])), ("chained", first + second)] {
+            var gait: Gait?
+            var reaching = 0, gripped = 0, lowest = Double.infinity
+            for x in frames {
+                let feet = x.position.z
+                let ground = { (u: Double, v: Double) in w.ground(u, v, feet: feet) }
+                if gait == nil { gait = Gait(skeleton: skeleton, position: x.position, heading: x.heading, ground: ground) }
+                let pose = gait!.update(dt: 1 / 60, position: x.position, heading: x.heading, velocity: x.velocity,
+                                        ground: ground, air: x.air, climb: x.climb, leap: x.hop)
+                guard let c = x.climb, abs(c.top - container.top) < 0.02 else { continue }
+                if c.progress < 0.64 { lowest = Swift.min(lowest, pose.ball[2].z, pose.ball[3].z) }
+                if c.progress > 0.32, c.progress < 0.64 {
+                    reaching += 1
+                    if [2, 3].allSatisfy({ abs(pose.ball[$0].z - container.top) < 0.06 }) { gripped += 1 }
+                }
+            }
+            XCTAssertGreaterThan(reaching, 10, name)
+            XCTAssertGreaterThan(Double(gripped) / Double(Swift.max(reaching, 1)), 0.9, "\(name): hands on the edge")
+            // Never down below the crate's top it started on.
+            XCTAssertGreaterThan(lowest, crate.top - 0.05, name)
+        }
+    }
+}
