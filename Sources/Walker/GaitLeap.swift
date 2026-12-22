@@ -42,6 +42,9 @@ extension Gait {
     /// The walk's carriage fades out over this (s); a foot in mid-swing comes down in `settle`.
     private static let fade = 0.1
     private static let settle = 0.05
+    /// A hand on its way is kept about this far from its shoulder (m) or further, so the elbow
+    /// doesn't fold shut and whip open as it goes by.
+    private static let nearest = 0.3
     /// On a face head down: the sole turned to it, the toes (fingers) pointing down it.
     private static let downTheFace = SIMD3<Double>(-82, 0, 0) * degree
     /// Its toes gripping the edge, the heel up.
@@ -100,7 +103,7 @@ extension Gait {
             // Tucked under the chest, then reaching ahead and down for the landing.
             LeapMove(window: window, target: landingSpot(l, ahead: ahead, leap, ground: ground), posture: .zero,
                      midway: SIMD3(0, -15, -35) * d,
-                     past: (SIMD3(out(l), 0.35 + 0.06 * up, -0.374 - 0.10 * down), SIMD3(out(l), 0.302, -0.575 - 0.04 * down)))
+                     past: (SIMD3(out(l), 0.35 + 0.06 * up, -0.45 - 0.10 * down), SIMD3(out(l), 0.302, -0.575 - 0.04 * down)))
         }
         func foot(_ l: Int, _ window: ClosedRange<Double>, ahead: Double) -> LeapMove {
             // Trailing from the push, then folded up under the hips over the edge.
@@ -121,15 +124,18 @@ extension Gait {
         let first = 2 + trail, second = 2 + lead
         let top = leap.from.z, k = Leap.pace, off = leap.takeoff, end = leap.duration
         let x = { (l: Int) in self.skeleton.neutralBall[l].x }
-        func onFace(_ l: Int, _ deep: Double) -> SIMD3<Double> { SIMD3(1.1 * x(l), Self.wallStandoff, top - deep) }
+        // Under the body as it is by `t` (s), where it drifts sideways to a landing.
+        func onFace(_ l: Int, _ deep: Double, by t: Double) -> SIMD3<Double> {
+            SIMD3(1.1 * x(l) + leap.middle(at: t).x, Self.wallStandoff, top - deep)
+        }
         /// Over the edge and down onto the face.
         func reach(_ l: Int, _ a: Double, _ b: Double, _ deep: Double, out: Double, up: Double) -> LeapMove {
-            LeapMove(window: (a * k)...(b * k), target: onFace(l, deep), posture: Self.downTheFace, midway: SIMD3(-35, -20, -35) * d,
+            LeapMove(window: (a * k)...(b * k), target: onFace(l, deep, by: b * k), posture: Self.downTheFace, midway: SIMD3(-35, -20, -35) * d,
                      bent: (SIMD3(0, 0.10, up), SIMD3(0, out + 0.12, 0.22)))
         }
         /// A foot over the edge onto the face, turning on its toes.
         func over(_ l: Int, _ a: Double, _ b: Double, _ deep: Double) -> LeapMove {
-            LeapMove(window: (a * k)...(b * k), target: onFace(l, deep), posture: Self.downTheFace, midway: SIMD3(-45, 35, 40) * d,
+            LeapMove(window: (a * k)...(b * k), target: onFace(l, deep, by: b * k), posture: Self.downTheFace, midway: SIMD3(-45, 35, 40) * d,
                      bent: (SIMD3(0, 0.02, 0.22), SIMD3(0, 0.26, 0.12)))
         }
         /// A foot up to the edge.
@@ -148,7 +154,7 @@ extension Gait {
             let legs = (-0.19, -0.65, 0.04, -0.98)
             plan.moves[first] = [
                 reach(first, 0.03, 0.27, 0.42, out: 0.16, up: 0.16),
-                LeapMove(window: (0.48 * k)...(0.66 * k), target: onFace(first, 1.12), posture: Self.downTheFace,
+                LeapMove(window: (0.48 * k)...(0.66 * k), target: onFace(first, 1.12, by: 0.66 * k), posture: Self.downTheFace,
                          midway: SIMD3(-60, 0, -30) * d, bent: (SIMD3(0, 0.10, -0.12), SIMD3(0, 0.12, 0.16))),
                 land(first, (off + 0.02)...(end - 0.09), ahead: 0.04, armsReach),
             ]
@@ -166,7 +172,7 @@ extension Gait {
                                 midway: SIMD3(0, -15, -40) * d, bent: (SIMD3(0, 0.06, 0.14), SIMD3(0, -0.06, 0.12)))
             plan.moves[first] = [face ? reach(first, 0.03, 0.26, 0.40, out: 0.16, up: 0.16) : hold,
                                  land(first, (0.44 * k)...(end - 0.12), ahead: 0.04, armsReach)]
-            plan.moves[second] = [land(second, (0.24 * k)...(end - 0.06), ahead: 0.18, (0.38, -0.39, 0.60, -0.55))]
+            plan.moves[second] = [land(second, (0.18 * k)...(end - 0.06), ahead: 0.18, (0.25, -0.45, 0.40, -0.75))]
             plan.moves[trail] = [step(trail, 0.06, 0.24, back: 0.12), land(trail, (off - 0.15)...(end - 0.02), ahead: -0.12, legs)]
             plan.moves[lead] = [step(lead, 0.24, 0.40, back: 0.06), land(lead, (off - 0.066)...end, ahead: 0.05, legs)]
         }
@@ -180,10 +186,12 @@ extension Gait {
         func stretch(_ p: SIMD3<Double>, _ posture: SIMD3<Double>, at t: Double) -> Double {
             limbStretch(l, p, posture, from: leapJoint(l, leap, at: t))
         }
+        // A hop's push ends short of a straight leg, which would stop dead as it locks.
+        let hold = leap.kind == .hop ? 0.93 : Self.letGo
         for i in plan.moves[l].indices {
             var m = plan.moves[l][i]
             var lift = down
-            while lift < m.window.lowerBound, stretch(at, posture, at: lift) <= Self.letGo { lift += 0.005 }
+            while lift < m.window.lowerBound, stretch(at, posture, at: lift) <= hold { lift += 0.005 }
             lift = Swift.min(lift, m.window.lowerBound)
             var land = Swift.max(m.window.upperBound, lift + 0.05)
             let latest = i + 1 < plan.moves[l].count ? plan.moves[l][i + 1].window.lowerBound - 0.02 : leap.duration
@@ -248,6 +256,15 @@ extension Gait {
             if t <= m.window.lowerBound { break }
             let u = (t - m.window.lowerBound) / (m.window.upperBound - m.window.lowerBound)
             var q = along(m, from: at, ramp(u))
+            if l > 1 {
+                let shoulder = leapJoint(l, leap, at: t)
+                let off = q - shoulder
+                let reach = Swift.max((off * off).sum().squareRoot(), 1e-6)
+                if reach < 2 * Self.nearest {
+                    let kept = Self.nearest + reach * reach / (4 * Self.nearest)
+                    q += off / reach * (kept - reach) * ramp(u / 0.2) * ramp((1 - u) / 0.2)
+                }
+            }
             let w = leap.world(q)
             q.z = Swift.max(q.z, ground(w.x, w.y) + 0.01 * ramp(u / 0.1) * ramp((1 - u) / 0.1))
             let s = ramp(u / 0.5), r = ramp((u - 0.5) / 0.5)

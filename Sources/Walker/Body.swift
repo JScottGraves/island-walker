@@ -308,13 +308,13 @@ public struct Body: Sendable {
             let s = speed
             guard s > 1e-9 else { break }
             var ahead = probe(direction: velocity / s, reach: s * h, world: world)
-            if ahead == .free, let normal = sideBlock(h: h, world: world) {
-                // Slantways off a box its side meets the edge first: down it all the same.
-                if stance == .fours, pushing > 0.3, sinceLanding >= Body.landingPause, let down = descent(direction: velocity / s, world: world), (down.exit * normal).sum() < 0 {
-                    start(down)
-                    return
-                }
-                ahead = .blocked(normal: normal)
+            if ahead == .free, let normal = sideBlock(h: h, world: world) { ahead = .blocked(normal: normal) }
+            // Off a box it climbs down all the same: slantways, when its side meets the edge
+            // first, or onto something lower that a hop wouldn't land on.
+            if case .blocked(let normal) = ahead, stance == .fours, pushing > 0.3, sinceLanding >= Body.landingPause,
+               let down = descent(direction: velocity / s, world: world), (down.exit * normal).sum() < 0 {
+                start(down)
+                return
             }
             // Coming at a ledge with some speed it springs before it's up against it.
             if ahead == .free, stance == .fours, pushing > 0.3, s > 0.5 {
@@ -335,7 +335,17 @@ public struct Body: Sendable {
                 return
             case .hop(let to, let top):
                 // Upright it doesn't hop: it stops at the ledge.
-                guard stance == .fours, sinceLanding >= Body.landingPause else { velocity = .zero; return }
+                guard stance == .fours else { velocity = .zero; return }
+                guard sinceLanding >= Body.landingPause else {
+                    // Just landed on something short: it takes up its speed over its hands
+                    // before going on, rather than stopping dead.
+                    // Not so far that its hands come off the edge.
+                    let hands = SIMD2(position.x, position.y) + velocity / s * 0.5
+                    if abs(world.ground(hands.x, hands.y, feet: position.z) - position.z) > Body.highestStep { velocity = .zero; return }
+                    velocity *= exp(-h / 0.06)
+                    moveHorizontally(by: velocity * h, world: world)
+                    return
+                }
                 startHop(to: to, over: top, world: world)
                 return
             case .blocked(let normal):

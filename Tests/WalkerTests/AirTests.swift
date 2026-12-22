@@ -58,9 +58,9 @@ final class AirTests: XCTestCase {
         let frames = run(ledge(0.8), from: SIMD3(-1.5, 0, 0), move: SIMD2(1, 0), seconds: 3)
         let crouch = frames.filter { if case .crouch = $0.body.air { return true } else { return false } }
         XCTAssertFalse(crouch.isEmpty, "a crouch before take-off")
-        // Crouched, still moving: both hands and a hind foot down by the end of it (a foot in the
-        // air comes down; one left far behind may already be off), the hips lowered.
-        XCTAssertTrue(crouch.last!.pose.contact[2] && crouch.last!.pose.contact[3])
+        // Crouched, still moving: carried on a hand and a hind foot to the end of it (one already
+        // far behind, or in the air, goes on forward for the landing), the hips lowered.
+        XCTAssertTrue(crouch.last!.pose.contact[2] || crouch.last!.pose.contact[3])
         XCTAssertTrue(crouch.last!.pose.contact[0] || crouch.last!.pose.contact[1])
         XCTAssertLessThan(crouch.map(\.hips).min()!, rest - 0.05)
         // Pushing off: a hind foot on the ground after both hands have left it (the feet stand

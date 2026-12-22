@@ -35,6 +35,8 @@ public struct Leap: Sendable {
     let origin: SIMD2<Double>
     /// The keys: time and value. A descent's `y` and `z` are its middle's up to `takeoff`.
     let y, z, pitch, flex, look, sink: [(Double, Double)]
+    /// How far to its right a descent lands of where it left the top (m).
+    let aside: Double
     /// The velocity along the path at the start and at the take-off (m/s), and up at the
     /// take-off; a hop's share of a standing start (0 carried through at an even speed).
     let speed: (start: Double, takeoff: Double, up: Double)
@@ -60,6 +62,7 @@ public struct Leap: Sendable {
         self.from = from
         self.to = to
         self.heading = heading
+        aside = 0
         origin = SIMD2(from.x, from.y)
         let across = SIMD2(to.x - from.x, to.y - from.y)
         let distance = Swift.max((across * across).sum().squareRoot(), 1e-6)
@@ -116,6 +119,7 @@ public struct Leap: Sendable {
         let h = atan2(outward.x, outward.y)
         heading = h < 0 ? h + 2 * .pi : h
         origin = edge
+        aside = (SIMD2(to.x - edge.x, to.y - edge.y) * SIMD2(outward.y, -outward.x)).sum()
         run = .zero
         lift = 0
         standing = 0
@@ -179,12 +183,13 @@ public struct Leap: Sendable {
             let p = run / distance * along
             return SIMD3(p.x, p.y, from.z + Self.middle + (to.z - from.z) * s + 4 * lift * s * (1 - s))
         case .descent:
+            let along = t / duration, x = aside * along * along * (3 - 2 * along)
             if t < takeoff {
-                return SIMD3(0, Climb.monotone(y, t, slopes: (speed.start, speed.takeoff)), Climb.monotone(z, t, slopes: (0, speed.up)))
+                return SIMD3(x, Climb.monotone(y, t, slopes: (speed.start, speed.takeoff)), Climb.monotone(z, t, slopes: (0, speed.up)))
             }
             let u = t - takeoff
             let landed = to.z + Self.middle
-            return SIMD3(0, y[y.count - 1].1 + speed.takeoff * u,
+            return SIMD3(x, y[y.count - 1].1 + speed.takeoff * u,
                          Swift.max(z[z.count - 1].1 + speed.up * u - Body.gravity * u * u / 2, landed))
         }
     }
@@ -231,32 +236,43 @@ extension Body {
             guard (d * outward).sum() >= cos(Self.descentAngle) else { continue }
             let out = b.half[side] - q[side] * n[side]
             guard out > 0.2, out < 0.9 else { continue }
-            let edge = p + outward * out, other = 1 - side
-            guard abs(b.local(edge)[other]) <= b.half[other] - 0.3 else { continue }
-            func ground(_ y: Double) -> Double {
-                let g = edge + outward * y
+            let edge = p + outward * out, across = SIMD2(outward.y, -outward.x), other = 1 - side
+            func ground(_ x: Double, _ y: Double) -> Double {
+                let g = edge + outward * y + across * x
                 return world.ground(g.x, g.y, feet: z)
             }
-            let low = ground(0.6), fall = z - low
-            guard fall > Body.highestHop, fall <= Body.highestClimb + Body.highestStep else { continue }
-            // Level from the foot of the side to past where it lands; nearer in on something
-            // small (the hands then land closer under it).
-            let nearest = Body.radius + Body.halfSpine + 0.05
-            let to = [Leap.landing(fall), 0.85, nearest].lazy.compactMap { land -> SIMD3<Double>? in
-                guard stride(from: 0.1, through: land + 0.3, by: 0.1).allSatisfy({ abs(ground($0) - low) <= Body.highestStep }) else { return nil }
-                let at = edge + outward * land
+            // Level under its hands and feet where it lands, the box's side above its way there.
+            func landing(_ x: Double, _ land: Double?) -> SIMD3<Double>? {
+                guard abs(b.local(edge + across * x)[other]) <= b.half[other] - 0.3 else { return nil }
+                let low = ground(x, land ?? 1), fall = z - low
+                guard fall > Body.highestHop, fall <= Body.highestClimb + Body.highestStep else { return nil }
+                let y = land ?? Leap.landing(fall)
+                for side in [-0.25, 0, 0.25] {
+                    for ahead in stride(from: -0.4, through: 0.401, by: 0.1) where abs(ground(x + side, y + ahead) - low) > Body.highestStep { return nil }
+                }
+                for ahead in stride(from: 0.1, to: y - 0.4, by: 0.1) where ground(x, ahead) > low + Body.highestStep { return nil }
+                let at = edge + outward * y + across * x
                 guard world.depth(at.x, at.y) <= Body.deepestWading else { return nil }
                 var landed = self
-                landed.position = SIMD3(at.x, at.y, ground(land))
+                landed.position = SIMD3(at.x, at.y, low)
                 landed.heading = atan2(outward.x, outward.y)
                 return landed.overlaps(world: world) ? nil : landed.position
-            }.first
+            }
+            // As far out as it would, else nearer in on something small, else to one side.
+            let nearest = Body.radius + Body.halfSpine + 0.05
+            var to: SIMD3<Double>?
+            search: for x in [0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45] {
+                for land in [nil, 0.95, 0.85, 0.75, nearest] {
+                    to = landing(x, land)
+                    if to != nil { break search }
+                }
+            }
             guard let to else { continue }
             // A side to walk down as far as the hands and feet reach (this box's, or one under
             // it), or eaves over nothing.
             let inside = edge - outward * 0.1
             let face = [0.4, 0.8, 1.2].allSatisfy { deep in
-                z - deep < low + 0.1 || world.boxes.contains { $0.contains(inside.x, inside.y) && $0.bottom <= z - deep && $0.top >= z - deep }
+                z - deep < to.z + 0.1 || world.boxes.contains { $0.contains(inside.x, inside.y) && $0.bottom <= z - deep && $0.top >= z - deep }
             }
             return Leap(downFrom: position, to: to, edge: edge, outward: outward, face: face, speed: (velocity * outward).sum())
         }
