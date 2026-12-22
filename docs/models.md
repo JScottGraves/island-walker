@@ -56,7 +56,7 @@ structures.json: { kind, x, y, heading,         ▼
 | Normals | Exported as Blender has them: shade smooth, with sharp edges by angle, for round things. |
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
-| Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. |
+| Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. Each box is raised to the tallest drawn part inside its footprint, except parts inside another collider: a roof can have its own boxes, clear of the ground, over a walls' box (the pilot shack's eaves, climbed by the walker). |
 | Budget | A prop seen from the apron: a few thousand triangles. The Meshy avgas station is 12,164 (the procedural tank was 5,568); the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split), in six 2048² sheets. |
 
 ## Textures

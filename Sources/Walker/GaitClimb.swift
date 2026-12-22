@@ -19,6 +19,34 @@ extension Gait {
     static let wallStandoff = 0.1
     static let gripInset = 0.05
 
+    /// Limb `l`'s hip (shoulder) at progress `p` of `climb` (world): the trunk on the climb's
+    /// path, pitched about its middle.
+    func climbJoint(_ l: Int, _ climb: Climb, at p: Double) -> SIMD3<Double> {
+        let r = skeleton.pivots[skeleton.limbs[l].upper] - SIMD3(0, 0, Climb.middle)
+        let a = climb.pitch(at: p)
+        let y = r.y * cos(a) - r.z * sin(a), z = r.y * sin(a) + r.z * cos(a)
+        let c = climb.centre(at: p)
+        let xy = SIMD2(c.x, c.y) + climb.along * r.x + climb.inward * y
+        return SIMD3(xy.x, xy.y, c.z + z)
+    }
+
+    /// The first progress from `earliest` (up to `latest`) at which limb `l` reaches its foot
+    /// (hand) put at `contact`: its ankle (wrist) within `reachShare` of its length from the hip
+    /// (shoulder).
+    func climbReachable(_ l: Int, _ contact: SIMD3<Double>, _ climb: Climb, earliest: Double, latest: Double) -> Double {
+        let s = skeleton, limb = s.limbs[l]
+        let length = simd_distance(s.pivots[limb.upper], s.pivots[limb.lower]) + simd_distance(s.pivots[limb.lower], s.pivots[limb.end])
+        let o = s.pivots[limb.end] - s.neutralBall[l]
+        let xy = SIMD2(contact.x, contact.y) + climb.along * o.x + climb.inward * o.y
+        let end = SIMD3(xy.x, xy.y, contact.z + o.z)
+        var p = earliest
+        while p < latest, simd_distance(climbJoint(l, climb, at: p), end) > Self.reachShare * length { p += 0.01 }
+        return Swift.min(p, latest)
+    }
+
+    /// A limb reaches for a hold or a footing when it's within this share of its length.
+    static let reachShare = 0.95
+
     /// Each limb's moves on `climb`, from where its foot was when the climb began.
     func climbMoves(_ climb: Climb) -> [[ClimbMove]] {
         let s = skeleton
@@ -35,27 +63,47 @@ extension Gait {
             let side = s.neutralBall[l].x
             // The right limbs a little after the left.
             let lag = side < 0 ? 1.0 : 0.0
-            let stand = { () -> SIMD3<Double> in var p = end.world(s.neutralBall[l]); p.z = top; return p }()
+            let stand = { () -> SIMD3<Double> in var p = end.world(s.neutralBall[l]); p.z = climb.to.z; return p }()
             if hind {
+                // The wall they walk up: the face, or under eaves the wall in from it.
+                let foot = climb.face + climb.inward * climb.footing
                 func wall(_ z: Double) -> SIMD3<Double> {
-                    let xy = climb.face + climb.along * side - climb.inward * Self.wallStandoff
+                    let xy = foot + climb.along * side - climb.inward * Self.wallStandoff
                     return SIMD3(xy.x, xy.y, z)
                 }
-                let near = climb.face + climb.along * side - climb.inward * 0.42
+                let near = foot + climb.along * side - climb.inward * 0.42
                 let o = 0.06 * lag
                 let first = Swift.min(Swift.max(hipZ(0.44 + o) - 0.45, base + 0.2), top - 0.15)
                 let second = Swift.min(Swift.max(hipZ(0.66 + o) - 0.45, first + 0.1), top - 0.15)
-                var moves = [ClimbMove(window: (0.06 + o)...(0.2 + o), target: SIMD3(near.x, near.y, base))]
-                // Up the face only as high as it'll be useful (a low crate: once).
-                moves.append(ClimbMove(window: (0.32 + o)...(0.44 + o), target: wall(first)))
+                // In to the foot of the wall; springing for a high edge, the hips already too
+                // high to stand there, straight up onto the wall instead.
+                let ground = SIMD3(near.x, near.y, base)
+                var moves: [ClimbMove] = []
+                if climbReachable(l, ground, climb, earliest: 0.2 + o, latest: 0.21 + o) <= 0.2 + o {
+                    moves.append(ClimbMove(window: (0.06 + o)...(0.2 + o), target: ground))
+                    // Up the face only as high as it'll be useful (a low crate: once).
+                    moves.append(ClimbMove(window: (0.32 + o)...(0.44 + o), target: wall(first)))
+                } else {
+                    moves.append(ClimbMove(window: (0.12 + o)...(0.44 + o), target: wall(first), arc: 0.1))
+                }
                 if second < top - 0.2 { moves.append(ClimbMove(window: (0.54 + o)...(0.66 + o), target: wall(second))) }
                 moves.append(ClimbMove(window: (0.82 + o * 0.5)...(0.97 + o * 0.5), target: stand, arc: 0.08, overEdge: true))
                 return moves
             } else {
                 let o = 0.04 * lag
                 let g = climb.face + climb.along * (side * 0.9) + climb.inward * Self.gripInset
+                let grip = SIMD3(g.x, g.y, top)
+                // Up beside the face to clear the edge (`climbFoot`) no sooner than the arm
+                // reaches there, and onto the edge no sooner than it reaches that: on a high one
+                // the hand waits for the spring rather than curling over thin air.
+                let start = 0.05 + o, arc = 0.1
+                let besideXY = g - climb.inward * (Self.gripInset + 0.15)
+                let beside = SIMD3(besideXY.x, besideXY.y, top + arc)
+                let overTop = climbReachable(l, beside, climb, earliest: start, latest: 0.5)
+                let onEdge = climbReachable(l, grip, climb, earliest: start, latest: 0.5)
+                let finish = Swift.max(0.22 + o, onEdge, start + (overTop - start) / 0.6)
                 return [
-                    ClimbMove(window: (0.05 + o)...(0.22 + o), target: SIMD3(g.x, g.y, top), arc: 0.1, overEdge: true),
+                    ClimbMove(window: start...Swift.min(finish, 0.5), target: grip, arc: arc, overEdge: true),
                     ClimbMove(window: (0.78 + o)...(0.9 + o), target: stand, arc: 0.08),
                 ]
             }

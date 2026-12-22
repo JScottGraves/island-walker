@@ -281,7 +281,7 @@ enum ThirdPerson {
         // The cargo on the apron (Airstrip's cargo yard): `tp-climb-crate` 2.5 m from the step
         // crate's side and `tp-climb-container` from the container's, walking at them
         // (`--walk 1.6 --sequence`); `tp-climb-down` on the container's top, walking off its
-        // end beside the pallets.
+        // end beside the pallets; `tp-climb-across` from the crate beside it up onto it.
         if let structures = bundle?.structures() {
             func box(of s: Structure) -> ColliderBox? {
                 scene.boxes.min { hypot($0.centre.x - s.x, $0.centre.y - s.y) < hypot($1.centre.x - s.x, $1.centre.y - s.y) }
@@ -296,6 +296,20 @@ enum ThirdPerson {
             if let s = structures.first(where: { $0.properties["piece"] == "cargo-container" }), let b = box(of: s) {
                 let p = b.centre - b.axis * (b.half.x - 1.5)
                 cam("tp-climb-down", p.x, p.y, yaw: atan2(-b.axis.x, -b.axis.y), pitch: -0.1)
+                // `tp-climb-across` on the crate beside the container, facing it across the gap.
+                if let c = structures.first(where: { $0.properties["piece"] == "cargo-crate-side" }), let crate = box(of: c) {
+                    let side = SIMD2(b.axis.y, -b.axis.x)
+                    let toward = ((b.centre - crate.centre) * side).sum() > 0 ? side : -side
+                    cam("tp-climb-across", crate.centre.x, crate.centre.y, yaw: atan2(toward.x, toward.y), pitch: -0.1)
+                }
+            }
+            // The pilot shack's roof: `tp-climb-shack` 2.5 m out from its back wall (the low
+            // eaves) and `tp-climb-shack-front` from its front (the high ones), walking at it.
+            if let s = structures.first(where: { $0.kind == "pilot-shack" }) {
+                for (name, v) in [("tp-climb-shack", -1.0), ("tp-climb-shack-front", 1.0)] {
+                    let from = s.world(u: 0.3, v: v * 4.3), at = s.world(u: 0.3, v: 0)
+                    cam(name, from.x, from.y, yaw: atan2(at.x - from.x, at.y - from.y), pitch: 0)
+                }
             }
         }
 

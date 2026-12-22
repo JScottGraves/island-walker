@@ -14,9 +14,9 @@ import Foundation
 ///    up to 1 m, and blocks beyond (the body slides along it);
 ///  * a drop steeper than 70° is stepped down to 0.4 m and hopped down to 1 m; the body stops
 ///    at the edge of a deeper one, unless the ground comes back within 1 m (a gap, hopped across);
-///  * a structure's collider (a crate, a container) 1–2.7 m high is climbed: walking into its
-///    side it rears up, grabs the top edge, walks its hind feet up the face and pulls itself
-///    over (`Climb`); off the top of one it drops down to the ground (a long hop);
+///  * a structure's collider (a crate, a container, a shed's roof) 1–3 m high is climbed:
+///    walking into its side it rears up, grabs the top edge, walks its hind feet up the face
+///    and pulls itself over (`Climb`); off the top of one it drops down to the ground (a long hop);
 ///  * water slows it and stops it `deepestWading` deep. No swimming, no jump button.
 public struct Body: Sendable {
     public enum State: String, Sendable {
@@ -75,9 +75,9 @@ public struct Body: Sendable {
     public static let steepestSlope = 70.0
     public static let highestStep = 0.4
     public static let highestHop = 1.0
-    /// The highest collider it climbs (a 20 ft shipping container is 2.59 m), and how high
-    /// dropping off one it springs before it falls (m).
-    public static let highestClimb = 2.7
+    /// The highest collider it climbs (a 20 ft shipping container is 2.59 m, the pilot shack's
+    /// roof 2.9 m at its eaves), and how high dropping off one it springs before it falls (m).
+    public static let highestClimb = 3.0
     public static let dropLift = 0.1
     public static let widestGap = 1.0
     public static let deepestWading = 0.9

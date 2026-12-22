@@ -502,14 +502,20 @@ public struct StructureModel: Sendable {
             }
             if collider, lo.x <= hi.x { boxes.append(Collider(lo: lo, hi: hi)) }
         }
-        // Each collider as tall as the drawn parts standing in its footprint.
+        // Each collider as tall as the drawn parts standing in its footprint, but for parts
+        // inside another collider (a roof's own colliders over the walls' one, clear of the ground).
+        let modelled = boxes
+        func inside(_ p: SIMD3<Double>, _ b: Collider) -> Bool {
+            p.x > b.lo.x + 1e-6 && p.x < b.hi.x - 1e-6 && p.y > b.lo.y + 1e-6 && p.y < b.hi.y - 1e-6
+        }
         for k in boxes.indices {
-            let b = boxes[k]
             for v in mesh.vertices {
                 let p = SIMD3<Double>(v.position)
-                if p.x > b.lo.x + 1e-6, p.x < b.hi.x - 1e-6, p.y > b.lo.y + 1e-6, p.y < b.hi.y - 1e-6, p.z > boxes[k].hi.z {
-                    boxes[k].hi.z = p.z
+                guard p.z > boxes[k].hi.z, inside(p, modelled[k]) else { continue }
+                let held = modelled.indices.contains { j in
+                    j != k && inside(p, modelled[j]) && p.z >= modelled[j].lo.z - 1e-6 && p.z <= modelled[j].hi.z + 1e-6
                 }
+                if !held { boxes[k].hi.z = p.z }
             }
         }
     }

@@ -20,6 +20,9 @@ public struct Climb: Sendable {
     public var along: SIMD2<Double> { SIMD2(inward.y, -inward.x) }
     /// The collider's top (m).
     public let top: Double
+    /// How far in from the face the wall the hind feet walk up is (m): 0 for a box's own side,
+    /// more under a roof's overhang (the face is the eaves' edge, the wall behind it).
+    public let footing: Double
     /// How long the whole climb takes (s) and how far into it (s).
     public let duration: Double
     public internal(set) var elapsed = 0.0
@@ -36,6 +39,10 @@ public struct Climb: Sendable {
 
     /// The trunk's middle over the feet's centre (the pose turns the trunk about it).
     public static let middle = 0.85
+    /// Reared up at a high edge, the trunk's middle this far below it (m): the shoulders, 0.3 m
+    /// above the middle at the reach's pitch, are then ~0.6 m below the edge, the 0.83 m arms
+    /// reaching the grip with room to spare.
+    public static let reachBelow = 0.9
     /// Climb time: this, and this more a metre climbed (s).
     public static let time = (least: 0.9, perMetre: 0.4)
     /// Rearing up against the face: the trunk pitched this far (rad) for a 1 m climb, up to
@@ -47,12 +54,14 @@ public struct Climb: Sendable {
     /// its height (m) and the trunk's pitch (rad, nose up).
     let keys: [(s: Double, out: Double, z: Double, pitch: Double)]
 
-    public init(from: SIMD3<Double>, to: SIMD3<Double>, face: SIMD2<Double>, inward: SIMD2<Double>, top: Double) {
+    public init(from: SIMD3<Double>, to: SIMD3<Double>, face: SIMD2<Double>, inward: SIMD2<Double>, top: Double,
+                footing: Double = 0) {
         self.from = from
         self.to = to
         self.face = face
         self.inward = inward
         self.top = top
+        self.footing = footing
         let rise = top - from.z
         duration = Self.time.least + Self.time.perMetre * rise
         let out0 = ((face - SIMD2(from.x, from.y)) * inward).sum()
@@ -62,8 +71,9 @@ public struct Climb: Sendable {
         keys = [
             // Standing where it walked up to the face.
             (0, out0, from.z + m, 0),
-            // Reared up, hands on the edge (springing for a high one: shoulders ~1.15 m below it).
-            (0.24, Swift.min(0.32, out0), Swift.max(from.z + m + 0.05, top - 1.15), reach),
+            // Reared up, hands on the edge (springing for a high one: the middle `reachBelow`
+            // under it, the shoulders then within an arm's reach of the edge).
+            (0.24, Swift.min(0.32, out0), Swift.max(from.z + m + 0.05, top - Self.reachBelow), reach),
             // Pulled up, the chest at the edge.
             (0.62, Swift.min(0.26, out0), top - 0.12, reach - 6 * Double.pi / 180),
             // Rolling over the edge, the hips coming up over it.
@@ -121,36 +131,63 @@ extension Body {
     /// How far into a climb from the face its landing on the top is (m): the footprint's back
     /// end then just clear of the edge.
     static let climbLanding = 0.65
-    /// It climbs a face it comes at within this of square-on (rad) and within this of its front (m).
+    /// It climbs a face it comes at within this of square-on (rad) and within this of its front
+    /// (m); stood on another box's top, across a gap up to `climbAcross` from its front (the
+    /// edge stops it a little short of a box beside it).
     static let climbAngle = 50 * Double.pi / 180
     static let climbReach = 0.12
+    static let climbAcross = 0.4
+    /// A roof's eaves (a collider clear of the ground) are climbed over the wall under them, if
+    /// the wall's face is at most this far in from theirs (m).
+    static let deepestEaves = 0.6
     /// How far inside the top's edges the footprint's circles' centres must be to stand on it (m).
     static let climbFooting = 0.2
 
-    /// A climb up the side of a collider it is pushing into along `d`: one 1–2.7 m above its
-    /// feet, reaching down to them, met square-on enough within `climbReach` of its front,
-    /// whose top has room for the body where it would land. The nearest such; nil if none.
+    /// A climb up the side of a collider it is pushing into along `d`: one 1–3 m above its
+    /// feet, met square-on enough within `climbReach` of its front (`climbAcross` stood on a
+    /// box), whose top has room for the body where it would land. The collider reaches down to
+    /// the feet, or it is a roof clear of the ground over a wall (the eaves: the hands grab
+    /// their edge, the hind feet walk up the wall under them). The nearest such; nil if none.
     func climbStart(direction d: SIMD2<Double>, world: WalkerWorld) -> Climb? {
         let p = SIMD2(position.x, position.y), z = position.z
         let front = frontExtent(d)
-        var best: (t: Double, climb: Climb)?
-        for b in world.boxes {
-            let rise = b.top - z
-            guard rise > Body.highestHop + 1e-6, rise <= Body.highestClimb + 1e-6, b.bottom <= z + Body.highestStep else { continue }
-            // The ray along d in the box's frame: where it enters, through which side.
+        let onBox = world.boxes.contains { $0.contains(p.x, p.y) && abs($0.top - z) < 0.02 }
+        let reach = onBox ? Body.climbAcross : Body.climbReach
+        // Where the ray along d enters a box (from the centre), through which of its sides; nil
+        // if it misses.
+        func entry(_ b: ColliderBox) -> (t: Double, side: Int, dl: SIMD2<Double>)? {
             let q = b.local(p)
             let dl = SIMD2((d * b.axis).sum(), d.x * b.axis.y - d.y * b.axis.x)
             var enter = -Double.infinity, leave = Double.infinity, side = -1
             for i in 0..<2 {
                 if abs(dl[i]) < 1e-9 {
-                    if abs(q[i]) >= b.half[i] { enter = .infinity }
+                    if abs(q[i]) >= b.half[i] { return nil }
                     continue
                 }
                 let t1 = (-b.half[i] - q[i]) / dl[i], t2 = (b.half[i] - q[i]) / dl[i]
                 if Swift.min(t1, t2) > enter { enter = Swift.min(t1, t2); side = i }
                 leave = Swift.min(leave, Swift.max(t1, t2))
             }
-            guard side >= 0, enter <= leave, enter >= -0.05, enter <= front + Body.climbReach else { continue }
+            return side >= 0 && enter <= leave ? (enter, side, dl) : nil
+        }
+        var best: (t: Double, climb: Climb)?
+        for b in world.boxes {
+            let rise = b.top - z
+            guard rise > Body.highestHop + 1e-6, rise <= Body.highestClimb + 1e-6, let (enter, side, dl) = entry(b) else { continue }
+            // Down to the feet, or eaves: the wall it walks up the nearest collider under them
+            // that blocks the body, its face at most `deepestEaves` in.
+            var footing = 0.0
+            if b.bottom > z + Body.highestStep {
+                let walls = world.boxes.compactMap { w -> Double? in
+                    guard w != b, world.blocks(w, feet: z), w.top >= b.bottom - 0.5, w.top < b.top,
+                          let e = entry(w), e.t >= enter - 1e-6, e.t - enter <= Body.deepestEaves else { return nil }
+                    return e.t - enter
+                }
+                guard let wall = walls.min() else { continue }
+                footing = wall
+            }
+            // Its front up to the face (or under the eaves to the wall).
+            guard enter + footing >= -0.05, enter + footing <= front + reach else { continue }
             // Into the box square to that side (world).
             var n = SIMD2<Double>(0, 0)
             n[side] = dl[side] > 0 ? 1 : -1
@@ -162,26 +199,36 @@ extension Body {
             let face = p + inward * out
             let other = 1 - side
             guard abs(b.local(face)[other]) <= b.half[other] - 0.25 else { continue }
-            // The landing: `climbLanding` in, or the middle of a shallow top; the footprint's
-            // three circles over the top (nothing taller there), clear of whatever blocks.
-            let depth = 2 * b.half[side]
-            let inset = depth >= 2 * Body.climbLanding ? Body.climbLanding : depth / 2
-            let land = face + inward * inset
+            // Its edge open: no collider over it lower than the body is tall (the walls under a
+            // roof aren't climbed: the roof is).
+            let lip = face + inward * 0.05
+            guard !world.boxes.contains(where: { $0 != b && $0.contains(lip.x, lip.y) && $0.top > b.top + 1e-6
+                && $0.bottom < b.top + Body.height }) else { continue }
+            // The landing: `climbLanding` in (past the wall under eaves), else the middle of a
+            // shallow top. The footprint's three circles stood on it: each, and `climbFooting`
+            // round it on b's axes, over this top or another within a step of it (a roof
+            // stepped along its slope); a post's top has the centres on it but not the body.
             let spine = inward * Body.halfSpine
-            // Each circle's centre at least `climbFooting` inside the top's edges (a post's top
-            // has the centres on it but not the body).
-            let supported = [land - spine, land, land + spine].allSatisfy {
-                let q = b.local($0)
-                return abs(q.x) <= b.half.x - Body.climbFooting && abs(q.y) <= b.half.y - Body.climbFooting
-                    && abs(world.ground($0.x, $0.y, feet: b.top) - b.top) < 0.02
+            let k = Body.climbFooting
+            let around = [SIMD2<Double>(0, 0), b.axis * k, -b.axis * k, SIMD2(b.axis.y, -b.axis.x) * k, SIMD2(-b.axis.y, b.axis.x) * k]
+            func supported(_ land: SIMD2<Double>) -> Bool {
+                [land - spine, land, land + spine].allSatisfy { c in
+                    around.allSatisfy {
+                        let g = world.ground(c.x + $0.x, c.y + $0.y, feet: b.top)
+                        return abs(g - b.top) <= Body.highestStep
+                    }
+                }
             }
-            guard supported else { continue }
+            guard let land = [Body.climbLanding + footing, b.half[side]].lazy.map({ face + inward * $0 }).first(where: supported)
+            else { continue }
+            let landZ = world.ground(land.x, land.y, feet: b.top)
             var landed = self
-            landed.position = SIMD3(land.x, land.y, b.top)
+            landed.position = SIMD3(land.x, land.y, landZ)
             landed.heading = atan2(inward.x, inward.y)
             guard !landed.overlaps(world: world) else { continue }
             if best == nil || enter < best!.t {
-                best = (enter, Climb(from: position, to: SIMD3(land.x, land.y, b.top), face: face, inward: inward, top: b.top))
+                best = (enter, Climb(from: position, to: SIMD3(land.x, land.y, landZ), face: face, inward: inward, top: b.top,
+                                     footing: footing))
             }
         }
         return best?.climb

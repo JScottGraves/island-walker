@@ -2,7 +2,7 @@ import XCTest
 import simd
 @testable import Walker
 
-/// Climbing colliders 1–2.7 m high (crates, a shipping container) and dropping off them.
+/// Climbing colliders 1–3 m high (crates, a shipping container, a shed's roof) and dropping off them.
 final class ClimbTests: XCTestCase {
     static let dt = 1.0 / 120
 
@@ -62,7 +62,7 @@ final class ClimbTests: XCTestCase {
     }
 
     func testDoesntClimbBeyondItsReach() {
-        let w = world(box(top: 3))
+        let w = world(box(top: 3.2))
         var b = Body(x: -1.5, y: 0, world: w)
         let states = walk(&b, w, move: SIMD2(1, 0), seconds: 3)
         XCTAssertFalse(states.contains(.climbing))
@@ -99,6 +99,44 @@ final class ClimbTests: XCTestCase {
         XCTAssertEqual(b.position.z, 2.4, accuracy: 1e-6)
     }
 
+    func testClimbsFromACrateOntoAContainerBesideIt() {
+        // A crate (1.2 m) 0.2 m short of the container's side; stood on it, walking on at the
+        // container: across the gap and up (the crate's edge stops it short of the container).
+        let crate = ColliderBox(centre: SIMD2(0, 0), axis: SIMD2(1, 0), half: SIMD2(0.6, 0.75), bottom: 0, top: 1.2)
+        let container = ColliderBox(centre: SIMD2(0.8 + 1.219, 0), axis: SIMD2(1, 0), half: SIMD2(1.219, 3.029), bottom: 0, top: 2.591)
+        let w = world(crate, container)
+        var b = Body(x: -0.1, y: 0, world: w)
+        b.position.z = 1.2
+        b.heading = .pi / 2
+        let states = walk(&b, w, move: SIMD2(1, 0), seconds: 3)
+        XCTAssertTrue(states.contains(.climbing))
+        XCTAssertFalse(states.contains(.hopping))
+        XCTAssertEqual(b.position.z, 2.591, accuracy: 1e-6)
+    }
+
+    func testClimbsAShedRoofOverItsEaves() {
+        // Walls 3 m deep east of x = 0.5, 2.45 m high; over them a lean-to roof in four strips,
+        // its eaves 0.35 m out, 2.9 m at the front (west) falling 0.1 m a strip.
+        let walls = ColliderBox(centre: SIMD2(2, 0), axis: SIMD2(1, 0), half: SIMD2(1.5, 2.1), bottom: 0, top: 2.45)
+        let roof = (0..<4).map { k in
+            ColliderBox(centre: SIMD2(0.6 + 0.9 * Double(k), 0), axis: SIMD2(1, 0), half: SIMD2(0.45, 2.3),
+                        bottom: 2.6 - 0.1 * Double(k) - 0.3, top: 2.9 - 0.1 * Double(k))
+        }
+        let w = WalkerWorld(terrain: { _, _ in 0 }, boxes: [walls] + roof)
+        var b = Body(x: -1.5, y: 0, world: w)
+        var footing: Double?
+        var climbed = false
+        for _ in 0..<Int(6 / Self.dt) {
+            // Stopping once it's up.
+            if let c = b.climb { footing = c.footing; climbed = true } else if climbed { break }
+            b.update(move: SIMD2(1, 0), running: false, faceTravel: true, yaw: 0, dt: Self.dt, world: w)
+        }
+        // In under the eaves, its feet on the wall 0.35 m in from them; up on the roof.
+        XCTAssertEqual(try XCTUnwrap(footing), 0.35, accuracy: 1e-6)
+        XCTAssertGreaterThan(b.position.z, 2.75)
+        XCTAssertGreaterThan(b.position.x, 0.5)
+    }
+
     func testDropsOffTheTopOfAContainer() {
         let c = box(top: 2.59, length: 6.06, width: 2.44)
         let w = world(c)
@@ -125,7 +163,7 @@ final class ClimbTests: XCTestCase {
     /// pose finite, and the feet planted on the top once it's up.
     func testHandsGripTheEdgeWhileItPullsUp() throws {
         let skeleton = try Skeleton.robotMacaque()
-        for top in [1.2, 2.59] {
+        for top in [1.2, 2.59, 2.9] {
             let w = world(box(top: top, length: 3))
             var b = Body(x: -1.5, y: 0, world: w)
             var gait: Gait?
@@ -142,7 +180,8 @@ final class ClimbTests: XCTestCase {
                 let pose = gait!.update(dt: Self.dt, position: b.position, heading: b.heading, velocity: b.velocity,
                                         ground: ground, air: b.air, climb: b.climb)
                 for m in pose.parts { for c in 0..<4 { for r in 0..<4 { XCTAssertTrue(m[c][r].isFinite) } } }
-                if let c = b.climb, c.progress > 0.35, c.progress < 0.7 {
+                // (From the reach on: on a high edge the hands get there as the spring does.)
+                if let c = b.climb, c.progress > 0.3, c.progress < 0.7 {
                     frames += 1
                     // Both hands within 6 cm of the edge (in reach: not pulled off it by the arm).
                     if [2, 3].allSatisfy({ abs(pose.ball[$0].z - top) < 0.06 && abs(pose.ball[$0].x - 0.5) < 0.15 }) { gripped += 1 }
