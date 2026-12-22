@@ -244,9 +244,10 @@ extension Gait {
         }
     }
 
-    /// Where limb `l`'s foot is at `t`, its posture, and whether it's down.
+    /// Where limb `l`'s foot is at `t`, its posture, whether it's down, and how far through its
+    /// move it is.
     func leapFoot(_ l: Int, _ plan: LeapPlan, _ leap: Leap, at t: Double,
-                  ground: (Double, Double) -> Double) -> (at: SIMD3<Double>, posture: SIMD3<Double>, down: Bool) {
+                  ground: (Double, Double) -> Double) -> (at: SIMD3<Double>, posture: SIMD3<Double>, down: Bool, through: Double) {
         // One caught in mid-swing as it began comes down first.
         var at = plan.start[l], posture = plan.posture[l]
         let hanging = at.z - plan.base[l] > 0.002 && t < Self.settle
@@ -269,9 +270,9 @@ extension Gait {
             q.z = Swift.max(q.z, ground(w.x, w.y) + 0.01 * ramp(u / 0.1) * ramp((1 - u) / 0.1))
             let s = ramp(u / 0.5), r = ramp((u - 0.5) / 0.5)
             let mid = posture + (m.midway - posture) * s
-            return (q, mid + (m.posture - mid) * r, false)
+            return (q, mid + (m.posture - mid) * r, false, u)
         }
-        return (at, posture, !hanging)
+        return (at, posture, !hanging, 0)
     }
 
     // ---- The frame ----
@@ -293,7 +294,7 @@ extension Gait {
             var f = feet[l]
             f.contact = leap.world(foot.at)
             f.stance = foot.down
-            f.swing = foot.down ? 0 : 0.5
+            f.swing = foot.through
             f.early = nil
             f.scrabble = nil
             if foot.down { f.planted = f.contact }

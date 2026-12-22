@@ -43,7 +43,8 @@ public struct Clips: Sendable {
     public enum LoadError: Error { case missing(String), malformed(String) }
 
     /// Reads the clips' JSON ({"fps", "parts", "clips": {name: [frame: [part: 3×4 rows]]}}),
-    /// its parts matched to the skeleton's by name (any it lacks stay as modelled).
+    /// its parts matched to the skeleton's by name (any it lacks, the fingers and toes, ride
+    /// on the parts they hang from).
     public init(json: Data, skeleton: Skeleton) throws {
         struct File: Decodable {
             var fps: Double
@@ -52,6 +53,7 @@ public struct Clips: Sendable {
         }
         let file = try JSONDecoder().decode(File.self, from: json)
         let index = file.parts.map { skeleton.index($0) }
+        let given = Set(index.compactMap { $0 }), order = Standing.order(skeleton)
         var clips: [Name: Clip] = [:]
         for name in Name.allCases {
             guard let raw = file.clips[name.rawValue], raw.count >= 2 else { throw LoadError.missing(name.rawValue) }
@@ -62,6 +64,9 @@ public struct Clips: Sendable {
                     guard k < index.count, let i = index[k] else { continue }
                     parts[i] = simd_double4x4(rows: [SIMD4(m[0], m[1], m[2], m[3]), SIMD4(m[4], m[5], m[6], m[7]),
                                                      SIMD4(m[8], m[9], m[10], m[11]), SIMD4(0, 0, 0, 1)])
+                }
+                for i in order where !given.contains(i) {
+                    if let p = skeleton.parents[i] { parts[i] = parts[p] }
                 }
                 return parts
             }

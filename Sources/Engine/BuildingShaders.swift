@@ -857,7 +857,7 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
 // frame's camera, for its own motion vectors (it moves with the camera, so the camera's
 // motion alone would smear it). Shaded as a building (kWalker), its shadows traced
 // against its own triangles (walkerVisibility, WalkerShadowCaster).
-constant int kWalkerParts = 24;
+constant int kWalkerParts = 64;
 struct WalkerDraw {
     float4x4 now[kWalkerParts];     // each part, modelled → camera-relative, this frame
     float4x4 before[kWalkerParts];  // each part, modelled → last frame's camera-relative, last frame

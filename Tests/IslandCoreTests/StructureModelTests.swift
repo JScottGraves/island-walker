@@ -401,7 +401,10 @@ final class StructureModelTests: XCTestCase {
     /// pivot (node origin) at its joint and its parent the part it hangs from.
     func testRobotMacaqueParts() throws {
         let model = try StructureModel.named("robot-macaque")
-        XCTAssertEqual(model.parts.count, 21)
+        // 17 of the trunk, head and limbs, 11 finger and thumb bones a hand, 10 toe bones a foot.
+        XCTAssertEqual(model.parts.count, 17 + 2 * 11 + 2 * 10)
+        // The joints the hands' and feet's weight rolls over, nothing drawn on them.
+        XCTAssertEqual(Set(model.joints.map(\.name)), ["l_fingers", "r_fingers", "l_toes", "r_toes"])
         XCTAssertFalse(model.parts.contains { $0.name == "battery" }, "no battery pack for now")
         XCTAssertTrue(model.boxes.isEmpty)
         // Ranges tile the vertices.
@@ -424,7 +427,10 @@ final class StructureModelTests: XCTestCase {
         XCTAssertEqual(try part("l_thigh").parent, "pelvis")
         XCTAssertNil(try part("pelvis").parent)
         XCTAssertEqual(try part("head").parent, "neck")
-        XCTAssertEqual(try part("r_fingers").parent, "r_hand")
+        XCTAssertEqual(try part("r_index_1").parent, "r_hand")
+        XCTAssertEqual(try part("r_index_2").parent, "r_index_1")
+        XCTAssertEqual(try part("l_thumb_3").parent, "l_thumb_2")
+        XCTAssertEqual(try part("l_toe1_1").parent, "l_foot")
         // The lamps on its brow are lamp glass.
         let head = try part("head")
         XCTAssertTrue(model.mesh.vertices[head.vertices].contains { $0.material == .lamp })
@@ -457,28 +463,33 @@ final class StructureModelTests: XCTestCase {
             // Blender (x, y, z) is the structure's (u, −v, up).
             for (name, pivot, parent) in [("upper_arm", SIMD3<Float>(0.20 * s, -0.23, 0.966), "chest"),
                                           ("forearm", SIMD3<Float>(0.22 * s, -0.15, 0.54), side + "upper_arm"),
-                                          ("hand", SIMD3<Float>(0.21 * s, -0.25, 0.13), side + "forearm"),
-                                          ("fingers", SIMD3<Float>(0.215 * s, -0.375, 0.035), side + "hand")] {
+                                          ("hand", SIMD3<Float>(0.21 * s, -0.25, 0.13), side + "forearm")] {
                 let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
                 XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
                 XCTAssertEqual(part.parent, parent, part.name)
                 let vertices = model.mesh.vertices[part.vertices]
-                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" || name == "fingers" ? "arm" : "leg")", part.name)
+                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" ? "arm" : "leg")", part.name)
                 // Nothing below the ground in the rest pose.
                 XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
             }
-            // Palms down: the fingers curl towards the palm, so their tips reach lower than their
-            // knuckle end; and the thumb (the hand's widest reach sideways) is on the inner side.
-            let hand = try XCTUnwrap(model.parts.first { $0.name == side + "hand" })
-            let fingers = try XCTUnwrap(model.parts.first { $0.name == side + "fingers" })
-            let digits = model.mesh.vertices[fingers.vertices].sorted { $0.position.y < $1.position.y }   // −v is forward
-            let fifth = digits.count / 5
-            let tips = digits.prefix(fifth).map(\.position.z).min() ?? 0
-            let knuckles = digits.suffix(fifth).map(\.position.z).min() ?? 0
-            XCTAssertLessThan(tips, knuckles - 0.005, "\(side)fingers: palm down")
-            let inner = model.mesh.vertices[hand.vertices].map { $0.position.x * s }.min() ?? 0
-            let fingersInner = model.mesh.vertices[fingers.vertices].map { $0.position.x * s }.min() ?? 0
-            XCTAssertLessThan(inner, fingersInner - 0.03, "\(side)hand: thumb inside")
+            // It stands on its fingers: each one's far bone flat on the ground, the palm clear of
+            // it, sloping up from the knuckles to the wrist.
+            func vertices(_ name: String) throws -> ArraySlice<BuildingMesh.Vertex> {
+                let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
+                XCTAssertTexturedBy(model, model.mesh.vertices[part.vertices], "meshy_arm", part.name, share: 0.65)   // the rest is its joint's plain metal barrel
+                return model.mesh.vertices[part.vertices]
+            }
+            for finger in ["index", "middle", "ring", "little"] {
+                let knuckle = try XCTUnwrap(model.parts.first { $0.name == side + finger + "_1" })
+                XCTAssertGreaterThan(knuckle.pivot.z, 0.03, "\(side)\(finger): knuckle up")
+                XCTAssertLessThan(knuckle.pivot.z, 0.07, "\(side)\(finger): below the wrist")
+                XCTAssertEqual(try vertices(finger + "_2").map(\.position.z).min() ?? 1, 0, accuracy: 0.003, "\(side)\(finger) on the ground")
+            }
+            XCTAssertGreaterThan(try vertices("hand").map(\.position.z).min() ?? 0, 0.01, "\(side)hand: palm clear")
+            // The thumb is on the inner side.
+            let thumb = try vertices("thumb_3").map { $0.position.x * s }.max() ?? 1
+            let index = try vertices("index_2").map { $0.position.x * s }.min() ?? 0
+            XCTAssertLessThan(thumb, index, "\(side)hand: thumb inside")
         }
     }
 
@@ -500,30 +511,33 @@ final class StructureModelTests: XCTestCase {
         for (s, side) in [(Float(1), "l_"), (-1, "r_")] {
             for (name, pivot, parent) in [("thigh", SIMD3<Float>(0.16 * s, 0.26, 0.80), "pelvis"),
                                           ("shank", SIMD3<Float>(0.19 * s, 0.10, 0.46), side + "thigh"),
-                                          ("foot", SIMD3<Float>(0.18 * s, 0.34, 0.13), side + "shank"),
-                                          ("toes", SIMD3<Float>(0.185 * s, 0.21, 0.03), side + "foot")] {
+                                          ("foot", SIMD3<Float>(0.18 * s, 0.34, 0.13), side + "shank")] {
                 let part = try XCTUnwrap(model.parts.first { $0.name == side + name }, side + name)
                 XCTAssertLessThan(simd_distance(SIMD3<Float>(part.pivot), pivot), 1e-3, part.name)
                 XCTAssertEqual(part.parent, parent, part.name)
                 let vertices = model.mesh.vertices[part.vertices]
-                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" || name == "fingers" ? "arm" : "leg")", part.name)
+                XCTAssertTexturedBy(model, vertices, "meshy_\(name.contains("arm") || name == "hand" ? "arm" : "leg")", part.name)
                 XCTAssertGreaterThan(vertices.map(\.position.z).min() ?? -1, -0.005, part.name)
             }
             let foot = try XCTUnwrap(model.parts.first { $0.name == side + "foot" })
             let sole = model.mesh.vertices[foot.vertices].filter { $0.position.z < 0.012 }
             XCTAssertGreaterThan(sole.count, 30, "\(side)foot: flat sole")
             XCTAssertGreaterThan(sole.filter { $0.normal.z < -0.7 }.count, sole.count / 3, "\(side)foot: sole faces down")
-            // The toes are cut at the walker's toe joint, so they bend where they join the foot:
-            // nothing of the toes behind the pivot, nothing of the foot far ahead of it.
-            let toePart = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
-            let toePivot = Float(toePart.pivot.y)
-            XCTAssertLessThan(model.mesh.vertices[toePart.vertices].map(\.position.y).max() ?? 1, toePivot + 0.005, "\(side)toes behind joint")
-            XCTAssertGreaterThan(model.mesh.vertices[foot.vertices].map(\.position.y).min() ?? -1, toePivot - 0.005, "\(side)foot ahead of toe joint")
-            // The big toe reaches furthest to the inside.
-            let toes = try XCTUnwrap(model.parts.first { $0.name == side + "toes" })
-            let xs = model.mesh.vertices[toes.vertices].map { $0.position.x * s }
-            let mid = Float(toes.pivot.x) * s
-            XCTAssertGreaterThan(mid - (xs.min() ?? mid), (xs.max() ?? mid) - mid, "\(side)toes: big toe inside")
+            // Each toe reaches ahead of its root, its tip on the ground; the big toe (the first)
+            // furthest to the inside.
+            var inmost: [Float] = []
+            for toe in 1...5 {
+                let root = try XCTUnwrap(model.parts.first { $0.name == "\(side)toe\(toe)_1" })
+                let tip = try XCTUnwrap(model.parts.first { $0.name == "\(side)toe\(toe)_2" })
+                XCTAssertEqual(root.parent, side + "foot")
+                XCTAssertEqual(tip.parent, root.name)
+                let vertices = model.mesh.vertices[tip.vertices]
+                XCTAssertTexturedBy(model, vertices, "meshy_leg", tip.name, share: 0.7)
+                XCTAssertEqual(vertices.map(\.position.z).min() ?? 1, 0.002, accuracy: 0.004, "\(tip.name) on the ground")
+                XCTAssertLessThan(tip.pivot.y, root.pivot.y, "\(tip.name) ahead")
+                inmost.append(vertices.map { $0.position.x * s }.min() ?? 0)
+            }
+            XCTAssertEqual(inmost.min(), inmost.first, "\(side)foot: big toe inside")
         }
     }
 
@@ -546,9 +560,9 @@ final class StructureModelTests: XCTestCase {
 /// A part drawn from its Meshy group's textures (models/meshy_textures.py): nearly all of its
 /// vertices textured by the set named `set`, which reads base colour, normal and metal-rough maps.
 func XCTAssertTexturedBy(_ model: StructureModel, _ vertices: ArraySlice<BuildingMesh.Vertex>, _ set: String,
-                         _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+                         _ name: String, share: Double = 0.9, file: StaticString = #filePath, line: UInt = #line) {
     let textured = vertices.filter { $0.material == .textured }
-    XCTAssertGreaterThan(Double(textured.count) / Double(max(vertices.count, 1)), 0.9, "\(name): textured", file: file, line: line)
+    XCTAssertGreaterThan(Double(textured.count) / Double(max(vertices.count, 1)), share, "\(name): textured", file: file, line: line)
     let sets = Set(textured.map(\.textureSet))
     XCTAssertEqual(sets.map { model.textureSets[$0].name }, [set], name, file: file, line: line)
     if let k = sets.first {

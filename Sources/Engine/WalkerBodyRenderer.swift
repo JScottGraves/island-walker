@@ -59,7 +59,7 @@ public struct WalkerBodyPose: Sendable, Equatable {
 /// antialiasing; its shadows are traced against its parts' own triangles (WalkerShadowCaster).
 final class WalkerBodyRenderer {
     /// The most parts drawn (kWalkerParts in MSL).
-    static let maxParts = 24
+    static let maxParts = 64
 
     /// WalkerDraw in MSL: each part's matrix from its modelled place to camera-relative space,
     /// this frame and last frame (to last frame's camera); opacity, whether last frame is
@@ -217,6 +217,9 @@ final class WalkerBodyRenderer {
     let shadeDepthState: MTLDepthStencilState
     let textures: ModelTextures
     var matrices = Matrices()
+    /// This frame's WalkerDraw (8 KB, too big to set as bytes), a buffer of its own each frame:
+    /// a snapshot encodes dozens before any runs, and the command buffer keeps each till it has.
+    private var drawBuffer: MTLBuffer?
 
     init(device: MTLDevice, queue: MTLCommandQueue, library: MTLLibrary, constants: MTLFunctionConstantValues, colorFormat: MTLPixelFormat,
          depthFormat: MTLPixelFormat, rayTraced: Bool, motion: Bool) throws {
@@ -249,34 +252,37 @@ final class WalkerBodyRenderer {
     }
 
     func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool) -> Draw {
-        matrices.draw(pose: pose, eye: eye, historyValid: historyValid)
+        let draw = matrices.draw(pose: pose, eye: eye, historyValid: historyValid)
+        let bytes = draw.bytes
+        drawBuffer = vertices.device.makeBuffer(bytes: bytes, length: bytes.count * MemoryLayout<SIMD4<Float>>.stride,
+                                                options: .storageModeShared)
+        drawBuffer?.label = "walker draw"
+        return draw
     }
 
     /// Last in the depth prepass but for the sea (same uniforms bound): solid, it writes its
     /// own motion into `motion`; fading, dithered, the camera's motion stands in.
     func drawPrepass(_ enc: MTLRenderCommandEncoder, draw: Draw, motion: MTLTexture?) {
-        let bytes = draw.bytes
+        guard let drawBuffer else { return }
         let solid = draw.info.x >= 0.999 && motion != nil
         enc.setRenderPipelineState(solid ? solidPrepass : fadePrepass)
         enc.setVertexBuffer(vertices, offset: 0, index: 2)
-        bytes.withUnsafeBytes {
-            enc.setVertexBytes($0.baseAddress!, length: $0.count, index: 15)
-            enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 15)
-        }
+        enc.setVertexBuffer(drawBuffer, offset: 0, index: 15)
+        enc.setFragmentBuffer(drawBuffer, offset: 0, index: 15)
         if solid, let motion { enc.setFragmentTexture(motion, index: 10) }
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount)
     }
 
     /// In the shading pass after the buildings (their textures and structure map still bound).
     func drawShading(_ enc: MTLRenderCommandEncoder, draw: Draw, skyVisibility: MTLTexture, horizons: MTLTexture) {
-        let bytes = draw.bytes
+        guard let drawBuffer else { return }
         enc.setRenderPipelineState(shadePipeline)
         enc.setDepthStencilState(shadeDepthState)
         enc.setFragmentTexture(skyVisibility, index: 8)
         enc.setFragmentTexture(horizons, index: 9)
         textures.bind(enc)
         enc.setVertexBuffer(vertices, offset: 0, index: 2)
-        bytes.withUnsafeBytes { enc.setVertexBytes($0.baseAddress!, length: $0.count, index: 15) }
+        enc.setVertexBuffer(drawBuffer, offset: 0, index: 15)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount)
     }
 }

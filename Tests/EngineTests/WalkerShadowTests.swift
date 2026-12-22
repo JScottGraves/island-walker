@@ -49,7 +49,8 @@ final class WalkerShadowTests: XCTestCase {
     func testMeshIsTheRobotMacaque() throws {
         let mesh = WalkerBodyRenderer.mesh()
         let parts = WalkerBodyRenderer.partCount
-        XCTAssertEqual(parts, 21)
+        XCTAssertEqual(parts, 59)
+        XCTAssertLessThanOrEqual(parts, WalkerBodyRenderer.maxParts)
         XCTAssertGreaterThan(mesh.count, 18_000 * 3)
         XCTAssertTrue(mesh.allSatisfy { Int($0.pattern.w) >= 0 && Int($0.pattern.w) < parts })
         let materials = Set(mesh.map { Int($0.position.w) })
@@ -241,9 +242,9 @@ final class WalkerShadowTests: XCTestCase {
         var gaps = 0, lit = 0
         for (_, pose) in try Self.poses(heading: 0) {
             let parts = Self.partTriangles(pose)
-            let legs = ["thigh", "shank", "foot", "toes"]
+            let legs = ["thigh", "shank", "foot", "_toe"]
             let names = WalkerBodyRenderer.model.names
-            let legTriangles = parts.indices.filter { k in legs.contains { names[k].hasSuffix($0) } }.flatMap { parts[$0] }
+            let legTriangles = parts.indices.filter { k in legs.contains { names[k].contains($0) } }.flatMap { parts[$0] }
             let all = parts.flatMap { $0 }
             let d = Self.sun(azimuth: 180, elevation: 35)
             let gpu = try probe.run(pose, sun: d, side: side, cell: cell)
@@ -274,8 +275,10 @@ final class WalkerShadowTests: XCTestCase {
         let names = WalkerBodyRenderer.model.names
         for (_, pose) in try Self.poses(heading: 30 * .pi / 180) {
             let parts = Self.partTriangles(pose)
-            let fingers = parts.indices.filter { names[$0].hasSuffix("fingers") }.flatMap { parts[$0] }
-            let rest = parts.indices.filter { !names[$0].hasSuffix("fingers") }.flatMap { parts[$0] }
+            let digits = ["thumb", "index", "middle", "ring", "little"]
+            let isFinger = { (k: Int) in digits.contains { names[k].contains($0) } }
+            let fingers = parts.indices.filter(isFinger).flatMap { parts[$0] }
+            let rest = parts.indices.filter { !isFinger($0) }.flatMap { parts[$0] }
             for (azimuth, elevation) in [(90.0, 45.0), (270.0, 45.0), (180.0, 70.0)] {
                 let d = Self.sun(azimuth: azimuth, elevation: elevation)
                 let gpu = try probe.run(pose, sun: d, side: side, cell: cell)

@@ -67,12 +67,14 @@ final class WalkerScene {
 
 /// The body's limbs, stepped with it (Walker's Gait: the robot macaque's walk and gallop from
 /// the measured macaque gaits), its feet on the ground it stands on; standing up (Q), the
-/// clips made in Blender played over the gait (Walker's Standing).
+/// clips made in Blender played over the gait (Walker's Standing); and its fingers and toes
+/// bent to what they touch (Walker's Digits).
 struct BodyAnimator {
     static let skeleton = try? Skeleton.robotMacaque()
     static let clips = skeleton.flatMap { try? Clips.robotMacaque(skeleton: $0) }
     private var gait: Gait?
     private var standing = BodyAnimator.clips.map { Standing(skeleton: BodyAnimator.skeleton!, clips: $0) }
+    private var digits = BodyAnimator.skeleton.map { Digits(skeleton: $0) }
     private var last: SIMD3<Double>?
     /// First person's eye in the body frame (in the head, as it stands), for ChaseCamera.
     var eye: SIMD3<Double>? { standing?.eye }
@@ -85,11 +87,14 @@ struct BodyAnimator {
         // Set down afresh where it starts, or when it has jumped (a teleport, a new view).
         if gait == nil || last.map({ simd_distance($0, body.position) > 3 }) ?? true {
             gait = Gait(skeleton: skeleton, position: body.position, heading: body.heading, ground: ground)
+            digits = Digits(skeleton: skeleton)
         }
         last = body.position
         let g = gait!.update(dt: dt, position: body.position, heading: body.heading, velocity: body.velocity, ground: ground,
                              sliding: body.state == .sliding ? 1 : 0, air: body.air, climb: body.climb, leap: body.hop)
-        let parts = standing?.update(dt: dt, body: body, gait: g.parts, ground: ground) ?? g.parts
+        var parts = standing?.update(dt: dt, body: body, gait: g.parts, ground: ground) ?? g.parts
+        parts = digits?.update(dt: dt, parts: parts, holds: Digits.holds(g, upright: standing?.weight ?? 0), position: body.position,
+                               heading: body.heading, solid: world.solid(feet: feet)) ?? parts
         return WalkerBodyPose(position: body.position, heading: body.heading, opacity: opacity, parts: parts)
     }
 }

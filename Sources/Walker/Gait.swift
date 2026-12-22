@@ -4,28 +4,33 @@ import IslandCore
 
 /// The robot macaque's skeleton: its parts as modelled (models/robot_macaque.py), each
 /// turning about its joint (the part's origin), in the body frame (x right, y forward, z up,
-/// the feet's centre on the ground at the origin), and which part each hangs from.
+/// the feet's centre on the ground at the origin), and which part each hangs from. After them
+/// its undrawn joints (the balls of the hands and feet), posed the same way.
 public struct Skeleton: Sendable {
     public let names: [String]
     /// Each part's joint, body frame, in the modelled stance.
     public let pivots: [SIMD3<Double>]
     public let parents: [Int?]
     /// For each limb (Gait.Limb order): the girdle it hangs from (pelvis or chest) and its
-    /// segments root to tip (thigh, shank, foot, toes; upper arm, forearm, hand, fingers).
+    /// segments root to tip (thigh, shank, foot; upper arm, forearm, hand), and the joint its
+    /// weight rolls over as the heel or palm lifts (toes, fingers), its digits' own bones apart.
     let limbs: [(girdle: Int, upper: Int, lower: Int, end: Int, digits: Int)]
     let pelvis: Int, abdomen: Int, chest: Int, neck: Int, head: Int
+    /// Each limb's fingers and thumb, or toes (Digits).
+    let digits: [[Digit]]
     /// Where each foot or hand meets the ground in the modelled stance: under the ball of the
-    /// foot (the toes' joint) or the knuckles (the fingers' joint), on the ground (z = 0).
+    /// foot (the toes' joint) or the middle of the fingers (the fingers' joint), on the ground (z = 0).
     public let neutralBall: [SIMD3<Double>]
 
     public enum Missing: Error { case part(String) }
 
     /// The model's parts (StructureModel's (u, v, up) is the body frame's (x, −y, z)).
     public init(model: StructureModel) throws {
-        names = model.parts.map(\.name)
-        pivots = model.parts.map { SIMD3($0.pivot.x, -$0.pivot.y, $0.pivot.z) }
+        let nodes = model.parts + model.joints
+        names = nodes.map(\.name)
+        pivots = nodes.map { SIMD3($0.pivot.x, -$0.pivot.y, $0.pivot.z) }
         let index = Dictionary(names.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        parents = model.parts.map { $0.parent.flatMap { index[$0] } }
+        parents = nodes.map { $0.parent.flatMap { index[$0] } }
         func i(_ name: String) throws -> Int {
             guard let k = index[name] else { throw Missing.part(name) }
             return k
@@ -42,6 +47,7 @@ public struct Skeleton: Sendable {
         }
         let pivots = self.pivots
         neutralBall = limbs.map { SIMD3(pivots[$0.digits].x, pivots[$0.digits].y, 0) }
+        digits = Self.digits(of: model, pivots: pivots, index: index, ends: limbs.map { ($0.end, $0.digits) })
     }
 
     public static func robotMacaque() throws -> Skeleton {
@@ -250,6 +256,8 @@ public struct Gait: Sendable {
         public var parts: [simd_double4x4]
         public var contact: [Bool]
         public var ball: [SIMD3<Double>]
+        /// How far through its swing each foot is (0 on the ground … 1 coming down).
+        public var swing = [0.0, 0.0, 0.0, 0.0]
         /// How far the body was lowered at each limb's girdle to reach planted feet (m).
         var drop = [0.0, 0.0, 0.0, 0.0]
         /// Each foot's heel lift and digits' curl (rad), as posed.
@@ -812,6 +820,25 @@ public struct Gait: Sendable {
         return rotation(axis: axis / s, angle: atan2(s, simd_dot(z, n)))
     }
 
+    /// Where a foot's arch and heel are behind its ball, and how wide its sole is (m).
+    static let sole = (arch: 0.09, heel: 0.18, width: 0.10)
+
+    /// The way up from a foot's sole (world), its ball on the ground at `c`: as steep as it can
+    /// lie with neither heel nor arch in the ground. Nil over an edge.
+    func soleTilt(at c: SIMD3<Double>, frame: Frame, ground: (Double, Double) -> Double) -> SIMD3<Double>? {
+        let f = frame.forward, r = frame.right, here = ground(c.x, c.y)
+        func height(_ back: Double, _ side: Double) -> Double {
+            ground(c.x - f.x * back + r.x * side, c.y - f.y * back + r.y * side)
+        }
+        let arch = height(Self.sole.arch, 0), heel = height(Self.sole.heel, 0)
+        let left = height(Self.sole.arch, -Self.sole.width / 2), right = height(Self.sole.arch, Self.sole.width / 2)
+        guard abs(here - arch) < 2 * Self.sole.arch, abs(arch - heel) < 2 * Self.sole.arch,
+              abs(right - left) < 2 * Self.sole.width else { return nil }
+        let along = Swift.min((here - arch) / Self.sole.arch, (here - heel) / Self.sole.heel)
+        let across = (right - left) / Self.sole.width
+        return SIMD3(0, 0, 1) - f * along - r * across
+    }
+
     func pose(frame: Frame, ground: (Double, Double) -> Double, lift: Double, pitch: Double, roll: Double,
               flex: Double, drop held: [Double]?, headUp: Double = 0, airborne: Bool = false, fitReach: Bool = true,
               climbing: ClimbPose? = nil) -> Pose {
@@ -849,9 +876,13 @@ public struct Gait: Sendable {
             let here = ground(c.x, c.y)
             let gx = slope(ground(c.x + e, c.y), here, ground(c.x - e, c.y))
             let gy = slope(ground(c.x, c.y + e), here, ground(c.x, c.y - e))
+            var rise = SIMD3(-gx, -gy, 1)
+            // A foot's sole reaches back from its ball: it lies on the ground under its heel and
+            // its arch too, level across them (unless it's over an edge there).
+            if hind, let sole = soleTilt(at: c, frame: frame, ground: ground) { rise = sole }
             // (In the air a foot isn't laid to the ground: a ledge's edge under it would twist it.)
             let normal = airborne && !foot.stance ? SIMD3<Double>(0, 0, 1)
-                : simd_normalize(frame.bodyDirection(simd_normalize(SIMD3(-gx, -gy, 1))))
+                : simd_normalize(frame.bodyDirection(simd_normalize(rise)))
             // Heel (palm) lift: late in stance it peels up about the ball; in swing it starts
             // lifted and flattens out, the toes (fingers) curled.
             let lift = (hind ? 32.0 : 26.0) * Double.pi / 180 * (1 + 0.4 * timing.gallop)
@@ -1024,13 +1055,14 @@ public struct Gait: Sendable {
             put(limb.digits, digits)
             ball[l] = frame.world(Self.apply(digits, restContact))
         }
-        // Anything else (the battery pack, when the model has one) rides on its parent.
+        // Anything else (the fingers and toes, till Digits bends them) rides on its parent.
         for i in s.names.indices where !set[i] {
             var p = s.parents[i]
             while let q = p, !set[q] { p = s.parents[q] }
             if let q = p { parts[i] = parts[q] }
         }
         let contact = feet.map { f in slideMix > 0.5 ? (f.scrabble ?? 0) < 0.5 : f.stance }
-        return Pose(parts: parts, contact: contact, ball: ball, drop: applied, posture: postures, bend: bends)
+        let swing = feet.map { f in slideMix > 0.5 ? Swift.max((f.scrabble ?? 0) * 2 - 1, 0) : f.stance ? 0 : f.swing }
+        return Pose(parts: parts, contact: contact, ball: ball, swing: swing, drop: applied, posture: postures, bend: bends)
     }
 }

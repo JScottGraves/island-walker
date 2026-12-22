@@ -38,17 +38,18 @@ extension Gait {
     }
 
     private static let degree = Double.pi / 180
-    /// The toes this far out from the wall standing on it (m).
-    static let wallStandoff = 0.045
+    /// The hands and feet this far out from a wall going head first down it, and the ball of a
+    /// foot stepping up it, near enough for its toes to grip (m).
+    static let wallStandoff = 0.045, soleStandoff = 0.012
     /// Standing on the wall: the sole turned up to face it, the heel off it.
-    private static let onWall = SIMD3<Double>(62, 8, 30) * degree
+    private static let onWall = SIMD3<Double>(74, 8, 30) * degree
     /// Hanging from the edge: the wrist below the fingers hooked over it; and pressing down on
     /// it once the shoulder's over the hand.
     private static let hanging = SIMD3<Double>(0, -50, -50) * degree
     private static let pressing = SIMD3<Double>(0, 8, 8) * degree
     /// A planted hand or foot lets go when the limb is stretched this far (share of its
     /// length), and takes hold only within `takeReach`.
-    static let letGo = 1.0
+    static let letGo = 0.99
     static let takeReach = 0.985
     /// The knees and elbows swing round no faster than this (rad/s).
     static let bendSpeed = 900 * degree
@@ -127,7 +128,7 @@ extension Gait {
         // The hand across from the leading foot goes first.
         let first = 2 + trail, second = 2 + lead
         let top = climb.top, x = { (l: Int) in s.neutralBall[l].x }
-        func wall(_ l: Int, _ z: Double) -> SIMD3<Double> { SIMD3(x(l) * 1.25, climb.footing - Self.wallStandoff, z) }
+        func wall(_ l: Int, _ z: Double) -> SIMD3<Double> { SIMD3(x(l) * 1.25, climb.footing - Self.soleStandoff, z) }
         func edge(_ l: Int, _ wide: Double, _ inset: Double) -> SIMD3<Double> { SIMD3(x(l) * wide, inset, climb.surface(in: inset)) }
         // On the top, `ahead` of where the foot stands at rest once it's there: spaced as the
         // walk it falls into has them (`endClimb`).
@@ -201,8 +202,9 @@ extension Gait {
         return mix(posture, Self.pressing, ramp((over + 0.35) / 0.7))
     }
 
-    /// Where limb `l`'s foot is at progress `p` (climb frame), its posture, and whether it's down.
-    func climbFoot(_ l: Int, _ plan: ClimbPlan, _ climb: Climb, at p: Double) -> (at: SIMD3<Double>, posture: SIMD3<Double>, down: Bool) {
+    /// Where limb `l`'s foot is at progress `p` (climb frame), its posture, whether it's down, and
+    /// how far through its move it is.
+    func climbFoot(_ l: Int, _ plan: ClimbPlan, _ climb: Climb, at p: Double) -> (at: SIMD3<Double>, posture: SIMD3<Double>, down: Bool, through: Double) {
         // One caught in mid-swing as the climb began comes down first.
         var at = plan.start[l], posture = plan.posture[l]
         at.z += (plan.base[l] - at.z) * ramp(p / 0.06)
@@ -210,7 +212,7 @@ extension Gait {
         let d = Self.degree
         for m in plan.moves[l] {
             if p >= m.window.upperBound { (at, posture) = (m.target, m.posture); continue }
-            if p <= m.window.lowerBound { return (at, gripPosture(l, posture, climb, lead: plan.lead, at: p), true) }
+            if p <= m.window.lowerBound { return (at, gripPosture(l, posture, climb, lead: plan.lead, at: p), true, 0) }
             posture = gripPosture(l, posture, climb, lead: plan.lead, at: m.window.lowerBound)
             let u = (p - m.window.lowerBound) / (m.window.upperBound - m.window.lowerBound)
             let t = m.target, top = climb.top, rise = t.z - at.z
@@ -240,9 +242,9 @@ extension Gait {
             }
             let e = ramp(pow(u, 0.9)), f = 1 - e
             let q = at * (f * f * f) + a * (3 * f * f * e) + b * (3 * f * e * e) + t * (e * e * e)
-            return (q, mix(mix(posture, midway, ramp(u / 0.5)), m.posture, ramp((u - 0.5) / 0.5)), false)
+            return (q, mix(mix(posture, midway, ramp(u / 0.5)), m.posture, ramp((u - 0.5) / 0.5)), false, u)
         }
-        return (at, gripPosture(l, posture, climb, lead: plan.lead, at: p), true)
+        return (at, gripPosture(l, posture, climb, lead: plan.lead, at: p), true, 0)
     }
 
     /// Which way limb `l`'s knee (elbow) bends climbing, off the hip-ankle line `dir` (unit,
@@ -291,7 +293,7 @@ extension Gait {
             var f = feet[l]
             f.contact = climb.world(foot.at)
             f.stance = foot.down
-            f.swing = foot.down ? 0 : 0.5
+            f.swing = foot.through
             f.early = nil
             f.scrabble = nil
             if foot.down { f.planted = f.contact }
