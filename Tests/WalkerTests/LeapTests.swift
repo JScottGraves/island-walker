@@ -21,7 +21,7 @@ final class LeapTests: XCTestCase {
         b.heading = atan2(heading.x, heading.y)
         var gait: Gait?
         var out: [Frame] = [], begun = false, past = 0.0
-        for _ in 0..<Int(6 * rate) where past < after {
+        for _ in 0..<Int(6 * rate) where past < Swift.max(after, 1e-9) {
             b.update(move: heading, running: running, faceTravel: true, yaw: 0, dt: 1 / rate, world: w)
             let feet = b.position.z
             let ground = { (x: Double, y: Double) in w.ground(x, y, feet: feet) }
