@@ -56,8 +56,66 @@ public enum Refine {
         public var gentleAlong: Double = 400
         public var gentleRoughness: Double = 0.5
         /// Drainage area (m²) over which the residual fades out into a channel bed.
+        /// With a separate sea floor (`refine`'s `seaFloor`), the water deepens from the
+        /// waterline at no more than this slope (rise over run; 1:67, varying ±40% along the
+        /// coast: Oahu has as much water under 0.5 m as under 0.5–1 m, on beaches and reef flats), so
+        /// the surf's bore and swash have their first decimetres of water (only within ~100 m
+        /// of the shore; the cap opens up beyond it). Without it the
+        /// coast refined from the unshelved grid would meet the shelf's water in a step.
+        public var shoreSlope: Double = 0.015
+        /// Shoreline smoothing (with a separate sea floor only): the bilinear coast of the 78 m
+        /// grid zigzags cell by cell, so a beach seen from above is a sawtooth of 78 m teeth.
+        /// Low ground near the shore is reshaped to a beach rising at `beachSlope` from a
+        /// coastline whose signed distance field is blurred by a Gaussian of this σ (metres; 0
+        /// turns it off) …
+        public var shoreSmoothing: Double = 70
+        /// … and wandered by this much (RMS metres) of noise `shoreWanderWavelength` long, so
+        /// the smoothed shore isn't a row of identical arcs …
+        public var shoreWander: Double = 10
+        public var shoreWanderWavelength: Double = 400
+        /// … over this rise (rise over run), fully within `beachBand.full` metres of the new
+        /// shore, fading back into the refined surface by `beachBand.none` …
+        /// (1.2%: the bilinear coast it replaces lay within ±0.3 m of the sea for ~65 m, and the
+        /// swash needs that flat a beach to run up; 3% left it almost no swash and a hard waterline.)
+        public var beachSlope: Double = 0.012
+        public var beachBand: (full: Double, none: Double) = (80, 250)
+        /// … and under water within `seaBand` (the shore ramp, `shoreSlope`, shapes it from there:
+        /// blending the sea floor out to 250 m kept it a metre deep 100 m out instead of three).
+        public var seaBand: (full: Double, none: Double) = (20, 60)
+        /// Under water the beach drops as a steep shoreface (the sand step a beach's surf breaks
+        /// on): `shorefaceSlope` at the waterline, levelling off towards `shorefaceDepth` metres,
+        /// blended in over `shorefaceBand` (only ever deepening the floor past `seaBand.full`).
+        /// The 10 m grid and the shore ramp smooth this step away, and without it every wave
+        /// breaks hundreds of metres out on a 1:40–1:100 bed and spills, with no shorebreak
+        /// (research/anywater.md). 0 turns it off.
+        public var shorefaceSlope: Double = 0.08
+        public var shorefaceDepth: Double = 2.5
+        public var shorefaceBand: (full: Double, none: Double) = (60, 150)
+        /// … only where the ground is this low (metres above the sea; fading out between the
+        /// two), so sea cliffs and steep headlands keep their shape.
+        public var beachHeight: (full: Double, none: Double) = (4, 10)
         public var channelStart: Double = 1e5
         public var channelFull: Double = 1e7
+        /// Crest sharpening (research/pali-rock.md, option B): where the coarse surface is a
+        /// crest between steep flanks, its rounded top is raised toward the V the flanks'
+        /// tangents make, by this share of the gap (0 turns it off; past 1 the tip stands above
+        /// the tangents, as the 78 m mean the coarse grid holds sits below the real crest) …
+        public var crestSharpen: Double = 1.3
+        /// … leaving a tip this many metres either side of the crest line rounded …
+        public var crestTip: Double = 2
+        /// … where the flanks are this steep (rise over run; fading in between) …
+        public var crestSlope: (start: Double, full: Double) = (0.25, 0.55)
+        /// … and the coarse crest is no wider than this (metres between where its flanks reach
+        /// their slope; fading out between the two), raising it by at most `crestMax` metres.
+        public var crestWidth: (full: Double, none: Double) = (200, 450)
+        public var crestMax: Double = 45
+        /// Notches, saddles and pinnacles along such crests: RMS height (metres, × 0.6…1.3 by
+        /// rock hardness) and longest wavelength along the crest; folded so the notches are V-shaped.
+        public var notchAmplitude: Double = 8
+        public var notchWavelength: Double = 200
+        // Fitted on Oahu as the flutes were (78 m mean refined against the 10 m DEM): the share
+        // of land on a crest falling ≥ 35° both ways within 40 m (Realism.knife) goes from
+        // 0.27% unsharpened to 0.34% (DEM 0.35%); land over 40° from 12.0% to 12.3% (DEM 10.2%).
         public var seed: UInt64 = 0
         public init() {}
     }
@@ -66,9 +124,16 @@ public enum Refine {
     /// downslope direction, so no coordinate frame is bent across the island.
     static let orientations = 6
 
-    public static func refine(_ h: Grid, drainageArea area: Grid, seaLevel: Float, params p: Params = Params()) -> Grid {
+    /// - Parameter seaFloor: if given, the sea floor is interpolated from it instead of from
+    ///   `h`, which then only shapes the land and the coastline (`Island.Result.unshelved`:
+    ///   the shelf's deeper water must not pull the refined coast down).
+    /// - Parameter hardness: rock hardness on `h`'s grid (generated islands), scaling the
+    ///   crests' notches.
+    public static func refine(_ h: Grid, drainageArea area: Grid, seaLevel: Float, params p: Params = Params(),
+                              seaFloor: Grid? = nil, hardness: Grid? = nil) -> Grid {
         precondition(p.factor >= 1)
         precondition(area.width == h.width && area.height == h.height)
+        precondition(seaFloor.map { $0.width == h.width && $0.height == h.height } ?? true)
         let f = p.factor
         let fineCell = h.cellSize / Double(f)
         var fine = Grid(width: h.width * f, height: h.height * f, cellSize: fineCell)
@@ -136,6 +201,11 @@ public enum Refine {
             }
         }
 
+        let crests = crestField(h, gradX: gradX, gradY: gradY, params: p)
+        let notchOctaves = Swift.max(1, Int(log2(p.notchWavelength / (4 * fineCell)).rounded(.up)))
+        let notchSeed = Hash.mix(p.seed ^ 0x4E4F_5443_48)
+        let notchRMS = fbmRMS(gain: 0.55, octaves: notchOctaves)
+        let notchFold = folded(gain: 0.55, octaves: notchOctaves)
         let octaves = Swift.max(1, Int(log2(p.acrossWavelength / (2 * fineCell)).rounded(.up)))
         let gentleOctaves = Swift.max(1, Int(log2(p.gentleAcross / (4 * fineCell)).rounded(.up)))
         let seed = Hash.mix(p.seed ^ 0x5245_4649_4E45)
@@ -164,7 +234,7 @@ public enum Refine {
                         let isLand = h.sample(x: cx, y: cy) > seaLevel
                         let base = h.sampleCubic(x: cx, y: cy)
                         let above = Swift.max(0, Double(base - seaLevel))
-                        var value = isLand ? base : Swift.min(base, seaLevel - 0.01)
+                        var value = isLand ? base : Swift.min(seaFloor?.sampleCubic(x: cx, y: cy) ?? base, seaLevel - 0.01)
                         if isLand {
                             let gx = Double(gradX.sample(x: cx, y: cy)), gy = Double(gradY.sample(x: cx, y: cy))
                             let s = (gx * gx + gy * gy).squareRoot()
@@ -207,6 +277,12 @@ public enum Refine {
                                 let crease = (fold.mean - abs(fluteSum * norm / rms)) / fold.rms
                                 relief = flutes * crease + rounded * roundSum * norm / gentleRMS
                             }
+                            if p.crestSharpen > 0 {
+                                relief += keep * crestRelief(crests, cx: cx, cy: cy, gx: gx, gy: gy,
+                                                             px: (Double(x) + 0.5) * fineCell, py: (Double(y) + 0.5) * fineCell,
+                                                             hardness: hardness, params: p, axes: axes, seed: notchSeed,
+                                                             octaves: notchOctaves, rms: notchRMS, fold: notchFold)
+                            }
                             // Keep refined land above the sea where the coarse grid had land.
                             value = Swift.max(seaLevel + 0.01, base + Float(relief))
                         }
@@ -215,8 +291,220 @@ public enum Refine {
                 }
             }
         }
+        if seaFloor != nil && p.shoreSmoothing > 0 {
+            smoothShore(&fine, seaLevel: seaLevel, params: p)
+        }
+        if seaFloor != nil && p.shoreSlope > 0 {
+            let values = fine.values
+            let d = ShelfProfile.distanceTransform(width: width, height: rowCount) { values[$0] > seaLevel }
+            let beachSeed = Hash.mix(p.seed ^ 0x4245_4143_48)
+            for i in 0..<fine.count where values[i] <= seaLevel {
+                // Only the beach: past 60 m the cap opens up quickly (×20 by 150 m).
+                let metres = Swift.max(0.5, Double(d[i]) - 0.5) * fineCell
+                guard metres < 200 else { continue }
+                let px = (Double(i % width) + 0.5) * fineCell, py = (Double(i / width) + 0.5) * fineCell
+                let slope = p.shoreSlope * exp(0.7 * Noise.fbm(px / 800, py / 800, seed: beachSeed, octaves: 3))
+                var drop = slope * metres * exp(Swift.max(0, metres - 60) / 30)
+                // Never shallower than the beach's underwater step (smoothShore's shoreface): the
+                // cap raised it back to this ~1.5% ramp, and the waves spilled across it again.
+                if p.shorefaceSlope > 0 && p.shorefaceDepth > 0 {
+                    drop = Swift.max(drop, p.shorefaceDepth * (1 - exp(-metres * p.shorefaceSlope / p.shorefaceDepth)))
+                }
+                let ramp = seaLevel - Float(drop)
+                fine.values[i] = Swift.min(seaLevel - 0.01, Swift.max(values[i], ramp))
+            }
+        }
         PriorityFlood.fill(&fine, seaLevel: seaLevel)
         return fine
+    }
+
+    /// Reshapes the low ground along the shore into a beach rising from a smoothed coastline
+    /// (`Params.shoreSmoothing`): the signed distance to the shore, blurred and wandered by
+    /// noise, sets the new waterline, and the ground near it is blended toward a ramp of
+    /// `beachSlope` from it, on land and under water alike.
+    static func smoothShore(_ fine: inout Grid, seaLevel: Float, params p: Params) {
+        let w = fine.width, rows = fine.height, cell = fine.cellSize
+        let values = fine.values
+        let toSea = ShelfProfile.distanceTransform(width: w, height: rows) { values[$0] <= seaLevel }
+        let toLand = ShelfProfile.distanceTransform(width: w, height: rows) { values[$0] > seaLevel }
+        // Signed distance to the shoreline (metres, land positive), half a cell either side of it.
+        var signed = [Float](repeating: 0, count: w * rows)
+        for i in 0..<signed.count {
+            signed[i] = Float(cell) * (values[i] > seaLevel ? toSea[i] - 0.5 : 0.5 - toLand[i])
+        }
+        // Three box blurs ≈ a Gaussian of σ: each box 2r + 1 wide has variance ((2r + 1)² − 1) / 12.
+        let sigma = p.shoreSmoothing / cell
+        let r = Swift.max(1, Int((((4 * sigma * sigma + 1).squareRoot()) - 1) / 2 + 0.5))
+        for _ in 0..<3 { boxBlur(&signed, width: w, height: rows, radius: r) }
+
+        let wanderSeed = Hash.mix(p.seed ^ 0x5348_4F52_45)
+        let wanderRMS = fbmRMS(gain: 0.5, octaves: 3)
+        let reach = Float(Swift.max(p.beachBand.none, p.shorefaceSlope > 0 && p.shorefaceDepth > 0 ? p.shorefaceBand.none : 0) + 4 * p.shoreWander)
+        fine.values.withUnsafeMutableBufferPointer { buffer in
+            let out = SharedBuffer(buffer)
+            Parallel.forRanges(rows) { range in
+                for y in range {
+                    for x in 0..<w {
+                        let i = y * w + x
+                        guard abs(signed[i]) < reach else { continue }
+                        let h = Double(values[i] - seaLevel)
+                        let low = 1 - smoothstep(p.beachHeight.full, p.beachHeight.none, h)
+                        guard low > 0 else { continue }
+                        let px = (Double(x) + 0.5) * cell, py = (Double(y) + 0.5) * cell
+                        let wander = p.shoreWander / wanderRMS * Noise.fbm(px / p.shoreWanderWavelength, py / p.shoreWanderWavelength,
+                                                                          seed: wanderSeed, octaves: 3)
+                        let s = Double(signed[i]) + wander
+                        if s < 0 && p.shorefaceSlope > 0 && p.shorefaceDepth > 0 {
+                            // The shoreface: steep at the waterline, levelling off at its depth.
+                            let depth = p.shorefaceDepth * (1 - exp(s * p.shorefaceSlope / p.shorefaceDepth))
+                            let weight = low * (1 - smoothstep(p.shorefaceBand.full, p.shorefaceBand.none, -s))
+                            guard weight > 0 else { continue }
+                            // Within the shore ramp's band the step replaces the ground (the
+                            // smoothed waterline); past it it only deepens.
+                            let target = -s < p.seaBand.full ? -depth : Swift.min(-depth, h)
+                            let v = h + (target - h) * weight
+                            out[i] = seaLevel + Float(Swift.min(v, -0.01))
+                            continue
+                        }
+                        let band = s > 0 ? p.beachBand : p.seaBand
+                        let weight = low * (1 - smoothstep(band.full, band.none, abs(s)))
+                        guard weight > 0 else { continue }
+                        let v = h + (p.beachSlope * s - h) * weight
+                        // Clear of the waterline by a centimetre, on the side the blend puts it.
+                        out[i] = seaLevel + Float(v > 0 ? Swift.max(v, 0.01) : Swift.min(v, -0.01))
+                    }
+                }
+            }
+        }
+    }
+
+    /// One pass of a (2r + 1)² box filter, rows then columns, edges clamped.
+    static func boxBlur(_ a: inout [Float], width w: Int, height rows: Int, radius r: Int) {
+        let inv = 1 / Float(2 * r + 1)
+        a.withUnsafeMutableBufferPointer { buffer in
+            let b = SharedBuffer(buffer)
+            func line(_ n: Int, _ at: (Int) -> Int) {
+                var src = [Float](repeating: 0, count: n)
+                for k in 0..<n { src[k] = b[at(k)] }
+                var sum: Float = 0
+                for k in -r...r { sum += src[Swift.min(Swift.max(k, 0), n - 1)] }
+                for k in 0..<n {
+                    b[at(k)] = sum * inv
+                    sum += src[Swift.min(k + r + 1, n - 1)] - src[Swift.max(k - r, 0)]
+                }
+            }
+            Parallel.forRanges(rows) { range in
+                for y in range { line(w) { y * w + $0 } }
+            }
+            Parallel.forRanges(w) { range in
+                for x in range { line(rows) { $0 * w + x } }
+            }
+        }
+    }
+
+    /// Per coarse cell, where the surface is a crest: the cross-crest curvature k (1/m) along
+    /// its cross-crest direction e as the tensor k·e⊗e (xx, yy, xy; interpolates without e's
+    /// sign), and the flanks' slope (the lesser of the two, a coarse cell either side).
+    struct Crests {
+        var xx: Grid, yy: Grid, xy: Grid, flank: Grid
+    }
+
+    static func crestField(_ h: Grid, gradX: Grid, gradY: Grid, params p: Params) -> Crests {
+        var xx = Grid(width: h.width, height: h.height, cellSize: h.cellSize)
+        var yy = xx, xy = xx, flank = xx
+        let c = h.cellSize, c2 = c * c
+        for y in 1..<(h.height - 1) {
+            for x in 1..<(h.width - 1) {
+                let hxx = Double(h[x + 1, y] - 2 * h[x, y] + h[x - 1, y]) / c2
+                let hyy = Double(h[x, y + 1] - 2 * h[x, y] + h[x, y - 1]) / c2
+                let hxy = Double(h[x + 1, y + 1] - h[x + 1, y - 1] - h[x - 1, y + 1] + h[x - 1, y - 1]) / (4 * c2)
+                let mean = (hxx + hyy) / 2, spread = (((hxx - hyy) / 2) * ((hxx - hyy) / 2) + hxy * hxy).squareRoot()
+                let k = -(mean - spread)
+                guard k > 0 else { continue }
+                // The most negative curvature's direction: perpendicular to the largest's.
+                let theta = 0.5 * atan2(2 * hxy, hxx - hyy) + Double.pi / 2
+                let ex = cos(theta), ey = sin(theta)
+                func slopeAlong(_ sx: Double, _ sy: Double) -> Double {
+                    let fx = Double(x) + sx, fy = Double(y) + sy
+                    return Double(gradX.sample(x: fx, y: fy)) * sx + Double(gradY.sample(x: fx, y: fy)) * sy
+                }
+                // Falling away both ways: the slope along +e going out is negative on that side.
+                let s = Swift.max(0, Swift.min(-slopeAlong(ex, ey), -slopeAlong(-ex, -ey)))
+                guard s > 0 else { continue }
+                xx[x, y] = Float(k * ex * ex)
+                yy[x, y] = Float(k * ey * ey)
+                xy[x, y] = Float(k * ex * ey)
+                flank[x, y] = Float(s)
+            }
+        }
+        // Spread each crest over the cells either side of it (the strongest crest in 3×3), so
+        // the bilinear lookup holds its full curvature and flank slope across its whole band,
+        // not fading to the flanks' zeros within a cell of its line.
+        var out = Crests(xx: xx, yy: yy, xy: xy, flank: flank)
+        for y in 1..<(h.height - 1) {
+            for x in 1..<(h.width - 1) {
+                var best = -1.0, bx = x, by = y
+                for yy2 in (y - 1)...(y + 1) {
+                    for xx2 in (x - 1)...(x + 1) {
+                        let k = Double(xx[xx2, yy2] + yy[xx2, yy2])
+                        let strength = k * smoothstep(p.crestSlope.start, p.crestSlope.full, Double(flank[xx2, yy2]))
+                        if strength > best { best = strength; bx = xx2; by = yy2 }
+                    }
+                }
+                out.xx[x, y] = xx[bx, by]; out.yy[x, y] = yy[bx, by]; out.xy[x, y] = xy[bx, by]
+                out.flank[x, y] = flank[bx, by]
+            }
+        }
+        return out
+    }
+
+    /// The height a fine sample at coarse (cx, cy), world (px, py), gains from the crest
+    /// sharpening and notches: the bicubic top, near a parabola of the crest's curvature k,
+    /// raised toward the V of its flanks' tangents (slope s): at a point where the surface
+    /// falls by u across the crest, (s² + u² − 2s√(u² + a²k²)) / 2k, a the tip's half-width.
+    static func crestRelief(_ crests: Crests, cx: Double, cy: Double, gx: Double, gy: Double, px: Double, py: Double,
+                            hardness: Grid?, params p: Params, axes: [(Double, Double)], seed: UInt64,
+                            octaves: Int, rms: Double, fold: (mean: Double, rms: Double)) -> Double {
+        let txx = Double(crests.xx.sample(x: cx, y: cy)), tyy = Double(crests.yy.sample(x: cx, y: cy))
+        let txy = Double(crests.xy.sample(x: cx, y: cy))
+        let k = (txx + tyy) / 2 + (((txx - tyy) / 2) * ((txx - tyy) / 2) + txy * txy).squareRoot()
+        guard k > 1e-6 else { return 0 }
+        let s = Double(crests.flank.sample(x: cx, y: cy))
+        let steep = smoothstep(p.crestSlope.start, p.crestSlope.full, s)
+        guard steep > 0 else { return 0 }
+        let width = 2 * s / k
+        let narrow = 1 - smoothstep(p.crestWidth.full, p.crestWidth.none, width)
+        guard narrow > 0 else { return 0 }
+        let theta = 0.5 * atan2(2 * txy, txx - tyy)
+        let ex = cos(theta), ey = sin(theta)
+        let u = abs(gx * ex + gy * ey)
+        guard u < s else { return 0 }
+        let a = p.crestTip
+        let lift = Swift.max(0, (s * s + u * u - 2 * s * (u * u + a * a * k * k).squareRoot()) / (2 * k))
+        let weight = steep * narrow
+        var out = p.crestSharpen * Swift.min(lift, p.crestMax) * weight
+        if p.notchAmplitude > 0 {
+            // On the crest, fading down the flanks; noise stretched along the crest line, in the
+            // fixed orientations nearest it.
+            let onCrest = (1 - u / s) * (1 - u / s)
+            let along = (-ey, ex)
+            var sum = 0.0, weights = 0.0
+            for (i, (ax, ay)) in axes.enumerated() {
+                let cosine = ax * along.0 + ay * along.1
+                var wt = Swift.max(0, 2 * cosine * cosine - 1)
+                wt *= wt
+                guard wt > 1e-3 else { continue }
+                let l = px * ax + py * ay, across = py * ax - px * ay
+                sum += wt * Noise.fbm(l / p.notchWavelength, across / (4 * p.notchWavelength), seed: seed &+ UInt64(i),
+                                      octaves: octaves, gain: 0.55)
+                weights += wt * wt
+            }
+            let n = weights > 0 ? sum / weights.squareRoot() : 0
+            let notch = (fold.mean - abs(n / rms)) / fold.rms
+            let hard = hardness.map { Double($0.sample(x: cx, y: cy)) }.map { 0.6 + 0.7 * smoothstep(0.7, 1.2, $0) } ?? 1
+            out += p.notchAmplitude * hard * notch * onCrest * weight
+        }
+        return out
     }
 
     static func smoothstep(_ lo: Double, _ hi: Double, _ x: Double) -> Double {

@@ -1,0 +1,139 @@
+import XCTest
+import simd
+@testable import Walker
+
+final class ChaseCameraTests: XCTestCase {
+    static let flat = WalkerWorld(terrain: { _, _ in 0 })
+
+    func settle(_ camera: inout ChaseCamera, _ body: Body, _ world: WalkerWorld, seconds: Double = 3,
+                running: Bool = false) -> ChaseCamera.View {
+        var view = camera.update(body: body, world: world, running: running, dt: 1.0 / 60)
+        for _ in 0..<Int(seconds * 60) { view = camera.update(body: body, world: world, running: running, dt: 1.0 / 60) }
+        return view
+    }
+
+    func testSitsBehindAndAboveTheBody() {
+        let body = Body(x: 0, y: 0, world: Self.flat)
+        var camera = ChaseCamera(yaw: 0, pitch: -0.2)
+        let view = settle(&camera, body, Self.flat)
+        // Looking north: behind is south; over the right shoulder, east of the body.
+        XCTAssertLessThan(view.eye.y, -3)
+        XCTAssertGreaterThan(view.eye.x, 0.2)
+        XCTAssertGreaterThan(view.eye.z, 1.6)
+        let pivot = SIMD3<Double>(0.4, 0, 1.6)
+        XCTAssertEqual(simd_length(view.eye - pivot), 3.5, accuracy: 0.05)
+        XCTAssertGreaterThan(view.forward.y, 0.9)
+        XCTAssertEqual(view.bodyOpacity, 1)
+    }
+
+    /// Stood at the foot of a container with it behind: the camera rises over it rather than
+    /// closing in on the body, looking down at it.
+    func testRisesOverAColliderBehindTheBody() {
+        // A 2.6 m container south of y = -0.7, the body facing north.
+        let container = ColliderBox(centre: SIMD2(0, -2.0), axis: SIMD2(1, 0), half: SIMD2(3, 1.3), bottom: 0, top: 2.6)
+        let world = WalkerWorld(terrain: { _, _ in 0 }, boxes: [container])
+        let body = Body(x: 0, y: 0, world: world)
+        var camera = ChaseCamera(yaw: 0, pitch: -0.2)
+        let view = settle(&camera, body, world)
+        XCTAssertGreaterThan(view.distance, ChaseCamera.nearest)
+        XCTAssertGreaterThan(view.eye.z, 2.6 + ChaseCamera.clearance)
+        XCTAssertEqual(view.bodyOpacity, 1)
+        // At its foot it sees the pivot over the container's far edge, not just the roof.
+        XCTAssertFalse(Self.hidden(by: container, from: view.eye, to: view.pivot))
+        // Walked 2.5 m on, it sees the body down to its hips (`sightDrop` under the pivot).
+        var c3 = ChaseCamera(yaw: 0, pitch: -0.2)
+        let on = settle(&c3, Body(x: 0, y: 1.8, world: world), world)
+        XCTAssertFalse(Self.hidden(by: container, from: on.eye, to: on.pivot - SIMD3(0, 0, ChaseCamera.sightDrop)))
+        // Looking down towards the pivot.
+        XCTAssertLessThan(view.forward.z, sin(-0.2))
+        // A block too tall to rise over still pulls it in.
+        let tall = ColliderBox(centre: SIMD2(0, -2.0), axis: SIMD2(1, 0), half: SIMD2(3, 1.3), bottom: 0, top: 8)
+        let walled = WalkerWorld(terrain: { _, _ in 0 }, boxes: [tall])
+        var c2 = ChaseCamera(yaw: 0, pitch: -0.2)
+        XCTAssertLessThan(settle(&c2, Body(x: 0, y: 0, world: walled), walled).distance, 1.5)
+    }
+
+    /// Whether the sight line from a to b passes through box.
+    static func hidden(by box: ColliderBox, from a: SIMD3<Double>, to b: SIMD3<Double>) -> Bool {
+        (0...200).contains { k in
+            let q = a + (b - a) * (Double(k) / 200)
+            return box.contains(q.x, q.y) && q.z < box.top && q.z > box.bottom
+        }
+    }
+
+    func testScrollKeepsTheDistanceInItsRange() {
+        var camera = ChaseCamera(yaw: 0, pitch: 0)
+        camera.zoom(by: 100)
+        XCTAssertEqual(camera.distance, ChaseCamera.farthest)
+        camera.zoom(by: -100)
+        XCTAssertEqual(camera.distance, ChaseCamera.nearest)
+    }
+
+    func testPulledInFastByAWallBehindAndEasesOutSlowly() {
+        let wall = WallSegment(a: SIMD2(-10, -2), b: SIMD2(10, -2), halfThickness: 0.1, top: 5)
+        let world = WalkerWorld(terrain: { _, _ in 0 }, walls: [wall])
+        let body = Body(x: 0, y: 0, world: world)
+        var camera = ChaseCamera(yaw: 0, pitch: 0)
+        let view = settle(&camera, body, world)
+        XCTAssertGreaterThan(view.eye.y, -2 + 0.1)
+        // The wall gone: the camera backs out over a second or more, not at once.
+        var open = camera
+        let next = open.update(body: body, world: Self.flat, running: false, dt: 1.0 / 60)
+        XCTAssertLessThan(simd_length(next.eye - view.eye), 0.1)
+        let later = settle(&open, body, Self.flat)
+        XCTAssertLessThan(later.eye.y, -3)
+    }
+
+    func testNeverSeesThroughASlopeBehind() {
+        // A 60° bank rising behind (south of) the body from 1 m away.
+        let world = WalkerWorld(terrain: { _, y in Swift.max(0, -y - 1) * tan(60 * Double.pi / 180) })
+        let body = Body(x: 0, y: 0, world: world)
+        var camera = ChaseCamera(yaw: 0, pitch: -0.1)
+        let view = settle(&camera, body, world)
+        let eye = view.eye
+        for k in 0..<16 {
+            let a = Double(k) * .pi / 8
+            for r in [0.2, 0.4, Walker.nearClearance] {
+                XCTAssertGreaterThan(eye.z, world.terrain(eye.x + r * sin(a), eye.y + r * cos(a)) + 0.3)
+            }
+        }
+    }
+
+    func testFirstPersonPutsTheEyeInTheHead() {
+        var body = Body(x: 0, y: 0, world: Self.flat)
+        body.heading = 0
+        var camera = ChaseCamera(yaw: 0, pitch: 0)
+        _ = settle(&camera, body, Self.flat)
+        camera.firstPerson = true
+        let halfway = settle(&camera, body, Self.flat, seconds: 0.15)
+        XCTAssertGreaterThan(halfway.eye.z, ChaseCamera.firstPersonEye + 0.05)
+        let view = settle(&camera, body, Self.flat, seconds: 0.5)
+        XCTAssertEqual(view.eye.z, ChaseCamera.firstPersonEye, accuracy: 1e-6)
+        XCTAssertEqual(view.eye.x, 0, accuracy: 1e-6)
+        XCTAssertGreaterThan(view.eye.y, 0.3)
+        XCTAssertEqual(view.bodyOpacity, 0)
+    }
+
+    func testSwingsBehindWhenRunningWithoutTheMouse() {
+        var body = Body(x: 0, y: 0, world: Self.flat)
+        body.heading = .pi / 2   // running east
+        body.velocity = SIMD2(Body.runSpeed, 0)
+        var camera = ChaseCamera(yaw: 0, pitch: 0)
+        _ = settle(&camera, body, Self.flat, seconds: 4, running: true)
+        XCTAssertEqual(camera.yaw, .pi / 2, accuracy: 0.05)
+        // Walking, it leaves the view alone.
+        var still = ChaseCamera(yaw: 0, pitch: 0)
+        _ = settle(&still, body, Self.flat, seconds: 4)
+        XCTAssertEqual(still.yaw, 0, accuracy: 1e-9)
+    }
+
+    func testFadesTheBodyWhenClose() {
+        // A wall right behind: the camera ends up close to the body, which fades.
+        let wall = WallSegment(a: SIMD2(-10, -0.7), b: SIMD2(10, -0.7), halfThickness: 0.05, top: 5)
+        let world = WalkerWorld(terrain: { _, _ in 0 }, walls: [wall])
+        let body = Body(x: 0, y: 0, world: world)
+        var camera = ChaseCamera(yaw: 0, pitch: -0.3)
+        let view = settle(&camera, body, world)
+        XCTAssertLessThan(view.bodyOpacity, 1)
+    }
+}

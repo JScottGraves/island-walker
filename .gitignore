@@ -4,3 +4,5 @@
 DerivedData/
 out/
 .DS_Store
+__pycache__/
+*.blend1

@@ -1,0 +1,1 @@
+../IslandCoreTests/TexturedGLB.swift

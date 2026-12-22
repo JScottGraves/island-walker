@@ -129,28 +129,51 @@ public struct IslandBundle: Sendable {
         try fm.createDirectory(at: url, withIntermediateDirectories: true)
         var entries: [Channel] = []
         for (name, grid) in channels {
-            guard grid.width == grid.height else { throw Failure.notSquare(name) }
-            let (lo, hi) = grid.range
-            let span = Double(hi - lo)
-            let scale = span > 0 ? span / 65535 : 1
-            var entry = Channel(name: name, size: grid.width, cellMetres: grid.cellSize, levels: 0,
-                                offset: Double(lo), scale: scale)
-            var level = grid
-            var index = 0
-            while true {
-                try writeLevel(level, channel: entry, level: index, tileSize: tileSize, to: url)
-                index += 1
-                if level.width <= tileSize { break }
-                level = downsample(level)
-            }
-            entry.levels = index
-            entries.append(entry)
+            entries.append(try writeChannel(name, grid: grid, tileSize: tileSize, to: url))
         }
         let manifest = Manifest(format: formatVersion, tileSize: tileSize, seaLevel: seaLevel, channels: entries)
+        try writeManifest(manifest, to: url)
+        return try IslandBundle(url: url)
+    }
+
+    /// This bundle with channel `name` added, or replaced if it has one, leaving the other
+    /// channels as they are.
+    @discardableResult
+    public func adding(_ name: String, grid: Grid) throws -> IslandBundle {
+        let fm = FileManager.default
+        let dir = url.appendingPathComponent(name)
+        if fm.fileExists(atPath: dir.path) { try fm.removeItem(at: dir) }
+        let entry = try Self.writeChannel(name, grid: grid, tileSize: manifest.tileSize, to: url)
+        var m = manifest
+        m.channels.removeAll { $0.name == name }
+        m.channels.append(entry)
+        try Self.writeManifest(m, to: url)
+        return try IslandBundle(url: url)
+    }
+
+    static func writeChannel(_ name: String, grid: Grid, tileSize: Int, to url: URL) throws -> Channel {
+        guard grid.width == grid.height else { throw Failure.notSquare(name) }
+        let (lo, hi) = grid.range
+        let span = Double(hi - lo)
+        let scale = span > 0 ? span / 65535 : 1
+        var entry = Channel(name: name, size: grid.width, cellMetres: grid.cellSize, levels: 0,
+                            offset: Double(lo), scale: scale)
+        var level = grid
+        var index = 0
+        while true {
+            try writeLevel(level, channel: entry, level: index, tileSize: tileSize, to: url)
+            index += 1
+            if level.width <= tileSize { break }
+            level = downsample(level)
+        }
+        entry.levels = index
+        return entry
+    }
+
+    static func writeManifest(_ manifest: Manifest, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(manifest).write(to: url.appendingPathComponent(manifestName))
-        return try IslandBundle(url: url)
     }
 
     static func writeLevel(_ g: Grid, channel: Channel, level: Int, tileSize t: Int, to url: URL) throws {

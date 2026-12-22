@@ -1,6 +1,8 @@
 #if canImport(MetalKit)
 import Metal
 import MetalKit
+import MetalFX
+import os
 import simd
 import IslandCore
 import Flora
@@ -8,12 +10,41 @@ import Flora
 /// The terrain renderer (plan §4.2): heights stream in tile by tile from the island's mip
 /// pyramid, and a CDLOD quadtree draws them with morphing between levels, 10 m grid
 /// spacing nearest the camera. Sun and sky lighting, ray-traced sun shadows and the cloud
-/// layer are drawn over it.
+/// layer are drawn over it, and the sea (OceanRenderer) around it.
 public final class TerrainRenderer {
     struct NodeInstance {
         var origin: SIMD2<Float>
         var lod: Int32
         var quads: Int32
+    }
+
+    /// A node as the terrain draws it (TerrainShaders' TerrainDrawNode): with the slot of
+    /// the vertex pool holding its baked vertices.
+    struct DrawNode {
+        var origin: SIMD2<Float>
+        var lod: Int32
+        var quads: Int32
+        var slot: Int32 = -1
+        var pad: Int32 = 0
+    }
+
+    /// One baked vertex (TerrainShaders' BakedVertex): two heights, two slopes, six halves
+    /// (padded to 8 bytes).
+    static let bakedVertexBytes = 40
+    /// Vertices per slot of the pool: a full node's grid.
+    static let vertexSlot = (nodeQuads + 1) * (nodeQuads + 1)
+    /// Slots the pool starts with: a long view draws about 100 nodes, so this keeps those
+    /// of a turn of the head around too. It grows if a frame needs more.
+    static let initialVertexSlots = 256
+
+    /// What a slot's bake read, to tell when it is out of date: the tile changes it saw
+    /// (TerrainStreamer.changes), and each fine detail level's region.
+    struct BakeRecord {
+        var x: Double, y: Double, size: Double
+        var lod: Int
+        var tiles: Int
+        var checked: Int
+        var detail: [TerrainVertexCache.DetailRegion]
     }
 
     struct TerrainParams {
@@ -42,6 +73,19 @@ public final class TerrainRenderer {
         var previousViewProjection: simd_float4x4
         var previousCamera: SIMD4<Float>
         var frame: SIMD4<Float>
+        var jitter: SIMD4<Float>
+        /// The floodlights (Floodlights): position (xyz) and cos inner cone (w); aim (xyz) and
+        /// cos outer cone (w); how many are lit (lampLight.w, 0 by day); a lit glass's radiance,
+        /// a floodlight's intensity (the reach's reference) and how monochrome their light is
+        /// (lampGlass x, y, w); each lamp's colour at its output (luminance, rgb) and
+        /// intensity (w, renderer irradiance at 1 m).
+        var lampPosition: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        var lampDirection: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        var lampLight: SIMD4<Float> = .zero
+        var lampGlass: SIMD4<Float> = .zero
+        var lampColour: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        /// The walker's body as three spheres hiding the sky (walkerSkyOcclusion).
+        var walkerSpheres: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
     }
 
     /// How terrain casts sun shadows.
@@ -57,29 +101,88 @@ public final class TerrainRenderer {
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
     let skyPipeline: MTLRenderPipelineState
+    /// How edges are smoothed. Both temporal modes draw each frame with a sub-pixel jitter
+    /// and accumulate frames along each pixel's motion.
+    public enum Antialiasing: Equatable, Sendable {
+        /// Drawn straight into the output.
+        case off
+        /// Our own resolve at the output size (`taaResolve`): about half a millisecond.
+        case temporal
+        /// Drawn at this fraction of the output size and upscaled by MetalFX's temporal
+        /// scaler. On an M3 at 2560×1440 the scaler costs 7–12 ms, more than drawing
+        /// at 0.75 saves, so it stays for larger outputs and comparisons.
+        case upscaled(Double)
+    }
+    public let antialiasing: Antialiasing
+    /// Fraction of the output size frames are drawn at.
+    public var renderScale: Double {
+        if case .upscaled(let s) = antialiasing { return s }
+        return 1
+    }
+    /// Most pixels a frame is drawn at (nil: the drawable's own size). A larger drawable, such as
+    /// a window on a Retina screen, is drawn at this many pixels in its shape and upscaled in the
+    /// present pass, so every display costs what 1440p does. Needs a temporal mode: with
+    /// antialiasing off the frame is drawn straight into the drawable at its own size.
+    public var maxDrawnPixels: Int?
+    /// The running app's budget: 2560×1440, where an M3 holds the 25 ms frame budget.
+    public static let defaultPixelBudget = 2560 * 1440
+    /// The size a frame for a `width`×`height` drawable is finished at: the drawable's own, or
+    /// scaled down in its shape to no more than `maxPixels`.
+    public static func internalSize(width: Int, height: Int, maxPixels: Int?) -> (width: Int, height: Int) {
+        guard let maxPixels, width * height > maxPixels else { return (width, height) }
+        let s = (Double(maxPixels) / Double(width * height)).squareRoot()
+        return (Swift.max(1, Int(Double(width) * s)), Swift.max(1, Int(Double(height) * s)))
+    }
+    /// Colour format the frame is drawn in: the output's, or half floats to accumulate.
+    let shadeFormat: MTLPixelFormat
+    let motionPipeline: MTLComputePipelineState?
+    let presentPipeline: MTLRenderPipelineState?
+    let taaPipeline: MTLComputePipelineState?
+    /// The jitter's sign as handed to MetalFX (1 or -1), for checking its convention.
+    public var jitterSign: Float = 1
     let depthState: MTLDepthStencilState
     let depthPipeline: MTLRenderPipelineState
     let prepassDepthState: MTLDepthStencilState
     let skyDepthState: MTLDepthStencilState
+    /// The sea in the prepass: winning ties with the floor, which
+    /// a few kilometres out, where depth steps grow coarser than the shallows are deep, rounds
+    /// to the water's depth (never nearer).
+    let seaDepthState: MTLDepthStencilState
     let depthFormat: MTLPixelFormat
     let cloudMarch: MTLComputePipelineState
     let cloudResolve: MTLComputePipelineState
     let cloudShadowPipeline: MTLComputePipelineState
     /// Ray-traced sun visibility per pixel, from the prepass surface (nil without ray tracing).
     let sunShadowPipeline: MTLComputePipelineState?
+    /// The ground's small relief towards the sun at quarter resolution (nearSunMarch), read by sunShadow.
+    let nearSunPipeline: MTLComputePipelineState?
     /// Sunlight through the cloud layer over the island, from the cloud base up (r16Float).
     let cloudShadows: MTLTexture
     /// Tiling cloud noise baked at start: Perlin–Worley shapes (128³) and Worley edge
     /// detail (64³), both mipmapped.
     let cloudShapeNoise: MTLTexture
     let cloudDetailNoise: MTLTexture
+    /// The Milky Way's glow over galactic longitude and latitude (bakeGalaxy), for the night sky.
+    let galaxy: MTLTexture
     /// Per-size render targets: terrain depth (read by the cloud march), this frame's
     /// reduced-resolution clouds, and the two cloud histories the resolve ping-pongs between.
     struct Targets {
+        /// Drawn size (the output's scaled by `renderScale`), output size (where antialiasing
+        /// finishes the frame) and the drawable's size it is presented at.
         let width: Int, height: Int
+        let outputWidth: Int, outputHeight: Int
+        let drawableWidth: Int, drawableHeight: Int
+        /// With temporal antialiasing: the drawn frame and each pixel's motion; then either
+        /// the scaler and its output or the two histories our resolve ping-pongs between.
+        let color: MTLTexture?, motion: MTLTexture?, upscaled: MTLTexture?
+        let scaler: MTLFXTemporalScaler?
+        let resolved: [MTLTexture]
         let depth: MTLTexture
-        /// With ray tracing: each pixel's surface position and normal, and its sun visibility.
-        let surface: MTLTexture?, sun: MTLTexture?
+        /// With ray tracing: each pixel's surface position and normal, and its sun visibility;
+        /// with lamps as well, which of them it sees past the buildings (lampLight, one channel
+        /// per lamp; shading lights it with its own normals), and which lamps the buildings hide
+        /// from every other pixel's 2×2 block (lampMasks, half size).
+        let surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
         let clouds: MTLTexture, cloudDistance: MTLTexture
         let history: [MTLTexture], historyDistance: [MTLTexture]
     }
@@ -97,10 +200,18 @@ public final class TerrainRenderer {
     let overview: Grid
     /// Index buffers of a node's full grid and of a quarter node's half-density grid.
     let nodeIndices: (full: MTLBuffer, half: MTLBuffer)
-    /// Selected nodes, one buffer per frame in flight.
-    let nodeBuffers: [MTLBuffer]
-    var nodeBufferIndex = 0
     static let maxNodes = 4096
+    /// The terrain's baked vertices (terrainBake): `vertexSlot` per slot of `vertexCache`.
+    var vertexPool: MTLBuffer
+    var vertexCache = TerrainVertexCache(capacity: TerrainRenderer.initialVertexSlots)
+    var bakeRecords: [BakeRecord?] = Array(repeating: nil, count: TerrainRenderer.initialVertexSlots)
+    let bakePipeline: MTLComputePipelineState
+    /// Most nodes rebaked in a frame because the data under them changed (oldest first; the
+    /// rest draw their older bake meanwhile). Nodes drawn for the first time are always
+    /// baked. Snapshots lift it, so every frame they draw is up to date.
+    public var bakeBudget = 32
+    /// The vertex pool's size in bytes.
+    public var vertexPoolBytes: Int { vertexPool.length }
     let skyVisibility: MTLTexture
     let horizons: MTLTexture
     /// The overview heights the shadow mesh is built from, for `sunShadow` to tell crowns
@@ -120,16 +231,39 @@ public final class TerrainRenderer {
     /// Fraction of the ground the tree crowns cover (r32Float), for shading the floor under
     /// the drawn trees until they cast shadows (zero without trees).
     let canopyCover: MTLTexture
-    let seaLevel: Float
+    /// The structures' zones (StructureMap.swift), bound at StructureLookup.bufferIndex for
+    /// every shader that asks what lies at a point.
+    public let structureMap: StructureLookup
+    let structureBuffer: MTLBuffer
+    public let seaLevel: Float
     let maxHeight: Float
+    /// Buildings standing on the structures (nil when there are none).
+    let buildings: BuildingRenderer?
     /// Native trees and shrubs (nil when drawn without them).
     let flora: FloraRenderer?
+    /// The walker's body, drawn where `walkerPose` puts it (nil: not drawn).
+    let walkerBody: WalkerBodyRenderer
+    public var walkerPose: WalkerBodyPose?
+    /// The walker's shadow rays against its own triangles (nil without ray tracing).
+    let walkerShadows: WalkerShadowCaster?
+    /// The scattered trees' trunks on the CPU, for the walker (nil without scattered trees).
+    public let treeTrunks: TreeTrunks?
+    /// The bake's bare-rock propensity (DetailMaps.rock) for the trunks' rock test, and the
+    /// terrain's width in metres.
+    let rockPropensity: Grid?
+    /// Crest exposure on the propensity's grid, as the GPU reads it (TerrainDetail.rockExposure).
+    let rockExposure: Grid?
+    let terrainDomain: Double
     /// Grasses and sedges near the walker (nil with `--cover off` or without community maps).
     let groundCover: GroundCoverRenderer?
+    /// The sea: FFT waves on a clipmap out to the horizon, over the terrain's sea floor.
+    let ocean: OceanRenderer
     /// What the last frame drew and how much is still loading, for the debug overlay.
     public private(set) var stats = Stats()
     public struct Stats: Sendable {
         public var nodes = 0
+        /// Terrain nodes whose vertices were baked in the last frame.
+        public var bakedNodes = 0
         public var residentTiles = 0
         public var loadingTiles = 0
         /// GPU time of the last completed frame drawn with `draw(in:)`, or of a settled frame
@@ -142,6 +276,10 @@ public final class TerrainRenderer {
         public var floraTriangles = 0
         /// `snapshot` only: ground-cover blades drawn (LOD0, LOD1).
         public var coverBlades = (0, 0)
+        /// Blade clusters drawn (GroundCover.Clusters).
+        public var coverClusters = 0
+        /// Sea nodes drawn.
+        public var oceanNodes = 0
         /// `snapshot` only: trees drawn into each shadow map, and their triangles.
         public var shadowCasters: [(instances: Int, triangles: Int)] = []
     }
@@ -159,8 +297,50 @@ public final class TerrainRenderer {
     /// Baked orographic cloud coverage (islandgen's clouds-trades.r32) over the domain.
     let cloudMap: MTLTexture
     let domainSize: Float
+    /// Parallax on the ground textures (ParallaxParams in TerrainShaders): depth scale (0 off),
+    /// fade-out distance (m), most search steps, self-shadow strength. ISLAND_PARALLAX
+    /// overrides for tuning: "depth=1.5,end=30,steps=16,shadow=1".
+    public var parallax: SIMD4<Float> = TerrainRenderer.parallaxDefaults()
+
+    /// The same for the bark of near trunks (FloraShaders: barkSurface); ISLAND_BARK_PARALLAX
+    /// overrides. Off with the ground's too.
+    public var barkParallax: SIMD4<Float> = TerrainRenderer.parallaxDefaults(SIMD4(1, 15, 16, 1), variable: "ISLAND_BARK_PARALLAX")
+
+    static func parallaxDefaults(_ defaults: SIMD4<Float> = SIMD4(1, 25, 16, 1),
+                                 variable: String = "ISLAND_PARALLAX") -> SIMD4<Float> {
+        var p = defaults
+        for pair in (ProcessInfo.processInfo.environment[variable] ?? "").split(separator: ",") {
+            let kv = pair.split(separator: "=")
+            guard kv.count == 2, let v = Float(kv[1]) else { continue }
+            switch kv[0] {
+            case "depth": p.x = v
+            case "end": p.y = v
+            case "steps": p.z = v
+            case "shadow": p.w = v
+            default: break
+            }
+        }
+        return p
+    }
+
     /// Local solar time (hours) for the clouds' daily cycle; keep it with `light`'s sun.
     public var hour = 9.5
+    /// Day of the year (keep it with `light`'s sun): when the floodlights' photocell switches.
+    public var day = SunPath.defaultDay
+    /// The structures' lamps (Floodlights), lit from dusk to dawn.
+    public let floodlights: Floodlights
+    /// Overrides every lamp's type (a structure's "lamp" property), or `lampsOff` keeps them dark.
+    public var lampType: SodiumLamp?
+    public var lampsOff = false
+    /// The buildings' shadows from each lamp on every pixel's surface (lampLight) and the halo
+    /// pass; with ray tracing and lamps.
+    let lampLightPipeline: MTLComputePipelineState?
+    let lampGlowPipeline: MTLRenderPipelineState?
+    let lampGlowDepthState: MTLDepthStencilState
+    /// Bound in place of the lamp texture when there is none (the shaders don't read it then).
+    let noLampTexture: MTLTexture
+    /// Bound for the far stands' views where there is no flora (never read then).
+    let noFarViews: MTLBuffer
     /// Seconds of wind so far: how far the trade wind has carried the cloud texture.
     public var clock: Double = 0
     /// Direction the trade wind blows towards (radians, x east, y north) and its speed.
@@ -179,11 +359,21 @@ public final class TerrainRenderer {
     ///   - fineDetail: false draws only the data's own grid (for comparisons).
     ///   - flora: the plant-community maps the native trees are scattered from; nil draws
     ///     no trees. `floraSpecimens` places them by hand instead (floragen).
+    ///   - structures: the bundle's man-made structures (none for a bundle without them).
+    ///   - structureUpkeep: how kept they are where their properties don't say (0 abandoned … 1 maintained).
     public init(device: MTLDevice, colorFormat: MTLPixelFormat, depthFormat: MTLPixelFormat,
                 terrain: TerrainTiles, shadows requested: Shadows = .rayTraced, clouds: Grid? = nil,
                 detailMaps: DetailMaps? = nil, fineDetail: Bool = true, flora floraMaps: FloraMaps? = nil,
-                floraSpecimens: Bool = false, groundCover coverSettings: GroundCover.Settings = .init()) throws {
+                floraSpecimens: Bool = false, groundCover coverSettings: GroundCover.Settings = .init(),
+                antialiasing requestedAA: Antialiasing = .off, structures: [Structure] = [],
+                structureUpkeep: Float = 0) throws {
         self.device = device
+        var antialiasing = requestedAA
+        if case .upscaled = antialiasing, !MTLFXTemporalScalerDescriptor.supportsDevice(device) { antialiasing = .temporal }
+        self.antialiasing = antialiasing
+        let temporal = antialiasing != .off
+        let shadeFormat: MTLPixelFormat = temporal ? .rgba16Float : colorFormat
+        self.shadeFormat = shadeFormat
         guard let queue = device.makeCommandQueue() else { throw RendererError.setup("command queue") }
         self.queue = queue
         self.terrain = terrain
@@ -195,8 +385,9 @@ public final class TerrainRenderer {
         self.shadows = shadows
         let options = MTLCompileOptions()
         options.preserveInvariance = true  // the depth prepass and shading pass must agree
-        let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource,
-                                             options: options)
+        let library = try device.makeLibrary(source: terrainShaderSource + floraShaderSource + groundCoverShaderSource + groundClusterShaderSource
+                                                 + oceanShaderSource + surfLipShaderSource + buildingShaderSource
+                                                 + floodlightShaderSource, options: options)
         let constants = MTLFunctionConstantValues()
         var rayTraced = shadows == .rayTraced
         constants.setConstantValue(&rayTraced, type: .bool, index: 0)
@@ -204,10 +395,13 @@ public final class TerrainRenderer {
         // hand-placed sheets) and the sun rays read them.
         var treeShadows = rayTraced && floraMaps != nil
         constants.setConstantValue(&treeShadows, type: .bool, index: 1)
+        // Buildings cast shadows through their own acceleration structure when there are any.
+        var buildingShadows = rayTraced && structures.contains { Hangar($0) != nil }
+        constants.setConstantValue(&buildingShadows, type: .bool, index: 2)
         let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = library.makeFunction(name: "terrainVertex")
+        desc.vertexFunction = try library.makeFunction(name: "terrainVertex", constantValues: constants)
         desc.fragmentFunction = try library.makeFunction(name: "terrainFragment", constantValues: constants)
-        desc.colorAttachments[0].pixelFormat = colorFormat
+        desc.colorAttachments[0].pixelFormat = shadeFormat
         desc.depthAttachmentPixelFormat = depthFormat
         pipeline = try device.makeRenderPipelineState(descriptor: desc)
         // Depth only: the terrain is shaded (with its cloud march) once per pixel, not once
@@ -218,16 +412,33 @@ public final class TerrainRenderer {
             desc.colorAttachments[0].pixelFormat = .rgba32Uint
             let sun = try library.makeFunction(name: "sunShadow", constantValues: constants)
             sunShadowPipeline = try device.makeComputePipelineState(function: sun)
+            guard let near = library.makeFunction(name: "nearSunMarch") else { throw RendererError.setup("near sun march") }
+            nearSunPipeline = try device.makeComputePipelineState(function: near)
         } else {
             desc.fragmentFunction = nil
             desc.colorAttachments[0].pixelFormat = .invalid  // a pass of its own, with no colour target
             sunShadowPipeline = nil
+            nearSunPipeline = nil
         }
         depthPipeline = try device.makeRenderPipelineState(descriptor: desc)
-        desc.colorAttachments[0].pixelFormat = colorFormat
+        desc.colorAttachments[0].pixelFormat = shadeFormat
         desc.vertexFunction = library.makeFunction(name: "skyVertex")
         desc.fragmentFunction = library.makeFunction(name: "skyFragment")
         skyPipeline = try device.makeRenderPipelineState(descriptor: desc)
+        if temporal {
+            guard let motion = library.makeFunction(name: "motionVectors"),
+                  let resolve = library.makeFunction(name: "taaResolve") else { throw RendererError.setup("motion vectors") }
+            motionPipeline = try device.makeComputePipelineState(function: motion)
+            taaPipeline = antialiasing == .temporal ? try device.makeComputePipelineState(function: resolve) : nil
+            desc.colorAttachments[0].pixelFormat = colorFormat
+            desc.depthAttachmentPixelFormat = .invalid
+            desc.fragmentFunction = library.makeFunction(name: "presentFragment")
+            presentPipeline = try device.makeRenderPipelineState(descriptor: desc)
+        } else {
+            motionPipeline = nil
+            presentPipeline = nil
+            taaPipeline = nil
+        }
         guard let march = library.makeFunction(name: "cloudMarch"),
               let resolve = library.makeFunction(name: "cloudResolve"),
               let shadowMap = library.makeFunction(name: "cloudShadowMap") else { throw RendererError.setup("cloud kernels") }
@@ -246,6 +457,9 @@ public final class TerrainRenderer {
                                                         kernel: try device.makeComputePipelineState(function: shapeBake))
         cloudDetailNoise = try TerrainRenderer.bakeNoise(device: device, queue: queue, side: 64,
                                                          kernel: try device.makeComputePipelineState(function: detailBake))
+        guard let galaxyBake = library.makeFunction(name: "bakeGalaxy") else { throw RendererError.setup("galaxy kernel") }
+        galaxy = try TerrainRenderer.bakeGalaxy(device: device, queue: queue,
+                                                kernel: try device.makeComputePipelineState(function: galaxyBake))
 
         let prepassDesc = MTLDepthStencilDescriptor()
         prepassDesc.depthCompareFunction = .less
@@ -262,6 +476,11 @@ public final class TerrainRenderer {
         skyDepthDesc.isDepthWriteEnabled = false
         guard let sds = device.makeDepthStencilState(descriptor: skyDepthDesc) else { throw RendererError.setup("sky depth state") }
         skyDepthState = sds
+        let seaDepthDesc = MTLDepthStencilDescriptor()
+        seaDepthDesc.depthCompareFunction = .lessEqual
+        seaDepthDesc.isDepthWriteEnabled = true
+        guard let seaDepth = device.makeDepthStencilState(descriptor: seaDepthDesc) else { throw RendererError.setup("sea depth state") }
+        seaDepthState = seaDepth
 
         // Streaming and LOD. The overview level (at most 1024² samples) stays in memory for
         // node bounds, the lighting bake and the shadow mesh.
@@ -273,27 +492,88 @@ public final class TerrainRenderer {
         domainSize = Float(terrain.domainMetres)
         // The finest CDLOD levels draw generated detail, each half the spacing of the next.
         let detailLods = fineDetail ? TerrainDetail.levelCount(cellMetres: terrain.cellMetres) : 0
+        structureMap = StructureLookup(structures: structures, upkeep: structureUpkeep)
+        structureBuffer = try structureMap.makeBuffer(device: device)
         detail = try TerrainDetail(device: device, library: library, levels: detailLods, cellMetres: terrain.cellMetres,
-                                   seaLevel: terrain.seaLevel, seed: TerrainDetail.seed(of: overview), maps: detailMaps)
+                                   seaLevel: terrain.seaLevel, seed: TerrainDetail.seed(of: overview), maps: detailMaps,
+                                   structures: structureBuffer)
         canopy = try TerrainRenderer.canopyTexture(device: device, map: detailMaps?.canopy)
-        canopyCover = try TerrainRenderer.canopyCoverTexture(device: device, maps: floraMaps)
+        canopyCover = try TerrainRenderer.canopyCoverTexture(device: device, maps: floraMaps, structures: structureMap,
+                                                             domain: terrain.domainMetres)
         let ground = try GroundTextures.load()
         groundAlbedo = try FloraRenderer.textureArray(device: device, images: ground.albedo)
         groundNormal = try FloraRenderer.textureArray(device: device, images: ground.normal, format: .rgba8Unorm)
         let communities = detailMaps?.communities ?? []
         groundWeights = try FloraRenderer.biomeTextures(device: device,
                                                         maps: communities.isEmpty ? nil : FloraMaps(weights: communities, site: nil))
+        buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
+                                         colorFormat: shadeFormat, depthFormat: depthFormat,
+                                         rayTraced: shadows == .rayTraced, structures: structures)
+        walkerBody = try WalkerBodyRenderer(device: device, queue: queue, library: library, constants: constants, colorFormat: shadeFormat,
+                                            depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
+        walkerShadows = shadows == .rayTraced ? try WalkerShadowCaster(device: device, queue: queue, library: library) : nil
+        floodlights = Floodlights(structures: structures)
+        if !floodlights.lamps.isEmpty {
+            if shadows == .rayTraced {
+                let f = try library.makeFunction(name: "lampLight", constantValues: constants)
+                lampLightPipeline = try device.makeComputePipelineState(function: f)
+            } else {
+                lampLightPipeline = nil
+            }
+            let glow = MTLRenderPipelineDescriptor()
+            glow.vertexFunction = library.makeFunction(name: "lampGlowVertex")
+            glow.fragmentFunction = library.makeFunction(name: "lampGlowFragment")
+            glow.colorAttachments[0].pixelFormat = shadeFormat
+            glow.colorAttachments[0].isBlendingEnabled = true
+            glow.colorAttachments[0].sourceRGBBlendFactor = .one
+            glow.colorAttachments[0].destinationRGBBlendFactor = .one
+            glow.colorAttachments[0].sourceAlphaBlendFactor = .zero
+            glow.colorAttachments[0].destinationAlphaBlendFactor = .one
+            glow.depthAttachmentPixelFormat = depthFormat
+            lampGlowPipeline = try device.makeRenderPipelineState(descriptor: glow)
+        } else {
+            lampLightPipeline = nil
+            lampGlowPipeline = nil
+        }
+        let glowDepth = MTLDepthStencilDescriptor()
+        glowDepth.depthCompareFunction = .less
+        glowDepth.isDepthWriteEnabled = false
+        guard let gd = device.makeDepthStencilState(descriptor: glowDepth) else { throw RendererError.setup("glow depth") }
+        lampGlowDepthState = gd
+        let none = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false)
+        none.usage = [.shaderRead]
+        guard let noLamp = device.makeTexture(descriptor: none) else { throw RendererError.setup("lamp placeholder") }
+        noLampTexture = noLamp
+        guard let nf = device.makeBuffer(length: 32, options: .storageModeShared) else { throw RendererError.setup("far views placeholder") }
+        noFarViews = nf
         flora = floraMaps != nil || floraSpecimens
-            ? try FloraRenderer(device: device, library: library, constants: constants, colorFormat: colorFormat,
+            ? try FloraRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
                                 depthFormat: depthFormat, rayTraced: shadows == .rayTraced, treeShadows: treeShadows,
                                 maps: floraMaps,
                                 seed: TerrainDetail.seed(of: overview), seaLevel: terrain.seaLevel,
-                                domainSize: Float(terrain.domainMetres))
+                                domainSize: Float(terrain.domainMetres), structures: structureBuffer)
             : nil
+        rockPropensity = detailMaps?.rock
+        rockExposure = detailMaps.flatMap { TerrainDetail.rockExposure($0) }
+        terrainDomain = terrain.domainMetres
+        if let floraMaps, !floraSpecimens {
+            treeTrunks = TreeTrunks(maps: floraMaps, structures: structureMap, seed: TerrainDetail.seed(of: overview),
+                                    domain: terrain.domainMetres, seaLevel: terrain.seaLevel)
+        } else {
+            treeTrunks = nil
+        }
         groundCover = coverSettings.enabled && !(detailMaps?.communities.isEmpty ?? true) && !floraSpecimens
-            ? try GroundCoverRenderer(device: device, library: library, constants: constants, colorFormat: colorFormat,
-                                      depthFormat: depthFormat, rayTraced: shadows == .rayTraced, settings: coverSettings)
+            ? try GroundCoverRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
+                                      depthFormat: depthFormat, rayTraced: shadows == .rayTraced, settings: coverSettings,
+                                      structures: structureBuffer)
             : nil
+        ocean = try OceanRenderer(device: device, library: library, constants: constants, colorFormat: shadeFormat,
+                                  depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal,
+                                  seaLevel: terrain.seaLevel,
+                                  domain: terrain.domainMetres, overview: overview,
+                                  // The surf's refraction on the next finer level (~39 m for Oahu).
+                                  bathymetry: try? terrain.grid(level: Swift.max(terrain.overviewLevel() - 1, 0)),
+                                  windTowards: 5 * Double.pi / 4, queue: queue)  // windDirection's default
         // Rings two node sizes wide: three drew 40% more triangles, mostly a few pixels across
         // far away (shading 3 ms slower at 1440p), with no relief visible in the difference.
         let tree = TerrainQuadtree(quads: TerrainRenderer.nodeQuads, cellMetres: terrain.cellMetres / Double(1 << detailLods),
@@ -333,11 +613,9 @@ public final class TerrainRenderer {
             throw RendererError.setup("node grids")
         }
         nodeIndices = (full, half)
-        nodeBuffers = try (0..<3).map { _ in
-            guard let b = device.makeBuffer(length: TerrainRenderer.maxNodes * MemoryLayout<NodeInstance>.stride,
-                                            options: .storageModeShared) else { throw RendererError.setup("node buffer") }
-            return b
-        }
+        guard let bake = library.makeFunction(name: "terrainBake") else { throw RendererError.setup("terrain bake kernel") }
+        bakePipeline = try device.makeComputePipelineState(function: bake)
+        vertexPool = try TerrainRenderer.makeVertexPool(device: device, slots: TerrainRenderer.initialVertexSlots)
 
         // Sky visibility and the horizon map, baked from the overview. With ray tracing the
         // horizon map decides which pixels need rays at all.
@@ -410,7 +688,40 @@ public final class TerrainRenderer {
         uploadSkyView()
     }
 
+    /// A shared buffer holding `nodes` (one node's room at least).
+    static func buffer(_ device: MTLDevice, _ nodes: [DrawNode]) -> MTLBuffer {
+        let length = Swift.max(nodes.count, 1) * MemoryLayout<DrawNode>.stride
+        let b = nodes.isEmpty ? device.makeBuffer(length: length, options: .storageModeShared)
+            : device.makeBuffer(bytes: nodes, length: length, options: .storageModeShared)
+        guard let b else { fatalError("terrain node buffer") }
+        return b
+    }
+
+    static func makeVertexPool(device: MTLDevice, slots: Int) throws -> MTLBuffer {
+        guard let b = device.makeBuffer(length: slots * vertexSlot * bakedVertexBytes, options: .storageModePrivate) else {
+            throw RendererError.setup("terrain vertex pool")
+        }
+        b.label = "terrain vertex pool"
+        return b
+    }
+
     /// A cube of tiling noise written by `kernel`, with its mip chain.
+    /// ~0.09° texels over galactic latitudes within ±48°: about two pixels at 1440p.
+    static func bakeGalaxy(device: MTLDevice, queue: MTLCommandQueue, kernel: MTLComputePipelineState) throws -> MTLTexture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 4096, height: 1024, mipmapped: false)
+        desc.usage = [.shaderRead, .shaderWrite]
+        desc.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: desc), let cmd = queue.makeCommandBuffer(),
+              let compute = cmd.makeComputeCommandEncoder() else { throw RendererError.setup("galaxy") }
+        compute.setComputePipelineState(kernel)
+        compute.setTexture(texture, index: 0)
+        compute.dispatchThreads(MTLSize(width: 4096, height: 1024, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        compute.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return texture
+    }
+
     static func bakeNoise(device: MTLDevice, queue: MTLCommandQueue, side: Int,
                           kernel: MTLComputePipelineState) throws -> MTLTexture {
         let desc = MTLTextureDescriptor()
@@ -458,6 +769,25 @@ public final class TerrainRenderer {
     /// Ground height (metres) under a world position, as drawn up close: for the walker.
     public func groundHeight(x: Double, y: Double) -> Double {
         detail.height(x: x, y: y) ?? heights.height(x: x, y: y)
+    }
+
+    /// The tree trunks within `radius` of (x, y), standing where the trees are drawn.
+    public func trunks(x: Double, y: Double, radius: Double) -> [TreeTrunks.Trunk] {
+        treeTrunks?.trunks(x: x, y: y, radius: radius) { px, py in
+            // The surface the scatter tests the ground on (floraGroundTakes), the same however
+            // far the camera is.
+            let base = self.heights.baseSurface(x: px, y: py)
+            let slope = simd_length(base.gradient)
+            func sample(_ g: Grid?, fallback: Float) -> Double {
+                guard let g else { return Double(fallback) }
+                return Double(g.sample(x: px / self.terrainDomain * Double(g.width) - 0.5, y: py / self.terrainDomain * Double(g.height) - 0.5))
+            }
+            let crest = RockCover.knife(x: px, y: py, radius: RockCover.crestRadius) { self.heights.height(x: $0, y: $1) }
+            let rock = RockCover.cover(propensity: sample(self.rockPropensity, fallback: TerrainDetail.rockFallback),
+                                       slope: slope, crest: crest)
+            let band = RockCover.crestBand(crest: crest, exposure: sample(self.rockExposure, fallback: 0))
+            return (base.height, slope, rock, band)
+        } ?? []
     }
 
     /// Generates the fine ground around (x, y) now, so `groundHeight` there returns the
@@ -566,30 +896,54 @@ public final class TerrainRenderer {
         encode([cmd], color: drawable.texture, eye: eye, forward: forward)
         cmd.present(drawable)
         cmd.addCompletedHandler { [weak self] done in
-            let ms = (done.gpuEndTime - done.gpuStartTime) * 1000
-            DispatchQueue.main.async { self?.stats.gpuMilliseconds = ms }
+            // Completed in order on the queue, so the frame ahead's end is already recorded.
+            guard let self else { return }
+            let ms = TerrainRenderer.frameGPUSeconds(start: done.gpuStartTime, end: done.gpuEndTime,
+                                                     previousEnd: self.lastFrameGPUEnd.withLock { $0 }) * 1000
+            self.lastFrameGPUEnd.withLock { $0 = done.gpuEndTime }
+            DispatchQueue.main.async { self.stats.gpuMilliseconds = ms }
         }
         cmd.commit()
     }
 
+    /// When the last drawn frame's command buffer finished on the GPU.
+    let lastFrameGPUEnd = OSAllocatedUnfairLock(initialState: 0.0)
+    /// A frame's own GPU time: from its start, or from the end of the frame ahead of it if that
+    /// was still running (two frames are queued whenever the GPU can't keep up with the screen,
+    /// always on a 120 Hz one), to its end. Start to end alone counts the overlap twice.
+    public static func frameGPUSeconds(start: Double, end: Double, previousEnd: Double) -> Double {
+        Swift.max(0, end - Swift.max(start, previousEnd))
+    }
+
     /// Number of frames a snapshot renders at one camera so the cloud history converges.
     public static let snapshotFrames = 24
+    /// The passes a snapshot times one by one (`Stats.passMilliseconds`, in this order): the
+    /// frame's setup (fine detail, tree scatter and shadow maps, the sea's waves) with the depth
+    /// prepass, the clouds, the sun's shadow rays, the lamps' rays, the shading of every surface,
+    /// and the antialiasing resolve with the present.
+    /// How near a lamp (m) the camera must be for its shadow rays to be shared over 2×2 blocks.
+    static let lampShareRange = 30.0
+    public static let timedPasses = ["depth", "clouds", "rays", "lamps", "surfaces", "post"]
 
     /// Renders a view offscreen and returns it as 8-bit RGB, top row first: `snapshotFrames`
     /// frames at the same camera, so the clouds look as they do in the running app.
     /// Lets tools and CI inspect what the app draws without a window or screen capture.
+    /// `warmup` seconds before it, the sea runs on at 60 frames a second up to `clock` (so the
+    /// whitecaps' foam has built up and faded as in the running app; the clock ends where it was).
     public func snapshot(width: Int, height: Int, eye: SIMD3<Double>, forward: SIMD3<Float>,
-                         colorFormat: MTLPixelFormat = .bgra8Unorm_srgb) throws -> [UInt8] {
-        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: colorFormat, width: width, height: height, mipmapped: false)
-        colorDesc.usage = [.renderTarget]
-        colorDesc.storageMode = .shared
-        guard let color = device.makeTexture(descriptor: colorDesc), let cmd = queue.makeCommandBuffer(),
-              let timed = queue.makeCommandBuffer()
+                         colorFormat: MTLPixelFormat = .bgra8Unorm_srgb, warmup: Double = 0) throws -> [UInt8] {
+        let color = try snapshotTarget(width: width, height: height, colorFormat: colorFormat)
+        let budget = bakeBudget
+        bakeBudget = .max
+        defer { bakeBudget = budget }
+        guard let cmd = queue.makeCommandBuffer(), let timed = queue.makeCommandBuffer()
         else { throw RendererError.setup("snapshot targets") }
         // A fresh history, then enough frames at this camera for it to settle. Frames count
         // as 1/60 s apart for the trees' LOD fades, as in the running app.
         flora?.fixedFrameTime = 1.0 / 60
         historyValid = false
+        ocean.resetHistory()
+        try runUp(to: clock, seconds: warmup, color: color, eye: eye, forward: forward)
         for k in 0..<TerrainRenderer.snapshotFrames {
             // Load every tile the view needs before the first frame: snapshots don't stream.
             encode([cmd], color: color, eye: eye, forward: forward, synchronousStreaming: k == 0)
@@ -608,9 +962,10 @@ public final class TerrainRenderer {
             stats.floraTriangles = counts.triangles
             stats.shadowCasters = flora?.casterCounts() ?? []
             stats.coverBlades = groundCover?.lastDrawn ?? (0, 0)
+            stats.coverClusters = groundCover?.lastClusters ?? 0
         }
-        let passes = (0..<3).compactMap { _ in queue.makeCommandBuffer() }
-        if passes.count == 3 {
+        let passes = (0..<TerrainRenderer.timedPasses.count).compactMap { _ in queue.makeCommandBuffer() }
+        if passes.count == TerrainRenderer.timedPasses.count {
             encode(passes, color: color, eye: eye, forward: forward)
             stats.passMilliseconds = passes.map { pass in
                 pass.commit()
@@ -619,6 +974,109 @@ public final class TerrainRenderer {
             }
         }
 
+        return rgb(color)
+    }
+
+    /// Frames as the running app draws them, history kept from one to the next: after
+    /// `warmup` seconds at 60 frames a second up to `clock`, `count` frames `step` seconds
+    /// apart (the frames between drawn too, 1/60 s apart), each as 8-bit RGB, top row first.
+    /// For the surf's and the whitecaps' motion, and for flicker from frame to frame.
+    public func snapshotSequence(width: Int, height: Int, eye: SIMD3<Double>, forward: SIMD3<Float>,
+                                 count: Int, step: Double, warmup: Double,
+                                 colorFormat: MTLPixelFormat = .bgra8Unorm_srgb) throws -> [[UInt8]] {
+        let color = try snapshotTarget(width: width, height: height, colorFormat: colorFormat)
+        let budget = bakeBudget
+        bakeBudget = .max
+        defer { bakeBudget = budget }
+        flora?.fixedFrameTime = 1.0 / 60
+        historyValid = false
+        ocean.resetHistory()
+        let start = clock
+        walkStart = start
+        // Load every tile the view needs first: snapshots don't stream.
+        if let cmd = queue.makeCommandBuffer() {
+            encode([cmd], color: color, eye: eye, forward: forward, synchronousStreaming: true)
+            cmd.commit()
+        }
+        try runUp(to: start, seconds: Swift.max(warmup, 0.5), color: color, eye: eye, forward: forward)
+        var frames: [[UInt8]] = []
+        for k in 0..<count {
+            let target = start + Double(k) * step
+            let between = k == 0 ? 0 : Swift.max(Int((step * 60).rounded()) - 1, 0)
+            try runUp(to: target, seconds: Double(between) / 60, color: color, eye: eye, forward: forward)
+            clock = target
+            guard let cmd = queue.makeCommandBuffer() else { throw RendererError.setup("snapshot frame") }
+            let shot = framed(eye, forward)
+            encode([cmd], color: color, eye: shot.eye, forward: shot.forward)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            if ProcessInfo.processInfo.environment["ISLAND_LIP_DEBUG"] != nil { print(ocean.lip.debugSummary()) }
+            frames.append(rgb(color))
+        }
+        walkStart = nil
+        return frames
+    }
+
+    /// `snapshotSequence` walks the camera this fast (m/s) along `forward` on the level,
+    /// at its height above the ground, for checking popping in motion (Snapshots --walk).
+    public var walkSpeed: Double = 0
+    private var walkStart: Double?
+
+    /// A third-person rig for sequences (Snapshots --third-person): from the seconds since the
+    /// sequence's start, the eye, where it looks and the walker's body. Replaces `walkSpeed`.
+    public var rig: ((Double) -> (eye: SIMD3<Double>, forward: SIMD3<Float>, body: WalkerBodyPose?))?
+
+    /// A sequence frame's camera at the current clock: the rig's (posing the body), else walked.
+    private func framed(_ eye: SIMD3<Double>, _ forward: SIMD3<Float>) -> (eye: SIMD3<Double>, forward: SIMD3<Float>) {
+        if let rig, let start = walkStart {
+            let r = rig(clock - start)
+            walkerPose = r.body
+            return (r.eye, r.forward)
+        }
+        return (walked(eye, forward: forward), forward)
+    }
+
+    /// Where a walking sequence's camera is at the current clock.
+    private func walked(_ eye: SIMD3<Double>, forward: SIMD3<Float>) -> SIMD3<Double> {
+        guard let start = walkStart, walkSpeed != 0 else { return eye }
+        let level = SIMD2(Double(forward.x), Double(forward.y))
+        let length = (level.x * level.x + level.y * level.y).squareRoot()
+        guard length > 1e-6 else { return eye }
+        let moved = SIMD2(eye.x, eye.y) + level / length * (walkSpeed * (clock - start))
+        let above = eye.z - groundHeight(x: eye.x, y: eye.y)
+        return SIMD3(moved.x, moved.y, groundHeight(x: moved.x, y: moved.y) + above)
+    }
+
+    private func snapshotTarget(width: Int, height: Int, colorFormat: MTLPixelFormat) throws -> MTLTexture {
+        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: colorFormat, width: width, height: height, mipmapped: false)
+        colorDesc.usage = [.renderTarget]
+        colorDesc.storageMode = .shared
+        guard let color = device.makeTexture(descriptor: colorDesc) else { throw RendererError.setup("snapshot targets") }
+        return color
+    }
+
+    /// Frames 1/60 s apart over the `seconds` before `end` (none at `end` itself), the clock
+    /// set to each; committed in batches, waiting on each.
+    private func runUp(to end: Double, seconds: Double, color: MTLTexture, eye: SIMD3<Double>, forward: SIMD3<Float>) throws {
+        let frames = Int((seconds * 60).rounded())
+        var k = 0
+        while k < frames {
+            guard let cmd = queue.makeCommandBuffer() else { throw RendererError.setup("snapshot warm-up") }
+            for _ in 0..<Swift.min(8, frames - k) {
+                clock = end - Double(frames - k) / 60
+                let shot = framed(eye, forward)
+                encode([cmd], color: color, eye: shot.eye, forward: shot.forward)
+                k += 1
+            }
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+        clock = end
+    }
+
+    /// The colour target as 8-bit RGB, top row first.
+    private func rgb(_ color: MTLTexture) -> [UInt8] {
+        let width = color.width, height = color.height
         var bgra = [UInt8](repeating: 0, count: width * height * 4)
         bgra.withUnsafeMutableBytes { buf in
             color.getBytes(buf.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
@@ -632,9 +1090,46 @@ public final class TerrainRenderer {
         return rgb
     }
 
-    func makeTargets(width: Int, height: Int) -> Targets? {
+    func makeTargets(outputWidth: Int, outputHeight: Int, drawableWidth: Int, drawableHeight: Int) -> Targets? {
+        let drawScale = renderScale
+        let width = Swift.max(1, Int((Double(outputWidth) * drawScale).rounded()))
+        let height = Swift.max(1, Int((Double(outputHeight) * drawScale).rounded()))
+        var color: MTLTexture?, motion: MTLTexture?, upscaled: MTLTexture?, scaler: MTLFXTemporalScaler?
+        var resolved: [MTLTexture] = []
+        var depthUsage: MTLTextureUsage = [.renderTarget, .shaderRead]
+        func texture(_ format: MTLPixelFormat, _ w: Int, _ h: Int, _ usage: MTLTextureUsage) -> MTLTexture? {
+            let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
+            t.usage = usage
+            t.storageMode = .private
+            return device.makeTexture(descriptor: t)
+        }
+        if antialiasing == .temporal {
+            color = texture(shadeFormat, width, height, [.renderTarget, .shaderRead])
+            motion = texture(.rg16Float, width, height, [.shaderRead, .shaderWrite, .renderTarget])
+            resolved = (0..<2).compactMap { _ in texture(shadeFormat, width, height, [.shaderRead, .shaderWrite]) }
+            if color == nil || motion == nil || resolved.count < 2 { return nil }
+        }
+        if case .upscaled = antialiasing {
+            let d = MTLFXTemporalScalerDescriptor()
+            d.inputWidth = width
+            d.inputHeight = height
+            d.outputWidth = outputWidth
+            d.outputHeight = outputHeight
+            d.colorTextureFormat = shadeFormat
+            d.depthTextureFormat = depthFormat
+            d.motionTextureFormat = .rg16Float
+            d.outputTextureFormat = shadeFormat
+            d.isAutoExposureEnabled = false
+            guard let s = d.makeTemporalScaler(device: device) else { return nil }
+            scaler = s
+            depthUsage.formUnion(s.depthTextureUsage)
+            color = texture(shadeFormat, width, height, s.colorTextureUsage.union(.renderTarget))
+            motion = texture(.rg16Float, width, height, s.motionTextureUsage.union([.shaderWrite, .renderTarget]))
+            upscaled = texture(shadeFormat, outputWidth, outputHeight, s.outputTextureUsage.union(.shaderRead))
+            if color == nil || motion == nil || upscaled == nil { return nil }
+        }
         let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: depthFormat, width: width, height: height, mipmapped: false)
-        depthDesc.usage = [.renderTarget, .shaderRead]
+        depthDesc.usage = depthUsage
         depthDesc.storageMode = .private
         // Clouds at no more than 360 rows (half resolution at 720p, a quarter at 1440p),
         // so their cost stays near that of a 720p frame; the history smooths the rest.
@@ -646,7 +1141,20 @@ public final class TerrainRenderer {
             d.storageMode = .private
             return device.makeTexture(descriptor: d)
         }
-        var surface: MTLTexture?, sun: MTLTexture?
+        var surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
+        if lampLightPipeline != nil {
+            let m = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Uint, width: (width + 1) / 2,
+                                                             height: (height + 1) / 2, mipmapped: false)
+            m.usage = [.shaderRead, .shaderWrite]
+            m.storageMode = .private
+            lampMasks = device.makeTexture(descriptor: m)
+            if lampMasks == nil { return nil }
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
+            d.usage = [.shaderRead, .shaderWrite]
+            d.storageMode = .private
+            lamp = device.makeTexture(descriptor: d)
+            if lamp == nil { return nil }
+        }
         if sunShadowPipeline != nil {
             let surfaceDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Uint, width: width, height: height, mipmapped: false)
             surfaceDesc.usage = [.renderTarget, .shaderRead]
@@ -657,13 +1165,21 @@ public final class TerrainRenderer {
             sunDesc.storageMode = .private
             surface = device.makeTexture(descriptor: surfaceDesc)
             sun = device.makeTexture(descriptor: sunDesc)
-            if surface == nil || sun == nil { return nil }
+            let nearDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg16Float, width: (width + 3) / 4 + 1,
+                                                                    height: (height + 3) / 4 + 1, mipmapped: false)
+            nearDesc.usage = [.shaderRead, .shaderWrite]
+            nearDesc.storageMode = .private
+            nearSun = device.makeTexture(descriptor: nearDesc)
+            if surface == nil || sun == nil || nearSun == nil { return nil }
         }
         guard let depth = device.makeTexture(descriptor: depthDesc),
               let clouds = reduced(.rgba16Float), let cloudDistance = reduced(.rg32Float),
               let h0 = reduced(.rgba16Float), let h1 = reduced(.rgba16Float),
               let d0 = reduced(.rg32Float), let d1 = reduced(.rg32Float) else { return nil }
-        return Targets(width: width, height: height, depth: depth, surface: surface, sun: sun,
+        return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
+                       drawableWidth: drawableWidth, drawableHeight: drawableHeight,
+                       color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, nearSun: nearSun, lamp: lamp,
+                       lampMasks: lampMasks,
                        clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
     }
 
@@ -672,6 +1188,8 @@ public final class TerrainRenderer {
         var nodes: MTLBuffer
         var full: Int
         var half: Int
+        /// The nodes drawn, in the buffer's order.
+        var selected: [TerrainQuadtree.Node]
     }
 
     /// Picks this frame's nodes, asks for their tiles and uploads what has loaded.
@@ -708,21 +1226,21 @@ public final class TerrainRenderer {
         streamer.request(keys, synchronously: synchronously)
         let pages = streamer.update()
 
-        nodeBufferIndex = (nodeBufferIndex + 1) % nodeBuffers.count
-        let buffer = nodeBuffers[nodeBufferIndex]
-        let out = buffer.contents().bindMemory(to: NodeInstance.self, capacity: TerrainRenderer.maxNodes)
         let full = selected.filter { !$0.half }, half = selected.filter { $0.half }
-        var count = 0
-        for node in full + half where count < TerrainRenderer.maxNodes {
-            out[count] = NodeInstance(origin: SIMD2(Float(node.x), Float(node.y)), lod: Int32(node.lod),
-                                      quads: Int32(node.half ? TerrainRenderer.nodeQuads / 2 : TerrainRenderer.nodeQuads))
-            count += 1
+        let drawn = Array((full + half).prefix(TerrainRenderer.maxNodes))
+        let count = drawn.count
+        // A buffer of its own each frame: snapshots encode several frames into one command
+        // buffer, and a frame's nodes and slots must not change under it before it runs.
+        let draws = drawn.map {
+            DrawNode(origin: SIMD2(Float($0.x), Float($0.y)), lod: Int32($0.lod),
+                     quads: Int32($0.half ? TerrainRenderer.nodeQuads / 2 : TerrainRenderer.nodeQuads))
         }
+        let buffer = TerrainRenderer.buffer(device, draws)
         stats.nodes = count
         stats.residentTiles = streamer.residentCount
         stats.loadingTiles = streamer.backlog
         let fullCount = Swift.min(full.count, count)
-        return FrameTerrain(pages: pages, nodes: buffer, full: fullCount, half: count - fullCount)
+        return FrameTerrain(pages: pages, nodes: buffer, full: fullCount, half: count - fullCount, selected: drawn)
     }
 
     func bindTerrain(_ enc: MTLRenderCommandEncoder, frame: FrameTerrain) {
@@ -737,8 +1255,114 @@ public final class TerrainRenderer {
         enc.setVertexTexture(detail.texture, index: 3)
     }
 
+    /// Each lamp's light for this frame's uniforms: nothing by day (count 0), otherwise its
+    /// pose, cone, colour and intensity at the photocell's warm-up for `hour` and `day`.
+    func setLamps(_ u: inout Uniforms) {
+        u.lampLight = .zero
+        u.lampGlass = .zero
+        u.lampColour = (.zero, .zero, .zero, .zero)
+        guard !lampsOff else { return }
+        let light = floodlights.light(hour: hour, day: day, override: lampType)
+        guard !light.isEmpty else { return }
+        let lamps = floodlights.lamps
+        func position(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].position, lamps[k].cosInner) : .zero }
+        func direction(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].direction, lamps[k].cosOuter) : .zero }
+        func colour(_ k: Int) -> SIMD4<Float> {
+            k < lamps.count ? SIMD4(SIMD3<Float>(light[k].colour) * Float(light[k].output), lamps[k].intensity) : .zero
+        }
+        u.lampPosition = (position(0), position(1), position(2), position(3))
+        u.lampDirection = (direction(0), direction(1), direction(2), direction(3))
+        u.lampColour = (colour(0), colour(1), colour(2), colour(3))
+        u.lampLight = SIMD4(0, 0, 0, Float(lamps.count))
+        u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0, Float(floodlights.monochrome(override: lampType)))
+    }
+
+    /// Gives each of the frame's nodes its slot of the vertex pool and encodes the bake of
+    /// those new to the pool or whose data has changed (within `bakeBudget`). After the fine
+    /// detail's update, which the bake reads.
+    func bakeTerrain(_ cmd: MTLCommandBuffer, frame: FrameTerrain) {
+        stats.bakedNodes = 0
+        let nodes = frame.selected
+        guard !nodes.isEmpty else { return }
+        let keys = nodes.map {
+            TerrainVertexCache.Key(x: Float($0.x), y: Float($0.y), lod: Int32($0.lod), half: $0.half)
+        }
+        let levels = detail.levels
+        let regions = (0..<levels).map { k -> TerrainVertexCache.DetailRegion in
+            let l = detail.level(k)
+            return TerrainVertexCache.DetailRegion(origin: l.origin, valid: l.valid != 0)
+        }
+        let changes = streamer.changes
+        let size = Int32(TerrainDetail.size)
+        // The samples of detail level k a node's bake reads (its grid, a grid step round it
+        // for the slopes).
+        func span(_ r: BakeRecord, _ k: Int) -> (SIMD2<Int32>, SIMD2<Int32>) {
+            let spacing = detail.spacing(k)
+            let step = Double(terrainParams.cellMetres) * pow(2, Double(r.lod - levels))
+            let lo = SIMD2(Int32(((r.x - step) / spacing).rounded(.down)), Int32(((r.y - step) / spacing).rounded(.down)))
+            let hi = SIMD2(Int32(((r.x + r.size + step) / spacing).rounded(.down)),
+                           Int32(((r.y + r.size + step) / spacing).rounded(.down))) &+ 1
+            return (lo, hi)
+        }
+        func reach(_ lod: Int) -> Double { Double(terrainParams.cellMetres) * pow(2, Double(lod - levels)) + 20 }
+        let plan = vertexCache.plan(keys, budget: bakeBudget) { slot in
+            guard var r = bakeRecords[slot] else { return true }
+            if r.lod < levels {
+                for k in r.lod..<levels {
+                    let (lo, hi) = span(r, k)
+                    if !TerrainVertexCache.detailUnchanged(lo: lo, hi: hi, baked: r.detail[k], now: regions[k], size: size) {
+                        return true
+                    }
+                }
+            }
+            if r.checked != changes {
+                let pad = reach(r.lod)
+                if streamer.latestChange(x: r.x - pad, y: r.y - pad, size: r.size + 2 * pad) > r.tiles { return true }
+                r.checked = changes
+                bakeRecords[slot] = r
+            }
+            return false
+        }
+        if plan.grew || vertexCache.capacity > bakeRecords.count {
+            guard let pool = try? TerrainRenderer.makeVertexPool(device: device, slots: vertexCache.capacity) else {
+                fatalError("terrain vertex pool of \(vertexCache.capacity) slots")
+            }
+            vertexPool = pool
+            bakeRecords = Array(repeating: nil, count: vertexCache.capacity)
+        }
+        let out = frame.nodes.contents().bindMemory(to: DrawNode.self, capacity: nodes.count)
+        for (k, slot) in plan.slots.enumerated() { out[k].slot = Int32(slot) }
+        guard !plan.bake.isEmpty else { return }
+        let list = plan.bake.map { out[$0] }
+        for i in plan.bake {
+            let node = nodes[i]
+            bakeRecords[plan.slots[i]] = BakeRecord(x: node.x, y: node.y, size: node.size, lod: node.lod, tiles: changes,
+                                                    checked: changes, detail: regions)
+        }
+        stats.bakedNodes = plan.bake.count
+        guard let enc = cmd.makeComputeCommandEncoder() else { return }
+        enc.label = "terrain bake"
+        enc.setComputePipelineState(bakePipeline)
+        var params = terrainParams
+        enc.setBytes(&params, length: MemoryLayout<TerrainParams>.stride, index: 0)
+        var detailParams = detail.params
+        enc.setBytes(&detailParams, length: MemoryLayout<TerrainDetail.Params>.stride, index: 1)
+        enc.setBuffer(frame.pages, offset: 0, index: 2)
+        enc.setBuffer(TerrainRenderer.buffer(device, list), offset: 0, index: 3)
+        enc.setBuffer(vertexPool, offset: 0, index: 4)
+        enc.setTexture(streamer.tiles, index: 0)
+        enc.setTexture(skyVisibility, index: 1)
+        enc.setTexture(detail.texture, index: 2)
+        enc.setTexture(detail.rockMap, index: 3)
+        let row = TerrainRenderer.nodeQuads + 1
+        enc.dispatchThreads(MTLSize(width: row, height: row, depth: plan.bake.count),
+                            threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        enc.endEncoding()
+    }
+
     func drawTerrain(_ enc: MTLRenderCommandEncoder, frame: FrameTerrain) {
-        let stride = MemoryLayout<NodeInstance>.stride
+        let stride = MemoryLayout<DrawNode>.stride
+        enc.setVertexBuffer(vertexPool, offset: 0, index: 8)
         let quads = TerrainRenderer.nodeQuads
         if frame.full > 0 {
             enc.setVertexBuffer(frame.nodes, offset: 0, index: 4)
@@ -756,23 +1380,41 @@ public final class TerrainRenderer {
     /// the shading pass go one into each, so each can be timed on its own.
     private func encode(_ cmds: [MTLCommandBuffer], color: MTLTexture, eye: SIMD3<Double>, forward: SIMD3<Float>,
                         synchronousStreaming: Bool = false) {
-        let cmd = cmds[0]
-        let cloudCmd = cmds[Swift.min(1, cmds.count - 1)], shadeCmd = cmds[Swift.min(2, cmds.count - 1)]
-        let width = color.width, height = color.height
-        if targets?.width != width || targets?.height != height {
-            targets = makeTargets(width: width, height: height)
+        // One command buffer for the frame, or one per pass to time them apart (`timedPasses`).
+        func buffer(_ k: Int) -> MTLCommandBuffer { cmds[Swift.min(k, cmds.count - 1)] }
+        let cmd = buffer(0), cloudCmd = buffer(1), raysCmd = buffer(2), lampsCmd = buffer(3), shadeCmd = buffer(4),
+            postCmd = buffer(5)
+        // Only the temporal modes finish the frame in a texture of their own that can be upscaled.
+        let output = TerrainRenderer.internalSize(width: color.width, height: color.height,
+                                                  maxPixels: presentPipeline == nil ? nil : maxDrawnPixels)
+        if targets?.drawableWidth != color.width || targets?.drawableHeight != color.height
+            || targets?.outputWidth != output.width || targets?.outputHeight != output.height {
+            targets = makeTargets(outputWidth: output.width, outputHeight: output.height,
+                                  drawableWidth: color.width, drawableHeight: color.height)
             historyValid = false
         }
         guard let targets else { return }
+        let width = targets.width, height = targets.height
         let aspect = Float(width) / Float(Swift.max(height, 1))
         let proj = Matrix.perspective(fovY: 60 * .pi / 180, aspect: aspect, near: 0.3, far: 150_000)
+        // Culling, LOD and motion use the plain projection; drawing uses it shifted by this
+        // frame's sub-pixel jitter (Halton 2, 3 over 8 frames), which moves where each pixel
+        // samples the scene to (0.5, 0.5) + jitter (pixels, y down) for the scaler to combine.
         let viewProjection = proj * Matrix.lookDirection(forward)
+        var jittered = proj
+        var jitter = SIMD2<Float>(0, 0)
+        if antialiasing != .off {
+            jitter = SIMD2(TerrainRenderer.halton(frameNumber % 8 + 1, 2), TerrainRenderer.halton(frameNumber % 8 + 1, 3)) - 0.5
+            jittered.columns.2.x += 2 * jitter.x / Float(width)
+            jittered.columns.2.y -= 2 * jitter.y / Float(height)
+        }
+        let drawViewProjection = jittered * Matrix.lookDirection(forward)
         func f3(_ c: RGB) -> SIMD3<Float> { SIMD3(Float(c.r), Float(c.g), Float(c.b)) }
         func f4(_ k: Int) -> SIMD4<Float> { let c = light.skySH[k]; return SIMD4(Float(c.r), Float(c.g), Float(c.b), 0) }
         let d = light.direction
         var u = Uniforms(
-            viewProjection: viewProjection,
-            inverseViewProjection: viewProjection.inverse,
+            viewProjection: drawViewProjection,
+            inverseViewProjection: drawViewProjection.inverse,
             cameraPosition: SIMD3<Float>(Float(eye.x), Float(eye.y), Float(eye.z)),
             seaLevel: seaLevel,
             sunDirection: SIMD3<Float>(Float(d.x), Float(d.y), Float(d.z)),
@@ -784,15 +1426,25 @@ public final class TerrainRenderer {
                               // Wrapped to keep the noise coordinates small enough for Float.
                               Float(clock.truncatingRemainder(dividingBy: 86_400 * 4)), domainSize),
             cloudWind: SIMD4(Float(cos(windDirection) * windSpeed), Float(sin(windDirection) * windSpeed),
-                             Float(orographicGain), 0),
+                             // The night sky's turn: the sun's hour angle (radians).
+                             Float(orographicGain), Float((hour - 12) * Double.pi / 12)),
             previousViewProjection: previousViewProjection,
             previousCamera: SIMD4(previousCamera, 0),
-            frame: SIMD4(Float(width), Float(height), Float(frameNumber % 4096), historyValid ? 1 : 0))
+            frame: SIMD4(Float(width), Float(height), Float(frameNumber % 4096), historyValid ? 1 : 0),
+            jitter: SIMD4(jitter.x, jitter.y, Float(renderScale), antialiasing != .off ? 1 : 0))
+        setLamps(&u)
+        // The walker's body: this frame's matrices (and last frame's, for its motion) and its
+        // parts placed for the sun and lamp rays.
+        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
+        if walkerPose == nil { walkerBody.matrices.previous = nil }
+        walkerShadows?.update(cmd, pose: walkerPose)
+        u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
         // 0. Fine detail for the ground the camera has moved over, then this frame's trees on it
         // and their shadow maps.
         detail.update(cmd, eye: eye, streamer: streamer, terrainParams: terrainParams, pages: frameTerrain.pages)
+        bakeTerrain(cmd, frame: frameTerrain)
         flora?.scatter(cmd, uniforms: &u, eye: eye, forward: forward, viewProjection: viewProjection, terrainParams: terrainParams,
                        detail: detail, pages: frameTerrain.pages, tiles: streamer.tiles)
         groundCover?.update(cmd, uniforms: &u, eye: eye, viewProjection: viewProjection, renderHeight: height,
@@ -802,6 +1454,10 @@ public final class TerrainRenderer {
         flora?.renderShadows(cmd, uniforms: &u, eye: eye, forward: forward, sun: SIMD3(d.x, d.y, d.z),
                              aspect: Double(aspect), terrainParams: terrainParams, detail: detail,
                              pages: frameTerrain.pages, tiles: streamer.tiles)
+        // The sea's waves for this moment, its nodes and the sky it reflects.
+        ocean.update(cmd, uniforms: &u, eye: eye, viewProjection: viewProjection, time: clock, skyView: skyView, cloudMap: cloudMap)
+        stats.oceanNodes = ocean.drawnNodes
+        ocean.updateLip(cmd, uniforms: &u, terrainParams: terrainParams, eye: eye, time: clock)
 
         // 1. Terrain depth.
         let depthPass = MTLRenderPassDescriptor()
@@ -820,13 +1476,36 @@ public final class TerrainRenderer {
         enc.setDepthStencilState(prepassDepthState)
         enc.setCullMode(.none)
         enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+        enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
         bindTerrain(enc, frame: frameTerrain)
         drawTerrain(enc, frame: frameTerrain)
+        buildings?.drawPrepass(enc)
         flora?.drawPrepass(enc)
         groundCover?.drawPrepass(enc)
+        if let walkerDraw, walkerDraw.info.x > 0.001 {
+            enc.setDepthStencilState(prepassDepthState)
+            walkerBody.drawPrepass(enc, draw: walkerDraw, motion: targets.motion)
+        }
+        // Then the sea, in the same depth and surface buffers, so sun rays, clouds, motion and
+        // haze all see the water (and the terrain under it is never shaded: the water shades its
+        // floor). It writes its own motion straight into `motion`, the camera's fills in the rest.
+        enc.setDepthStencilState(seaDepthState)
+        bindTerrain(enc, frame: frameTerrain)
+        ocean.drawPrepass(enc, uniforms: &u, motion: targets.motion)
         enc.endEncoding()
+        // The camera's motion wherever nothing wrote its own this frame (motionWithParity).
+        if let motionPipeline, let motion = targets.motion, let enc = cmd.makeComputeCommandEncoder() {
+            enc.label = "motion"
+            var m = MotionParams(inverseJittered: drawViewProjection.inverse, current: viewProjection,
+                                 previous: historyValid ? previousViewProjection : viewProjection,
+                                 cameraStep: SIMD4(historyValid ? u.cameraPosition - previousCamera : .zero, Float(frameNumber % 4096 & 1)))
+            enc.setComputePipelineState(motionPipeline)
+            enc.setBytes(&m, length: MemoryLayout<MotionParams>.stride, index: 0)
+            enc.setTextures([targets.depth, motion], range: 0..<2)
+            enc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+            enc.endEncoding()
+        }
         flora?.buildHzb(cmd, depth: targets.depth, viewProjection: viewProjection, eye: eye, forward: forward)
-
         // 2. The cloud shadow map, then clouds at reduced resolution, marched up to that depth
         // and blended into the history.
         let previous = historyIndex, next = 1 - historyIndex
@@ -852,9 +1531,19 @@ public final class TerrainRenderer {
 
         // 3. Sun rays from every terrain pixel (after the cloud shadow map, which skips them
         // under thick cloud).
-        if let sunShadowPipeline, let terrainAccel, let surface = targets.surface, let sun = targets.sun,
-           let rays = shadeCmd.makeComputeCommandEncoder() {
+        if let sunShadowPipeline, let nearSunPipeline, let terrainAccel, let surface = targets.surface,
+           let sun = targets.sun, let nearSun = targets.nearSun, let rays = raysCmd.makeComputeCommandEncoder() {
             rays.label = "sun rays"
+            // The ground's small relief towards the sun, at one pixel per 4×4 block (nearSunMarch).
+            rays.setComputePipelineState(nearSunPipeline)
+            rays.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            var params = terrainParams
+            rays.setBytes(&params, length: MemoryLayout<TerrainParams>.stride, index: 1)
+            rays.setBuffer(frameTerrain.pages, offset: 0, index: 2)
+            var detailParams = detail.params
+            rays.setBytes(&detailParams, length: MemoryLayout<TerrainDetail.Params>.stride, index: 3)
+            rays.setTextures([surface, targets.depth, streamer.tiles, detail.texture, nearSun], range: 0..<5)
+            rays.dispatchThreads(MTLSize(width: nearSun.width, height: nearSun.height, depth: 1), threadsPerThreadgroup: group)
             rays.setComputePipelineState(sunShadowPipeline)
             rays.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             rays.setAccelerationStructure(terrainAccel, bufferIndex: 1)
@@ -863,6 +1552,14 @@ public final class TerrainRenderer {
                 rays.setTexture(maps, index: 6)
                 rays.setBytes(&trees, length: trees.count * 16, index: 3)
             }
+            if let buildings, let accel = buildings.accel {
+                rays.setAccelerationStructure(accel, bufferIndex: 4)
+                rays.setBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
+                var origin = buildings.accelOrigin
+                rays.setBytes(&origin, length: 12, index: 5)
+            }
+            walkerShadows?.bind(rays, raysIndex: 7, accelIndex: 8)
+            rays.setTexture(nearSun, index: 7)
             // The terrain at one pixel per 2×2 block, then the rest where those disagree.
             var pass: UInt32 = 0
             rays.setBytes(&pass, length: 4, index: 2)
@@ -873,9 +1570,43 @@ public final class TerrainRenderer {
             rays.endEncoding()
         }
 
-        // 4. Sky where nothing covers it, then the terrain's nearest surface, both with clouds.
+        // Which floodlights every pixel's surface sees past the buildings, at night.
+        let lampsLit = u.lampLight.w > 0.5
+        if lampsLit, let lampLightPipeline, let surface = targets.surface, let lamp = targets.lamp, let masks = targets.lampMasks,
+           let enc = lampsCmd.makeComputeCommandEncoder() {
+            enc.label = "lamps"
+            enc.setComputePipelineState(lampLightPipeline)
+            enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setTextures([surface, targets.depth, lamp, masks], range: 0..<4)
+            walkerShadows?.bind(enc, raysIndex: 7, accelIndex: 8)
+            if let buildings, let accel = buildings.accel {
+                enc.setAccelerationStructure(accel, bufferIndex: 4)
+                var origin = buildings.accelOrigin
+                enc.setBytes(&origin, length: 12, index: 5)
+            }
+            // Within kLampShareRange of a lamp its shadow rays pass close to its building's
+            // triangles and cost the most (10 ms at the pilot shack's door at 1440p): trace them
+            // at one pixel per 2×2 block, then the rest, sharing them where they agree. Further
+            // off, one pass is cheaper than the two passes' reads (0.8 against 2.8 ms on the runway).
+            let nearest = floodlights.lamps.map { simd_distance(SIMD3<Double>($0.position), eye) }.min() ?? .infinity
+            var pass: UInt32 = nearest < TerrainRenderer.lampShareRange ? 0 : 2
+            enc.setBytes(&pass, length: 4, index: 2)
+            if pass == 0 {
+                enc.dispatchThreads(MTLSize(width: (width + 1) / 2, height: (height + 1) / 2, depth: 1),
+                                    threadsPerThreadgroup: group)
+                pass = 1
+                enc.setBytes(&pass, length: 4, index: 2)
+            }
+            enc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
+            enc.endEncoding()
+        }
+        // The shaders read the lamp texture only when lamps are lit with ray tracing.
+        if targets.lamp == nil { u.lampLight.w = 0 }
+
+        // 4. Sky where nothing covers it, then the nearest surface (terrain, trees, ground cover,
+        // then the sea over its own floor), all with clouds.
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = color
+        pass.colorAttachments[0].texture = targets.color ?? color
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = TerrainRenderer.skyClearColor
@@ -890,6 +1621,8 @@ public final class TerrainRenderer {
         shade.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
         shade.setFragmentTextures([skyView, cloudMap, targets.history[next], targets.historyDistance[next], cloudShadows],
                                   range: 0..<5)
+        ocean.bindSky(shade)
+        shade.setFragmentTexture(galaxy, index: 20)
         shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
         shade.setRenderPipelineState(pipeline)
@@ -897,17 +1630,107 @@ public final class TerrainRenderer {
         shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
         bindTerrain(shade, frame: frameTerrain)
         if let sun = targets.sun { shade.setFragmentTexture(sun, index: 5) }
+        shade.setFragmentTexture(lampsLit ? targets.lamp ?? noLampTexture : noLampTexture, index: 21)
         shade.setFragmentTexture(canopy, index: 6)
         shade.setFragmentTexture(canopyCover, index: 7)
         shade.setFragmentTextures([groundAlbedo, groundNormal] + groundWeights, range: 12..<17)
-        var floraRange = SIMD2<Float>(flora?.canopyRange ?? 0, flora?.casters != nil ? flora?.shadowRange ?? 0 : 0)
-        shade.setFragmentBytes(&floraRange, length: 8, index: 2)
+        var floraRange = SIMD4<Float>(flora?.canopyRange ?? 0, flora?.casters != nil ? flora?.shadowRange ?? 0 : 0,
+                                      flora?.patchRange ?? 0, 0)
+        shade.setFragmentBytes(&floraRange, length: 16, index: 2)
+        // The stand patches' colour, for the canopy shading past their range (FarStands).
+        var farStands = flora?.farStands ?? [SIMD4<Float>](repeating: .zero, count: 2 * Communities.table.count)
+        shade.setFragmentBytes(&farStands, length: farStands.count * 16, index: 5)
+        if let farViews = flora?.farViews { shade.setFragmentBuffer(farViews, offset: 0, index: 6) }
+        else { shade.setFragmentBuffer(noFarViews, offset: 0, index: 6) }
         var coverRange = groundCover?.terrainRange ?? .zero
         shade.setFragmentBytes(&coverRange, length: 16, index: 3)
+        var parallaxParams = parallax
+        shade.setFragmentBytes(&parallaxParams, length: 16, index: 4)
+        shade.setFragmentBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
         drawTerrain(shade, frame: frameTerrain)
-        flora?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
+        buildings?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
+        if let walkerDraw, walkerDraw.info.x > 0.001 {
+            walkerBody.drawShading(shade, draw: walkerDraw, skyVisibility: skyVisibility, horizons: horizons)
+        }
+        flora?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons,
+                           barkRelief: parallax.x > 0 ? barkParallax : .zero)
         groundCover?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
+        // The sea, where the prepass left it nearest.
+        shade.setDepthStencilState(depthState)
+        shade.setFragmentTextures([skyView, cloudMap, targets.history[next], targets.historyDistance[next], cloudShadows],
+                                  range: 0..<5)
+        if let sun = targets.sun { shade.setFragmentTexture(sun, index: 5) }
+        bindTerrain(shade, frame: frameTerrain)
+        ocean.drawShading(shade, uniforms: &u, terrainParams: terrainParams, pages: frameTerrain.pages, tiles: streamer.tiles)
+        // Then the breakers' lips and spray over it.
+        ocean.drawLip(shade, uniforms: &u)
+        // Halos round the lit lamps.
+        if lampsLit, let lampGlowPipeline {
+            shade.setRenderPipelineState(lampGlowPipeline)
+            shade.setDepthStencilState(lampGlowDepthState)
+            shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+            shade.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: floodlights.lamps.count)
+        }
         shade.endEncoding()
+
+
+        // 5. With upscaling: the frames so far accumulated to the output size, then copied into it.
+        // The present pass scales the output up to the drawable when it was finished smaller.
+        var drawableSize = SIMD2<Float>(Float(color.width), Float(color.height))
+        if let scaler = targets.scaler, let drawn = targets.color, let motion = targets.motion,
+           let upscaled = targets.upscaled, let presentPipeline {
+            scaler.colorTexture = drawn
+            scaler.depthTexture = targets.depth
+            scaler.motionTexture = motion
+            scaler.outputTexture = upscaled
+            scaler.inputContentWidth = width
+            scaler.inputContentHeight = height
+            // MetalFX takes the offset the other way round from ours (checked against native
+            // renders: 3 dB closer this way).
+            scaler.jitterOffsetX = -jitterSign * jitter.x
+            scaler.jitterOffsetY = -jitterSign * jitter.y
+            scaler.motionVectorScaleX = Float(width)
+            scaler.motionVectorScaleY = Float(height)
+            scaler.isDepthReversed = false
+            scaler.reset = !historyValid
+            scaler.encode(commandBuffer: postCmd)
+            let present = MTLRenderPassDescriptor()
+            present.colorAttachments[0].texture = color
+            present.colorAttachments[0].loadAction = .dontCare
+            present.colorAttachments[0].storeAction = .store
+            guard let enc = postCmd.makeRenderCommandEncoder(descriptor: present) else { return }
+            enc.label = "present"
+            enc.setRenderPipelineState(presentPipeline)
+            enc.setFragmentBytes(&drawableSize, length: 8, index: 0)
+            enc.setFragmentTexture(upscaled, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        } else if let taaPipeline, let drawn = targets.color, let motion = targets.motion, let presentPipeline,
+                  let resolve = postCmd.makeComputeCommandEncoder() {
+            // 5. Or our own resolve: this frame blended into the history along each pixel's motion.
+            let history = targets.resolved[historyIndex], output = targets.resolved[1 - historyIndex]
+            resolve.label = "taa"
+            resolve.setComputePipelineState(taaPipeline)
+            var valid: Float = historyValid ? 1 : 0
+            resolve.setBytes(&valid, length: 4, index: 0)
+            var sunHeight = u.sunDirection.z
+            resolve.setBytes(&sunHeight, length: 4, index: 1)
+            resolve.setTextures([drawn, motion, targets.depth, history, output], range: 0..<5)
+            resolve.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
+            resolve.endEncoding()
+            let present = MTLRenderPassDescriptor()
+            present.colorAttachments[0].texture = color
+            present.colorAttachments[0].loadAction = .dontCare
+            present.colorAttachments[0].storeAction = .store
+            guard let enc = postCmd.makeRenderCommandEncoder(descriptor: present) else { return }
+            enc.label = "present"
+            enc.setRenderPipelineState(presentPipeline)
+            enc.setFragmentBytes(&drawableSize, length: 8, index: 0)
+            enc.setFragmentTexture(output, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
 
         historyIndex = next
         historyValid = true
@@ -915,13 +1738,35 @@ public final class TerrainRenderer {
         previousViewProjection = viewProjection
         previousCamera = u.cameraPosition
     }
+
+    /// The radical inverse of `index` in `base`: Halton's low-discrepancy sequence in 0..<1.
+    static func halton(_ index: Int, _ base: Int) -> Float {
+        var f: Float = 1, r: Float = 0, i = index
+        while i > 0 {
+            f /= Float(base)
+            r += f * Float(i % base)
+            i /= base
+        }
+        return r
+    }
+}
+
+/// MotionParams in TerrainShaders.
+struct MotionParams {
+    var inverseJittered: simd_float4x4
+    var current: simd_float4x4
+    var previous: simd_float4x4
+    var cameraStep: SIMD4<Float>
 }
 
 extension TerrainRenderer {
     /// Crown cover per cell from the community weights and each community's canopy
     /// stems per hectare (Communities.table), taking a crown as ~25 m² and crowns as
     /// randomly placed: cover = 1 − exp(−stems × area).
-    static func canopyCoverTexture(device: MTLDevice, maps: FloraMaps?) throws -> MTLTexture {
+    /// Cut to nothing over the structures' footprints where trees may not grow, by the share
+    /// of each cell they cover, so no crown shade shows on a runway.
+    static func canopyCoverTexture(device: MTLDevice, maps: FloraMaps?, structures: StructureLookup,
+                                   domain: Double) throws -> MTLTexture {
         let first = maps?.weights.first
         let w = first?.width ?? 1, h = first?.height ?? 1
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: w, height: h, mipmapped: false)
@@ -936,6 +1781,16 @@ extension TerrainRenderer {
                 guard g.width == w, g.height == h, entry.canopy > 0 else { continue }
                 let c = Float(1 - exp(-entry.canopy * crownArea / 10_000))
                 for i in 0..<(w * h) { cover[i] += g.values[i] * c }
+            }
+        }
+        if !structures.zones.isEmpty, maps != nil {
+            let cell = Float(domain) / Float(w)
+            for j in 0..<h {
+                for i in 0..<w where cover[j * w + i] > 0 {
+                    let x0 = Float(i) * cell, y0 = Float(j) * cell
+                    guard structures.clearance(x: x0 + 0.5 * cell, y: y0 + 0.5 * cell) < cell else { continue }
+                    cover[j * w + i] *= 1 - structures.restrictedFraction(x0: x0, y0: y0, size: cell)
+                }
             }
         }
         cover.withUnsafeBytes { raw in

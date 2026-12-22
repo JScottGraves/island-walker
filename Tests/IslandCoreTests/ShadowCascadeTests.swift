@@ -89,4 +89,24 @@ final class ShadowCascadeTests: XCTestCase {
             XCTAssertEqual(a.z, b.z, accuracy: 1e-9)
         }
     }
+
+    /// The casters' dither is laid on the world's texel grid, not the map's: a ground point
+    /// keeps its dither cell as the map follows the walker.
+    func testCasterDitherStaysPutInTheWorld() {
+        let sun = SIMD3<Double>(0.5, 0.3, 0.6), forward = SIMD3<Double>(0.2, 1, -0.1)
+        func cell(_ point: SIMD3<Double>, eye: SIMD3<Double>) -> SIMD2<Double> {
+            let c = ShadowCascades.fit(eye: eye, forward: forward, sun: sun, splits: [20], tanHalfFovY: 0.577, aspect: 1.78,
+                                       resolutions: [1024], casterReach: 50)[0]
+            let uv = c.project(point - eye), offset = c.ditherOffset(eye: eye)
+            return SIMD2((uv.x * 1024 + offset.x).truncatingRemainder(dividingBy: 4096),
+                         (uv.y * 1024 + offset.y).truncatingRemainder(dividingBy: 4096))
+        }
+        let point = SIMD3<Double>(32852, 43650, 3)
+        let first = cell(point, eye: SIMD3(32852, 43633, 4))
+        for k in 1...60 {
+            let c = cell(point, eye: SIMD3(32852 + 0.003 * Double(k), 43633 + 0.011 * Double(k), 4))
+            XCTAssertEqual(c.x, first.x, accuracy: 1e-3, "step \(k)")
+            XCTAssertEqual(c.y, first.y, accuracy: 1e-3, "step \(k)")
+        }
+    }
 }

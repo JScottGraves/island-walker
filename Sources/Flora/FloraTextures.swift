@@ -14,6 +14,7 @@ public struct FloraTextures: Sendable {
     }
 
     public var cards: [Image]
+    /// Alpha: the bark's height (BarkRelief).
     public var bark: [Image]
 
     /// Alpha-test threshold the shader uses; mips keep the share of texels above it.
@@ -24,14 +25,18 @@ public struct FloraTextures: Sendable {
     /// Loads every texture in `FloraMaterial.cardTextures` and `.barkTextures`.
     public static func load() throws -> FloraTextures {
         let cards = try FloraMaterial.cardTextures.map { try image(named: $0, card: true) }
-        let bark = try FloraMaterial.barkTextures.map { try image(named: $0, card: false) }
+        let bark = try FloraMaterial.barkTextures.enumerated().map { k, name in
+            try image(named: name, card: false, relief: (BarkRelief.recipes[k], UInt32(k)))
+        }
         return FloraTextures(cards: cards, bark: bark)
     }
 
-    static func image(named name: String, card: Bool) throws -> Image {
+    static func image(named name: String, card: Bool,
+                      relief: (recipe: BarkRelief.Recipe, seed: UInt32)? = nil) throws -> Image {
         guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Assets")
                 ?? Bundle.module.url(forResource: name, withExtension: "png") else { throw LoadError.missing(name) }
-        let (size, rgba) = try decode(url: url)
+        var (size, rgba) = try decode(url: url)
+        if let relief { rgba = BarkRelief.addHeight(to: rgba, size: size, recipe: relief.recipe, seed: relief.seed) }
         return Image(size: size, mips: mipChain(rgba, size: size, preserveCoverage: card))
     }
 

@@ -18,6 +18,7 @@ How the system works today, with diagrams, is in [`docs/architecture/index.html`
 | `Engine` | Metal renderer (currently one whole-island mesh; streaming LOD comes next) |
 | `Walker` | First-person controller on the heightfield |
 | `IslandApp` | macOS app window |
+| `models/` | Blender sources and build scripts for props placed as structures (exported to `IslandCore/Models/*.glb`; see [`docs/models.md`](docs/models.md)) |
 
 ## Try it
 
@@ -27,7 +28,8 @@ Requires an Apple Silicon Mac with macOS 14+ and Xcode 16.
 swift build -c release
 # Bake an island and write hillshade.png, flow.png, rain.png, hardness.png, height.r32
 .build/release/islandgen --seed 42 --size 1024 --steps 400 --out out
-# Walk it (WASD, Shift to run, drag to look, F to fly, Space/C up/down while flying)
+# Walk it in third person (WASD, Shift to run, Shift twice and hold to sprint, mouse orbits the camera, hold the left button to look round without steering, hold Q to stand up, scroll zooms, V first person,
+# Esc frees the mouse, G body state, F to fly, Space/C up/down while flying, R to the airstrip)
 swift run -c release IslandApp out/height.r32
 # Or render the app's view from the summit, a ridge and the coast to out/app-*.png and exit
 swift run -c release IslandApp out/height.r32 --snapshot out

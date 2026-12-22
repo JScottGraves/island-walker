@@ -162,12 +162,10 @@ final class IslandCoreTests: XCTestCase {
         // band against the sky just above the horizon.
         let water = Look.lit(albedo: Look.deepWater, normalZ: 1, nDotL: Look.sunDirection.z, sunVisibility: 1, skyVisibility: 1)
         let cosView = 0.01
-        let sea = water.mix(Look.skyColor(sinElevation: cosView), Look.waterReflectance(cosView: cosView, distance: 40_000))
+        let sea = water.mix(Look.skyColor(sinElevation: cosView), Look.waterReflectance(cosView: cosView))
         let sky = Look.skyColor(sinElevation: 0)
         XCTAssertGreaterThan(sea.b, 0.8 * sky.b)
-        XCTAssertLessThan(Look.waterReflectance(cosView: 1, distance: 500), 0.03)
-        // A bay a couple of kilometres off, seen from a ridge, keeps mostly its own colour.
-        XCTAssertLessThan(Look.waterReflectance(cosView: 0.1, distance: 2000), 0.3)
+        XCTAssertLessThan(Look.waterReflectance(cosView: 1), 0.03)
     }
 
     func testSteepPaliStaysGreen() {
@@ -231,6 +229,24 @@ final class IslandCoreTests: XCTestCase {
         for k in 0..<(tree.lodCount - 1) {
             XCTAssertLessThan(tree.morphStart[k], tree.morphEnd[k])
             XCTAssertLessThan(tree.morphEnd[k], tree.morphStart[k + 1])
+        }
+    }
+
+    func testQuadtreeBoundsHoldTheGroundOnSteepSlopes() {
+        // A pali-like wall: 2 m rise per metre east (160 m per 80 m overview cell), so the
+        // ground inside one cell spans far more than the bounds' padding.
+        var overview = Grid(width: 64, height: 64, cellSize: 80)
+        for j in 0..<64 { for i in 0..<64 { overview[i, j] = Float((Double(i) + 0.5) * 80 * 2) } }
+        let tree = TerrainQuadtree(quads: 64, cellMetres: 0.3125, domain: 5120, overview: overview)
+        for x in stride(from: 0.0, to: 5100, by: 13.7) {
+            for size in [20.0, 40.0, 80.0] {
+                let b = tree.heightBounds(x: x, y: 1000, size: size)
+                for (dx, dy) in [(0.0, 0.0), (size, 0), (0, size), (size, size), (size / 2, size / 2)] {
+                    let h = overview.meshHeight(x: x + dx, y: 1000 + dy)
+                    XCTAssertLessThanOrEqual(b.lo, h, "x \(x) size \(size)")
+                    XCTAssertGreaterThanOrEqual(b.hi, h, "x \(x) size \(size)")
+                }
+            }
         }
     }
 }

@@ -79,6 +79,174 @@ final class IslandGenTests: XCTestCase {
         XCTAssertEqual(h[30, 4], 30, accuracy: 0.01, "full lift beyond the flexure distance")
     }
 
+    /// A cone island ringed by a 3 km wave-cut platform just below sea level, as erosion
+    /// leaves it, over a steep flank beyond. Shelving re-imposes a sea floor that deepens
+    /// from the shore like Oahu's: shallow in the first few hundred metres, tens of metres
+    /// at 2 km, and the original flank kept far out. Land is untouched.
+    func testShelfDeepensTheWaveCutPlatform() {
+        let n = 640, cell = 50.0
+        var g = Grid(width: n, height: n, cellSize: cell)
+        for y in 0..<n {
+            for x in 0..<n {
+                let r = (pow(Double(x - n / 2) + 0.5, 2) + pow(Double(y - n / 2) + 0.5, 2)).squareRoot() * cell
+                let off = r - 4000
+                g[x, y] = Float(off < 0 ? 300 * -off / 4000 : off < 3000 ? -0.3 : -0.3 - 0.2 * (off - 3000))
+            }
+        }
+        let before = g
+        Island.shelve(&g, seaLevel: 0, seed: 1)
+        for i in 0..<g.count where before.values[i] > 0 { XCTAssertEqual(g.values[i], before.values[i]) }
+        for i in 0..<g.count where before.values[i] <= 0 { XCTAssertLessThan(g.values[i], 0, "sea stays sea") }
+        let shelf = ShelfProfile.measure(g, seaLevel: 0).all
+        let median = { (d: Double) in shelf.depth[ShelfProfile.distances.firstIndex(of: d)!][1] }
+        XCTAssertLessThan(median(100), 6, "shallows next to the shore")
+        XCTAssertGreaterThan(median(100), 0.5)
+        XCTAssertLessThan(median(500), 15)
+        XCTAssertGreaterThan(median(1000), 8)
+        XCTAssertGreaterThan(median(2000), 30, "no kilometres-wide flat at sea level")
+        XCTAssertGreaterThan(median(3000), 70)
+        XCTAssertLessThan(shelf.bandArea[0], 2, "almost no sea shallower than 1 m")
+        // Far out, the original flank (deeper than the shelf) is kept.
+        let far = n / 2 + Int(4000 / cell) + Int(10_500 / cell)
+        XCTAssertEqual(g[far, n / 2], before[far, n / 2], accuracy: 1e-3)
+        var again = before
+        Island.shelve(&again, seaLevel: 0, seed: 1)
+        XCTAssertEqual(again.values, g.values, "deterministic")
+    }
+
+    /// Refining with a separate sea floor: land and coastline come from the unshelved grid
+    /// alone, so they are the same as without the shelf, and the water still deepens from
+    /// nothing at the waterline (the surf's foam and swash need its first decimetres).
+    func testRefineTakesTheSeaFloorFromTheShelf() {
+        // Sea west of x = 8 on a 0.3 m platform, a plain rising 2 m per 100 m east of it.
+        var coarse = Grid(width: 48, height: 16, cellSize: 78.125)
+        for y in 0..<16 { for x in 0..<48 { coarse[x, y] = x < 8 ? -0.3 : Float(Double(x - 7) * 78.125 * 0.02) } }
+        var shelved = coarse
+        Island.shelve(&shelved, seaLevel: 0, seed: 3)
+        let area = Realism.drainageArea(coarse, seaLevel: 0)
+        var p = Refine.Params()
+        p.factor = 8
+        p.shoreSmoothing = 0  // reshapes the low shore (testRefineSmoothsTheCoastline)
+        let plain = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p)
+        let fine = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p, seaFloor: shelved)
+        var shallow = 0, sea = 0
+        for i in 0..<fine.count {
+            if plain.values[i] > 0 {
+                XCTAssertEqual(fine.values[i], plain.values[i], "land is unchanged")
+            } else {
+                XCTAssertLessThan(fine.values[i], 0)
+                sea += 1
+                if fine.values[i] > -0.4 { shallow += 1 }
+            }
+        }
+        XCTAssertGreaterThan(shallow, 0, "the water deepens from the waterline, not in a step")
+        // 300 m out the shelf's depth, not the platform's.
+        let x = 8 * 8 - Int(300 / fine.cellSize), y = 8 * 8
+        XCTAssertLessThan(fine[x, y], -4)
+        XCTAssertGreaterThan(fine[x, y], -15)
+    }
+
+    /// A coast running at a slant across the 78 m grid: the bilinear waterline zigzags cell by
+    /// cell (a sawtooth of 78 m teeth seen from above); the smoothed shore runs straight, keeps
+    /// its place, and climbs out of the sea as a gentle beach.
+    func testRefineSmoothsTheCoastline() {
+        // Land east of a line 0.35 cells east per cell north, rising 2 m per 100 m; sea 20 m deep.
+        let n = 48
+        var coarse = Grid(width: n, height: n, cellSize: 78.125)
+        for y in 0..<n {
+            for x in 0..<n {
+                let d = (Double(x) - 12 - 0.35 * Double(y)) * 78.125
+                coarse[x, y] = d > 0 ? Float(1 + d * 0.02) : -20
+            }
+        }
+        let area = Realism.drainageArea(coarse, seaLevel: 0)
+        var p = Refine.Params()
+        p.factor = 8
+        p.detail = 0
+        p.gentle = 0
+        p.crestSharpen = 0
+        p.shoreWander = 0
+        var raw = p
+        raw.shoreSmoothing = 0
+        let jagged = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: raw, seaFloor: coarse)
+        let smooth = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p, seaFloor: coarse)
+        // Waterline per fine row (first land cell from the west) against a fitted straight line,
+        // away from the grid's edges.
+        func waterline(_ g: Grid) -> (rms: Double, mean: Double) {
+            var xs: [Double] = [], ys: [Double] = []
+            for y in (8 * 8)..<(g.height - 8 * 8) {
+                guard let x = (0..<g.width).first(where: { g[$0, y] > 0 }) else { continue }
+                xs.append(Double(x)); ys.append(Double(y))
+            }
+            let m = Double(xs.count)
+            let my = ys.reduce(0, +) / m, mx = xs.reduce(0, +) / m
+            var sxy = 0.0, syy = 0.0
+            for k in 0..<xs.count {
+                sxy += (ys[k] - my) * (xs[k] - mx)
+                syy += (ys[k] - my) * (ys[k] - my)
+            }
+            let slope = sxy / syy
+            var squares = 0.0
+            for k in 0..<xs.count {
+                let e = xs[k] - (mx + slope * (ys[k] - my))
+                squares += e * e
+            }
+            return ((squares / m).squareRoot() * g.cellSize, mx * g.cellSize)
+        }
+        let before = waterline(jagged), after = waterline(smooth)
+        XCTAssertGreaterThan(before.rms, 8, "the bilinear coast zigzags")
+        // (A straight line read off whole 9.8 m cells is itself 2.8 m RMS.)
+        XCTAssertLessThan(after.rms, 0.5 * before.rms, "the smoothed coast runs straighter")
+        XCTAssertEqual(after.mean, before.mean, accuracy: 30, "and stays where it was")
+        // A flat beach the swash can run up: 50 m inland of the waterline about 0.6 m up (beachSlope 0.012).
+        let y = n * 8 / 2
+        let x0 = (0..<smooth.width).first(where: { smooth[$0, y] > 0 })!
+        XCTAssertEqual(Double(smooth[x0 + Int(50 / smooth.cellSize), y]), 0.6, accuracy: 0.3)
+        XCTAssertEqual(Realism.measure(smooth).pits, 0)
+    }
+
+    /// A beach's underwater step (Params.shorefaceSlope, shorefaceDepth): the floor drops steeply
+    /// off the waterline and levels out at ~2.5 m, and the shore ramp's cap (shoreSlope, ~1.5%)
+    /// that follows smoothShore doesn't raise it back to a 1:70 bed the waves spill across.
+    func testRefineKeepsTheShorefaceStep() {
+        let n = 48
+        var coarse = Grid(width: n, height: n, cellSize: 78.125)
+        for y in 0..<n {
+            for x in 0..<n {
+                let d = (Double(x) - 12) * 78.125
+                coarse[x, y] = d > 0 ? Float(1 + d * 0.02) : -20
+            }
+        }
+        let area = Realism.drainageArea(coarse, seaLevel: 0)
+        var p = Refine.Params()
+        p.factor = 8
+        p.detail = 0
+        p.gentle = 0
+        p.crestSharpen = 0
+        p.shoreWander = 0
+        let fine = Refine.refine(coarse, drainageArea: area, seaLevel: 0, params: p, seaFloor: coarse)
+        let y = n * 8 / 2
+        let x0 = (0..<fine.width).first(where: { fine[$0, y] > 0 })!
+        func depth(_ metres: Double) -> Double { -Double(fine[x0 - Int((metres / fine.cellSize).rounded()), y]) }
+        // 2.5 (1 − e^(−0.08 d / 2.5)): ~0.7 m at 10 m, ~1.5 m at 30 m, ~2.1 m at 60 m.
+        XCTAssertEqual(depth(30), 1.5, accuracy: 0.4, "steep off the waterline")
+        XCTAssertEqual(depth(60), 2.1, accuracy: 0.4)
+        XCTAssertEqual(Realism.measure(fine).pits, 0)
+    }
+
+    func testGeneratedIslandHasNoShallowPlatform() {
+        var p = Island.Params()
+        p.seed = 42
+        p.size = 256
+        p.steps = 200
+        let h = Island.generate(p).height
+        let shelf = ShelfProfile.measure(h, seaLevel: 0).all
+        XCTAssertGreaterThan(shelf.depth[ShelfProfile.distances.firstIndex(of: 1000)!][1], 8)
+        XCTAssertGreaterThan(shelf.depth[ShelfProfile.distances.firstIndex(of: 2000)!][1], 30)
+        XCTAssertLessThan(shelf.bandArea[0], 40, "Oahu has 27 km² of sea shallower than 1 m")
+        XCTAssertEqual(Realism.measure(h).pits, 0)
+    }
+
     func testRefineAddsDetailWithoutPits() {
         var p = Island.Params()
         p.size = 64

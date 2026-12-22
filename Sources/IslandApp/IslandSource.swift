@@ -61,7 +61,7 @@ enum IslandSource {
         let domain = (try? bundle.channel("height")).map { Double($0.size) * $0.cellMetres } ?? 0
         let canopy = domain > 0 ? Look.canopyMap(weights: weights, domain: domain) : nil
         let communities = Look.communities.compactMap { weights[$0.channel] }
-        return DetailMaps(rain: map("rain"), drainage: map("drainage"), hardness: map("hardness"), canopy: canopy,
+        return DetailMaps(rain: map("rain"), drainage: map("drainage"), hardness: map("hardness"), rock: map("rock"), exposure: map("exposure"), canopy: canopy,
                           communities: communities.count == Look.communities.count ? communities : [])
     }
 
@@ -84,6 +84,21 @@ enum IslandSource {
             weights.append(g)
         }
         return FloraMaps(weights: weights, site: FloraMaps.site(mai: map("mai"), exposure: map("exposure")))
+    }
+
+    /// The man-made structures islandgen placed (structures.json in the bundle), or none
+    /// for a bundle without them or with `--structures off` (the bundle's heights stay graded).
+    /// `--models off` keeps them but drops the Blender models they name (their pads stay), for
+    /// A/B timing.
+    static func structures() -> [Structure] {
+        guard Snapshots.option("--structures") != "off", let bundle = bundle() else { return [] }
+        let all = bundle.structures()
+        guard Snapshots.option("--models") == "off" else { return all }
+        return all.map { s in
+            var bare = s
+            bare.properties["model"] = nil
+            return bare
+        }
     }
 
     /// Standing trade-wind cloud coverage: islandgen's clouds-trades.r32 next to the

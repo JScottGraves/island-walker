@@ -22,6 +22,14 @@ public struct Realism: Sendable {
     public var pits: Int
     public var landAreaKm2: Double
     public var reliefMetres: Double
+    /// Knife-edge crests (research/pali-rock.md): the fraction of land where, along some
+    /// direction (the axes or the diagonals), the ground drops away on both sides by at least
+    /// tan 35° × the distance, at 1, 2 and 4 cells. A crest rounded wider than the distance
+    /// fails it, so the 1-cell share against the 4-cell one says how sharp the crests are.
+    public var knife: [Double]
+    /// 99th and 99.9th percentiles over land of the change of slope across a cell (the
+    /// negative Laplacian × the cell; 2 × the flank slope on a knife-edge, as RockCover's crest).
+    public var crestCurvature: [Double]
 
     public static let channelArea = 1e6 // m²
 
@@ -112,9 +120,43 @@ public struct Realism: Sendable {
         let denominator = m * sxx - sx * sx
         let hack = m > 2 && denominator > 0 ? (m * sxy - sx * sy) / denominator : 0
 
+        let crests = Self.crests(h, land: land)
         return Realism(hypsometry: hyps, hypsometricIntegral: integral, slopeHistogram: histogram,
                        cliffFraction: Double(cliffs) / Double(landCount), drainageDensity: density,
-                       hackExponent: hack, pits: pits, landAreaKm2: landKm2, reliefMetres: relief)
+                       hackExponent: hack, pits: pits, landAreaKm2: landKm2, reliefMetres: relief,
+                       knife: crests.knife, crestCurvature: crests.curvature)
+    }
+
+    /// The knife-edge shares and crest curvature percentiles (see `knife`, `crestCurvature`).
+    static func crests(_ h: Grid, land: [Int]) -> (knife: [Double], curvature: [Double]) {
+        let w = h.width, cell = h.cellSize
+        let steep = tan(35 * Double.pi / 180)
+        let steps = [1, 2, 4]
+        let directions = [(1, 0), (0, 1), (1, 1), (1, -1)]
+        var counts = [Double](repeating: 0, count: steps.count)
+        var curvature = [Float]()
+        curvature.reserveCapacity(land.count)
+        for i in land {
+            let x = i % w, y = i / w
+            let c = h.values[i]
+            for (k, r) in steps.enumerated() {
+                for (dx, dy) in directions {
+                    let ax = x - dx * r, ay = y - dy * r, bx = x + dx * r, by = y + dy * r
+                    guard h.contains(ax, ay), h.contains(bx, by) else { continue }
+                    let run = Double(r) * cell * (dx != 0 && dy != 0 ? 2.0.squareRoot() : 1)
+                    if Double(Swift.min(c - h[ax, ay], c - h[bx, by])) >= steep * run { counts[k] += 1; break }
+                }
+            }
+            guard h.contains(x - 1, y), h.contains(x + 1, y), h.contains(x, y - 1), h.contains(x, y + 1) else { continue }
+            let lap = h[x - 1, y] + h[x + 1, y] + h[x, y - 1] + h[x, y + 1] - 4 * c
+            curvature.append(-lap / Float(cell))
+        }
+        curvature.sort()
+        func quantile(_ q: Double) -> Double {
+            curvature.isEmpty ? 0 : Double(curvature[Swift.min(curvature.count - 1, Int(q * Double(curvature.count)))])
+        }
+        let n = Double(Swift.max(land.count, 1))
+        return (counts.map { $0 / n }, [quantile(0.99), quantile(0.999)])
     }
 
     /// Plain drainage area (m²) of every land cell by steepest descent, as `measure` counts
@@ -157,6 +199,8 @@ public struct Realism: Sendable {
             "pits": pits,
             "landAreaKm2": r(landAreaKm2, 10),
             "reliefMetres": r(reliefMetres, 10),
+            "knifeEdge1-2-4cells": knife.map { r($0, 100000) },
+            "crestCurvatureP99-P999": crestCurvature.map { r($0, 1000) },
         ]
     }
 }
