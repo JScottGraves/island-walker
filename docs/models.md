@@ -395,12 +395,14 @@ the shack, the hangar and the floodlight).
 
 `models/robot_macaque.py` builds the walker's body (`Models/robot-macaque.glb`) as one glTF
 node per rigid part (pelvis, abdomen, chest, neck, head, a battery pack when `BATTERY` is on, and per limb thigh/shank/
-foot/toes or upper arm/forearm/hand/fingers), each with its origin at its joint and parented
+foot or upper arm/forearm/hand, then three thumb bones and two for each finger and toe), each with its origin at its joint and parented
 down the chain. Export it with:
 
     blender -b --factory-startup --python models/robot_macaque.py -- export Sources/IslandCore/Models/robot-macaque.glb
 
-`StructureModel.parts` lists every drawn node with its vertices, pivot and parent. The
+`StructureModel.parts` lists every drawn node with its vertices, pivot and parent, and
+`StructureModel.joints` the ones with nothing drawn: `l_fingers`, `l_toes` and their right-hand
+twins, where the weight rolls over a hand or foot, which the gait and the clips pose. The
 Walker module's `Skeleton` reads them in the body frame (x right, y forward, z up: the
 structure frame's (u, −v, up)), and `Gait` poses them. `WalkerBodyRenderer` draws the parts
 in one draw, each vertex naming its part. Material names map as usual, with the walker's own
@@ -420,7 +422,7 @@ the old joints, cut across the body at gaps between its rings into `meshy_pelvis
 leave out the outer 2% of each part's vertices along each axis, so a loose flange doesn't
 stretch a box past the part.
 The arms are one Meshy arm (`models/meshy-arms.blend`), generated hanging straight, cut at its
-elbow and wrist centres and across the knuckles; each piece is turned onto its old bone (elbow
+elbow and wrist centres; each piece is turned onto its old bone (elbow
 hinge along x, palm down, fingers forward on the ground) about its old joint, and the whole arm
 mirrored for the right (`MESHY_ARMS`). The shoulder joint is the chest socket's centre
 (`SOCKET`, 5 cm behind and 2.6 cm above the procedural `SHOULDER`): the whole arm is moved
@@ -428,11 +430,17 @@ back 5 cm with it (the hands land 5 cm further back, the arm keeps its slant and
 the upper arm's shaft lengthened 1.4 cm, so the ball on top is centred in the socket and
 turns about its own centre (`ShoulderSocketTests` checks ball, socket and joint coincide).
 The legs are one Meshy hind leg (`models/meshy-legs.blend`), standing straight, cut at its
-knee and ankle centres and across the toes' roots: thigh and shank on their old bones (kneecap
-forward), the foot and toes scaled 0.85 so the ankle keeps its height with the sole flat on the
-ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`). The toes are cut at the walker's
-toe joint, so they bend where they join the foot. The chest's open neck socket is capped with a
+knee and ankle centres: thigh and shank on their old bones (kneecap
+forward), the foot scaled 0.85 so the ankle keeps its height with the sole flat on the
+ground, the big toe inside, mirrored for the other side (`MESHY_LEGS`). The chest's open neck socket is capped with a
 low gunmetal dome.
+`models/walker_digits.py` then cuts the hands and feet into bones: `l_thumb_1…3`, `l_index_1/2`,
+`l_middle_…`, `l_ring_…`, `l_little_…`, and `l_toe1_1/2` (the big toe) to `l_toe5_…`, with a plain
+dark barrel in each joint. It also levels the hand (Meshy modelled it cupped, so two fingers
+hovered 5 to 8 cm up), scales it 1.1 and stands it on its fingers with the palm raised, as
+macaques walk. It has been run: it works on the arms and legs as they were at commit f07d296
+(check those two files out first to run it again), writing both blends and the joints' places,
+`models/walker_digits.json`, which `robot_macaque.py` reads.
 Every Meshy part keeps Meshy's own UVs, so its textures fit it as generated:
 `models/meshy_textures.py` (run once per group, below) writes each group's maps at 1024² as
 JPEG to `models/textures/meshy-GROUP-{base,normal,mr}.jpg` (`mr`: roughness in green,
@@ -444,7 +452,13 @@ discs, the chest's neck cap, a few with collapsed UVs) keep their flat engine co
 
 (`torso`, `arm` and `leg` likewise, with `meshy-torso/arms/legs.blend` and the textured
 originals `torso-meshy.blend`, `arm-meshy.blend`, `leg-meshy.blend`.) The exported model is
-about 5.6 MB, 3.6 MB of it the twelve maps.
+about 5.9 MB, 3.6 MB of it the twelve maps.
+The Walker module's `Digits` bends the fingers, thumbs and toes, last, over the gait or the
+clips: each bone closes from wide open till it touches a `Solid`, a function saying whether a
+point is inside something. `WalkerWorld.solid` is the ground and the boxes on it. **For holding
+things**, the same closing is the grip: give the hand `Digits.Hold.grip` and a `Solid` that also
+covers the object, and the fingers and thumb wrap it (`DigitsTests.testAHandClosesRoundABar`).
+Still to be built for that: reaching the hand to the object, and carrying it with the hand.
 Shadows come from a rounded box fitted round each part (fingers and toes left out).
 Rename or remove a part and the skeleton's lookups (`Skeleton(model:)`) will name what's
 missing.
