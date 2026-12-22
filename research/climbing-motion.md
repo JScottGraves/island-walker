@@ -80,6 +80,8 @@ What the walker does (`Leap`, `.descent`), keeping the way it was going so the p
 
 Lower than 1.75 m the hands reach the ground nearly from the edge and the feet spring straight off it. Off eaves there is no face, so it springs from the edge. Off a side at more than 60° from square, or with no level ground in front, it jumps down like a hop.
 
+It lands only where there is level room for both hands and both feet: as far out as it would, else nearer in, else up to 0.45 m to one side, drifting there on the way down (off the container onto the pallets beside its end).
+
 ## Hops
 
 Leaping primates push off with the hind limbs, 1.4–4.1 m/s at take-off, and turn the trunk in flight for the landing ([Janisch 2024](https://par.nsf.gov/biblio/10523834)); see also macaque-gait.md, "Hops and falls".
@@ -87,3 +89,5 @@ Leaping primates push off with the hind limbs, 1.4–4.1 m/s at take-off, and tu
 - It keeps the speed it came at through the crouch (0.10–0.15 s) and the flight; it used to stop dead to crouch. Coming at a ledge it takes off up to 0.6 m further out (0.28 s of travel), and running it lands further in.
 - The back arches as the hind legs drive and rounds as they tuck; the trunk pitches up (32° for 0.85 m) and nose down for the landing.
 - The hands leave and land one after the other, the hands before the feet, and the walk picks up in step from the leading foot.
+- A hand swinging past its shoulder keeps about 0.3 m from it, and the push-off ends at 93% of the leg's length: folded shut or locked straight, a joint whips round in a frame or two.
+- Landing on something as short as itself, it runs its speed off over its hands before the next hop.
