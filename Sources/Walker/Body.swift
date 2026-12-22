@@ -303,7 +303,14 @@ public struct Body: Sendable {
             let s = speed
             guard s > 1e-9 else { break }
             var ahead = probe(direction: velocity / s, reach: s * h, world: world)
-            if ahead == .free, let normal = sideBlock(h: h, world: world) { ahead = .blocked(normal: normal) }
+            if ahead == .free, let normal = sideBlock(h: h, world: world) {
+                // Slantways off a box its side meets the edge first: down it all the same.
+                if stance == .fours, pushing > 0.3, let down = descent(direction: velocity / s, world: world), (down.exit * normal).sum() < 0 {
+                    start(down)
+                    return
+                }
+                ahead = .blocked(normal: normal)
+            }
             // Coming at a ledge with some speed it springs before it's up against it.
             if ahead == .free, stance == .fours, pushing > 0.3, s > 0.5 {
                 let early = Swift.min(s * Leap.anticipation.time, Leap.anticipation.most)

@@ -73,7 +73,7 @@ extension Gait {
         case .hop: hopMoves(leap, &plan, ground: ground)
         case .descent(let face): descentMoves(leap, face: face, &plan, ground: ground)
         }
-        for l in 0..<4 { fitReach(l, &plan, leap) }
+        for l in 0..<4 { fitReach(l, &plan, leap, ground: ground) }
         return plan
     }
 
@@ -174,7 +174,7 @@ extension Gait {
 
     /// Holds limb `l`'s hand or foot down only while the limb reaches (as on a climb), and bends
     /// each move's path past where it goes.
-    private func fitReach(_ l: Int, _ plan: inout LeapPlan, _ leap: Leap) {
+    private func fitReach(_ l: Int, _ plan: inout LeapPlan, _ leap: Leap, ground: (Double, Double) -> Double) {
         var at = plan.start[l], posture = plan.posture[l], down = 0.0
         at.z = plan.base[l]
         func stretch(_ p: SIMD3<Double>, _ posture: SIMD3<Double>, at t: Double) -> Double {
@@ -199,8 +199,40 @@ extension Gait {
                 m.a = at + m.bent.0
                 m.b = m.target + m.bent.1
             }
+            clear(&m, from: at, leap, ground: ground)
             plan.moves[l][i] = m
             (at, posture, down) = (m.target, m.posture, m.window.upperBound)
+        }
+    }
+
+    /// Where a move's path is, `e` of the way along it from `at`.
+    private func along(_ m: LeapMove, from at: SIMD3<Double>, _ e: Double) -> SIMD3<Double> {
+        let f = 1 - e
+        return at * (f * f * f) + m.a * (3 * f * f * e) + m.b * (3 * f * e * e) + m.target * (e * e * e)
+    }
+
+    /// Bends a move's path clear of the ground and of ledges on its way: up onto one, held back
+    /// till it's high enough; over the edge of one, raised.
+    private func clear(_ m: inout LeapMove, from at: SIMD3<Double>, _ leap: Leap, ground: (Double, Double) -> Double) {
+        func height(_ p: SIMD3<Double>, ahead: Double = 0) -> Double {
+            let w = leap.world(p + SIMD3(0, ahead, 0))
+            return ground(w.x, w.y)
+        }
+        let low = height(at)
+        let climbs = low < height(m.target) - 0.3
+        for _ in 0..<24 {
+            let hit = (1..<20).map { Double($0) / 20 }.first { e in
+                let q = along(m, from: at, e), next = height(q, ahead: 0.04)
+                return height(q) > q.z + 0.001 || (e < 0.85 && next > q.z && low < next - 0.3)
+            }
+            guard let hit else { return }
+            if climbs {
+                m.a += SIMD3(0, -0.06, 0.03)
+                m.b += SIMD3(0, -0.02, 0.01)
+            } else {
+                m.a.z += hit < 0.5 ? 0.06 : 0.03
+                m.b.z += hit < 0.5 ? 0.03 : 0.06
+            }
         }
     }
 
@@ -215,8 +247,7 @@ extension Gait {
             if t >= m.window.upperBound { (at, posture) = (m.target, m.posture); continue }
             if t <= m.window.lowerBound { break }
             let u = (t - m.window.lowerBound) / (m.window.upperBound - m.window.lowerBound)
-            let e = ramp(u), f = 1 - e
-            var q = at * (f * f * f) + m.a * (3 * f * f * e) + m.b * (3 * f * e * e) + m.target * (e * e * e)
+            var q = along(m, from: at, ramp(u))
             let w = leap.world(q)
             q.z = Swift.max(q.z, ground(w.x, w.y) + 0.01 * ramp(u / 0.1) * ramp((1 - u) / 0.1))
             let s = ramp(u / 0.5), r = ramp((u - 0.5) / 0.5)

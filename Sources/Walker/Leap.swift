@@ -46,7 +46,7 @@ public struct Leap: Sendable {
     let height: Double
 
     /// The take-off crouch of a hop: this long (s), and this much longer a metre up.
-    public static let crouchTime = (least: 0.10, perMetre: 0.06)
+    public static let crouchTime = (least: 0.10, perMetre: 0.05)
     /// A running start takes off for a ledge this far ahead of it (s of its travel, at most m).
     static let anticipation = (time: 0.22, most: 0.6)
     private static let middle = Climb.middle
@@ -259,16 +259,21 @@ extension Body {
         return nil
     }
 
+    /// Goes off on `leap`.
+    mutating func start(_ leap: Leap) {
+        hop = leap
+        state = .hopping
+        verticalSpeed = 0
+    }
+
     mutating func startHop(to: SIMD3<Double>, over top: Double, world: WalkerWorld) {
         let across = SIMD2(to.x - position.x, to.y - position.y)
         let distance = Swift.max((across * across).sum().squareRoot(), 1e-9)
         if position.z - to.z > Body.highestHop, let down = descent(direction: across / distance, world: world) {
-            hop = down
+            start(down)
         } else {
-            hop = Leap(hopFrom: position, to: to, over: top, heading: heading, velocity: velocity)
+            start(Leap(hopFrom: position, to: to, over: top, heading: heading, velocity: velocity))
         }
-        state = .hopping
-        verticalSpeed = 0
     }
 
     /// A step of the hop or the climb down: along its path, turning square to the edge;

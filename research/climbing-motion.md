@@ -84,6 +84,6 @@ Lower than 1.75 m the hands reach the ground nearly from the edge and the feet s
 
 Leaping primates push off with the hind limbs, 1.4–4.1 m/s at take-off, and turn the trunk in flight for the landing ([Janisch 2024](https://par.nsf.gov/biblio/10523834)); see also macaque-gait.md, "Hops and falls".
 
-- It keeps the speed it came at through the crouch and the flight; it used to stop dead to crouch. Coming at a ledge it takes off up to 0.6 m further out (0.22 s of travel), and running it lands further in.
+- It keeps the speed it came at through the crouch (0.10–0.15 s) and the flight; it used to stop dead to crouch. Coming at a ledge it takes off up to 0.6 m further out (0.22 s of travel), and running it lands further in.
 - The back arches as the hind legs drive and rounds as they tuck; the trunk pitches up (32° for 0.85 m) and nose down for the landing.
 - The hands leave and land one after the other, the hands before the feet, and the walk picks up in step from the leading foot.

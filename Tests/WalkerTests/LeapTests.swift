@@ -71,7 +71,7 @@ final class LeapTests: XCTestCase {
         XCTAssertEqual(f.last!.body.position.z, 0, accuracy: 1e-6)
     }
 
-    /// Slantways off a side it turns square to it; nearly along it, it just jumps off.
+    /// Slantways off a side it turns square to it.
     func testClimbsDownAtASlant() throws {
         let w = WalkerWorld(terrain: { _, _ in 0 }, boxes: [box(top: 2)])
         let f = try leap(w, from: SIMD3(-1.6, -1, 2), heading: simd_normalize(SIMD2(1, 0.6)))
