@@ -732,6 +732,25 @@ public struct Body: Sendable {
                     consider(b.closest(c), 0)
                 }
             }
+            // A ramp's sides where its top is over a hop above the feet (under a flight of
+            // stairs, or beside its upper end): fended off like a tall collider.
+            for r in world.ramps where r.box.bottom < z + height {
+                let q = r.box.local(c)
+                let inside = abs(q.x) < r.box.half.x && abs(q.y) < r.box.half.y
+                let near = r.box.closest(c)
+                guard r.surface(near.x, near.y) > z + Body.highestHop + 1e-6 else { continue }
+                if inside {
+                    let gx = r.box.half.x - abs(q.x), gy = r.box.half.y - abs(q.y)
+                    let out = gx < gy ? SIMD2(q.x < 0 ? -1.0 : 1.0, 0) : SIMD2(0, q.y < 0 ? -1.0 : 1.0)
+                    let depth = Swift.min(gx, gy) + Body.radius
+                    if depth > deepest {
+                        deepest = depth
+                        best = (r.box.world(out) - r.box.centre) * depth
+                    }
+                } else {
+                    consider(near, 0)
+                }
+            }
             if deepest > 1e-9 {
                 // The deepest of the circles decides (summing would double-push a wall that
                 // two circles touch).

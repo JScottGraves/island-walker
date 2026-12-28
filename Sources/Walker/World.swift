@@ -11,27 +11,36 @@ public struct WalkerWorld {
     public var seaLevel: Double
     /// Walls that block at any height (a hangar's walls, its door leaves).
     public var walls: [WallSegment]
-    /// Structure colliders: stood on or hopped onto when low, walls when tall.
+    /// Structure colliders: stood on or hopped onto when low, walls when tall (and a
+    /// building's walls, `ColliderBox.wall`, at any height).
     public var boxes: [ColliderBox]
+    /// A building's ramps and stairs: walked up and down like the ground.
+    public var ramps: [Ramp]
     /// Tree trunks near the body.
     public var trunks: [Trunk]
 
     public init(terrain: @escaping (Double, Double) -> Double, seaLevel: Double = 0,
-                walls: [WallSegment] = [], boxes: [ColliderBox] = [], trunks: [Trunk] = []) {
+                walls: [WallSegment] = [], boxes: [ColliderBox] = [], ramps: [Ramp] = [], trunks: [Trunk] = []) {
         self.terrain = terrain
         self.seaLevel = seaLevel
         self.walls = walls
         self.boxes = boxes
+        self.ramps = ramps
         self.trunks = trunks
     }
 
     /// The surface the body stands on at (x, y) for a body whose feet are at `feet`: the
-    /// terrain, or the top of a collider there low enough to step or hop onto (within
-    /// `reach` of the feet; a taller one is a wall, `blocking`).
+    /// terrain, or the top of a collider or a ramp there low enough to step or hop onto
+    /// (within `reach` of the feet; a taller one is a wall, `blocking`). A floor overhead
+    /// (a storey above) is out of reach, so each storey stands on its own floor.
     public func ground(_ x: Double, _ y: Double, feet: Double, reach: Double = Body.highestHop) -> Double {
         var h = terrain(x, y)
-        for b in boxes where b.contains(x, y) && b.top <= feet + reach + 1e-6 && b.top > h {
+        for b in boxes where !b.wall && b.contains(x, y) && b.top <= feet + reach + 1e-6 && b.top > h {
             h = b.top
+        }
+        for r in ramps where r.box.contains(x, y) {
+            let s = r.surface(x, y)
+            if s <= feet + reach + 1e-6, s > h { h = s }
         }
         return h
     }
@@ -48,7 +57,7 @@ public struct WalkerWorld {
     /// Whether a collider is a wall for a body with feet at `feet`: its top beyond a hop, and
     /// its bottom below the body's back.
     public func blocks(_ b: ColliderBox, feet: Double, height: Double = Body.height) -> Bool {
-        b.top > feet + Body.highestHop + 1e-6 && b.bottom < feet + height
+        b.top > feet + (b.wall ? 0.02 : Body.highestHop + 1e-6) && b.bottom < feet + height
     }
 
     /// Water depth over the ground at (x, y) (≤ 0 on dry land).
@@ -89,14 +98,19 @@ public struct ColliderBox: Sendable, Equatable {
     public var top: Double
     /// What's drawn of its top, where that isn't flat (nil: as flat as the box).
     public var relief: SurfaceRelief?
+    /// A building's wall (or railing): fends the body off at any height, never stood on,
+    /// hopped onto or climbed.
+    public var wall: Bool
 
-    public init(centre: SIMD2<Double>, axis: SIMD2<Double>, half: SIMD2<Double>, bottom: Double, top: Double, relief: SurfaceRelief? = nil) {
+    public init(centre: SIMD2<Double>, axis: SIMD2<Double>, half: SIMD2<Double>, bottom: Double, top: Double,
+                relief: SurfaceRelief? = nil, wall: Bool = false) {
         self.centre = centre
         self.axis = axis
         self.half = half
         self.bottom = bottom
         self.top = top
         self.relief = relief
+        self.wall = wall
     }
 
     /// How far under its top a palm or a sole comes to rest at (x, y) (m).
@@ -143,6 +157,31 @@ public struct ColliderBox: Sendable, Equatable {
     public func closest(_ p: SIMD2<Double>) -> SIMD2<Double> {
         let q = local(p)
         return world(SIMD2(Swift.min(Swift.max(q.x, -half.x), half.x), Swift.min(Swift.max(q.y, -half.y), half.y)))
+    }
+}
+
+/// A ramp or a flight of stairs: a solid wedge under a top that rises along one of its box's
+/// axes to `box.top` at its high end. Walked like the ground; the body is fended off its
+/// sides only where its top is more than a hop over the feet.
+public struct Ramp: Sendable, Equatable {
+    public var box: ColliderBox
+    /// Rise per metre along the box's axis and across it (one of them zero).
+    public var rise: SIMD2<Double>
+
+    public init(box: ColliderBox, rise: SIMD2<Double>) {
+        self.box = box
+        self.rise = rise
+    }
+
+    /// The top's height over (x, y) (clamped to the box's footprint).
+    public func surface(_ x: Double, _ y: Double) -> Double {
+        let q = box.local(SIMD2(x, y))
+        var drop = 0.0
+        for i in 0..<2 where rise[i] != 0 {
+            let c = Swift.min(Swift.max(q[i], -box.half[i]), box.half[i])
+            drop += abs(rise[i]) * (box.half[i] - (rise[i] > 0 ? c : -c))
+        }
+        return box.top - drop
     }
 }
 

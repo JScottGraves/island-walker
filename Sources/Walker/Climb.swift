@@ -238,7 +238,7 @@ extension Body {
             return side >= 0 && enter <= leave ? (enter, side, dl) : nil
         }
         var best: (t: Double, climb: Climb)?
-        for b in world.boxes {
+        for b in world.boxes where !b.wall {
             let rise = b.top - z
             guard rise > Body.highestHop + 1e-6, rise <= Body.highestClimb + 1e-6, let (enter, side, dl) = entry(b) else { continue }
             // Down to the feet, or eaves: the wall it walks up the nearest collider under them
@@ -246,7 +246,7 @@ extension Body {
             var footing = 0.0
             if b.bottom > z + Body.highestStep {
                 let walls = world.boxes.compactMap { w -> Double? in
-                    guard w != b, world.blocks(w, feet: z), w.top >= b.bottom - 0.5, w.top < b.top,
+                    guard w != b, !w.wall, world.blocks(w, feet: z), w.top >= b.bottom - 0.5, w.top < b.top,
                           let e = entry(w), e.t >= enter - 1e-6, e.t - enter <= Body.deepestEaves else { return nil }
                     return e.t - enter
                 }

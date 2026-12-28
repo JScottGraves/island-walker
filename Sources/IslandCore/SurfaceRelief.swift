@@ -114,5 +114,9 @@ public struct SurfaceRelief: Sendable, Equatable {
 
 extension StructureModel {
     /// Each collider's relief (`boxes` order).
-    public func reliefs() -> [SurfaceRelief?] { boxes.map { SurfaceRelief(of: $0, mesh: mesh) } }
+    public func reliefs() -> [SurfaceRelief?] {
+        // A building's floors and ramps are drawn as flat as their boxes (and a storey's
+        // floor is too big to sample): only COL_ boxes' tops have a relief.
+        boxes.map { $0.kind == .solid ? SurfaceRelief(of: $0, mesh: mesh) : nil }
+    }
 }

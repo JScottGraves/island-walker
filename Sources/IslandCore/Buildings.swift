@@ -522,7 +522,7 @@ extension StructureModel {
             out.mesh.vertices[k].normal = turn(out.mesh.vertices[k].normal)
         }
         out.boxes = boxes.map {
-            Collider(lo: SIMD3(-$0.hi.x, -$0.hi.y, $0.lo.z), hi: SIMD3(-$0.lo.x, -$0.lo.y, $0.hi.z))
+            Collider(lo: SIMD3(-$0.hi.x, -$0.hi.y, $0.lo.z), hi: SIMD3(-$0.lo.x, -$0.lo.y, $0.hi.z), kind: $0.kind, rise: -$0.rise)
         }
         out.lamps = lamps.map {
             var l = $0
