@@ -165,14 +165,18 @@ public struct ChaseCamera: Sendable {
         // collider in the way (not the ground, walls or trunks).
         allowed = 0
         var rise = 0.0
+        // How far back it stands before anything makes it rise.
+        var unraised: Double? = nil
         let step = 0.1
         var s = step
         let up = SIMD3<Double>(0, 0, 1)
         while s <= distance + 1e-9 {
             var q = p - f * s + up * rise
             if !clear(q, world: world) {
+                if rise == 0 && unraised == nil { unraised = allowed }
                 let more = colliderRise(q, world: world)
-                guard more > 0, rise + more <= ChaseCamera.highestLift, clear(q + up * more, world: world) else { break }
+                guard more > 0, rise + more <= ChaseCamera.highestLift, clear(q + up * more, world: world),
+                      !Self.covered(q, by: more, world: world) else { break }
                 rise += more
                 q += up * more
             }
@@ -189,21 +193,30 @@ public struct ChaseCamera: Sendable {
             }
             // The hips if it can, else the pivot (at the container's very foot the hips need
             // more than `highestLift`).
+            var found = false
             search: for drop in [ChaseCamera.sightDrop, 0] {
                 var s = allowed
                 while s >= ChaseCamera.nearest - 1e-9 {
                     var r = 0.0
                     while r <= ChaseCamera.highestLift + 1e-9 {
                         let q = p - f * s + up * r
-                        if clear(q, world: world), !near.contains(where: { Self.hides($0, from: q, to: p - up * drop) }) {
+                        if clear(q, world: world), !near.contains(where: { Self.hides($0, from: q, to: p - up * drop) }),
+                           !near.contains(where: { Self.hides($0, from: q, to: p, raise: 0) }) {
                             allowed = s
                             rise = r
+                            found = true
                             break search
                         }
                         r += step
                     }
                     s -= step
                 }
+            }
+            // Nowhere raised sees the body (a ceiling over it, a narrow stairwell): pulled in
+            // as close as it must be, unraised, rather than left over a roof or up through a floor.
+            if !found {
+                allowed = unraised ?? allowed
+                rise = 0
             }
         }
         let wanted = Swift.min(distance, allowed)
@@ -271,19 +284,31 @@ public struct ChaseCamera: Sendable {
         var rise = 0.0
         for b in world.boxes where q.z > b.bottom - c && q.z < b.top + c && b.top > q.z - 3 {
             let d = b.closest(xy) - xy
-            if (d * d).sum().squareRoot() < c { rise = Swift.max(rise, b.top + c + 0.01 - q.z) }
+            guard (d * d).sum().squareRoot() < c else { continue }
+            // Never over a wall: a building's walls run up to the floor above.
+            if b.wall { return 0 }
+            rise = Swift.max(rise, b.top + c + 0.01 - q.z)
         }
         return rise
     }
 
-    /// Whether box b (its top raised 0.1 m) stands between a and c: a slab test in its own frame.
-    static func hides(_ b: ColliderBox, from a: SIMD3<Double>, to c: SIMD3<Double>) -> Bool {
+    /// Whether a box hangs over q within `rise` (and the clearance) above it: a floor or a
+    /// ceiling the camera would rise through.
+    static func covered(_ q: SIMD3<Double>, by rise: Double, world: WalkerWorld) -> Bool {
+        let c = ChaseCamera.clearance
+        return world.boxes.contains { b in
+            b.bottom > q.z && b.bottom < q.z + rise + c && b.contains(q.x, q.y)
+        }
+    }
+
+    /// Whether box b (its top raised `raise`) stands between a and c: a slab test in its own frame.
+    static func hides(_ b: ColliderBox, from a: SIMD3<Double>, to c: SIMD3<Double>, raise: Double = 0.1) -> Bool {
         func local(_ q: SIMD3<Double>) -> SIMD3<Double> {
             let l = b.local(SIMD2(q.x, q.y))
             return SIMD3(l.x, l.y, q.z)
         }
         let o = local(a), e = local(c) - o
-        let lo = SIMD3(-b.half.x, -b.half.y, b.bottom), hi = SIMD3(b.half.x, b.half.y, b.top + 0.1)
+        let lo = SIMD3(-b.half.x, -b.half.y, b.bottom), hi = SIMD3(b.half.x, b.half.y, b.top + raise)
         var t0 = 0.0, t1 = 1.0
         for i in 0..<3 {
             if abs(e[i]) < 1e-12 {

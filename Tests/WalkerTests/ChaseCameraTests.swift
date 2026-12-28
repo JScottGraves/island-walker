@@ -53,6 +53,30 @@ final class ChaseCameraTests: XCTestCase {
         XCTAssertLessThan(settle(&c2, Body(x: 0, y: 0, world: walled), walled).distance, 1.5)
     }
 
+    func testStaysUnderTheCeilingIndoors() {
+        // A room: floor above at 2.8–3.0 m, a wall 2 m behind the body up to it, the body
+        // facing north. The camera pulls in under the ceiling; it never rises over the wall
+        // into the room above.
+        let ceiling = ColliderBox(centre: SIMD2(0, 0), axis: SIMD2(1, 0), half: SIMD2(4, 4), bottom: 2.8, top: 3.0)
+        // Behind it a wall, or a solid block (a stair's side), near enough that the camera
+        // can't stand far enough back under the ceiling.
+        for (wall, y) in [(true, -2.1), (false, -2.1), (true, -1.2), (false, -1.2)] {
+            let behind = ColliderBox(centre: SIMD2(0, y), axis: SIMD2(1, 0), half: SIMD2(4, 0.1), bottom: 0, top: 3.0, wall: wall)
+            let world = WalkerWorld(terrain: { _, _ in 0 }, boxes: [ceiling, behind])
+            for pitch in [-0.6, -0.2, 0.3] {
+                var camera = ChaseCamera(yaw: 0, pitch: pitch)
+                let view = settle(&camera, Body(x: 0, y: 0, world: world), world)
+                XCTAssertLessThan(view.eye.z, 2.8, "wall \(wall) at \(y), pitch \(pitch)")
+                XCTAssertGreaterThan(view.eye.y, y + 0.1, "wall \(wall) at \(y), pitch \(pitch)")
+            }
+        }
+        // A crate under the ceiling (no wall): risen over only as far as the ceiling allows.
+        let crate = ColliderBox(centre: SIMD2(0, -2.0), axis: SIMD2(1, 0), half: SIMD2(3, 1.3), bottom: 0, top: 1.2)
+        let room = WalkerWorld(terrain: { _, _ in 0 }, boxes: [ceiling, crate])
+        var camera = ChaseCamera(yaw: 0, pitch: -0.2)
+        XCTAssertLessThan(settle(&camera, Body(x: 0, y: 0, world: room), room).eye.z, 2.8)
+    }
+
     /// Whether the sight line from a to b passes through box.
     static func hidden(by box: ColliderBox, from a: SIMD3<Double>, to b: SIMD3<Double>) -> Bool {
         (0...200).contains { k in

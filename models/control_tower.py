@@ -125,17 +125,23 @@ def stairwell(kit, coll):
 
 
 def floors(kit, coll):
-    hole_e = (EAST[0], EAST[1], -FLIGHT, FLIGHT)
-    hole_m = (MID[0], MID[1], -FLIGHT, FLIGHT)
+    # Every drawn edge of a slab or ceiling is buried in the wall it meets (halfway into the
+    # blockwork, or the spine's middle), never on its face: a slab edge on a wall's face
+    # fights it for the pixels (a flickering strip round every room). The walked floors
+    # stay on the rooms.
+    mid = (SPINE[0] + SPINE[1]) / 2
+    hole_e = (mid, EAST[1], -FLIGHT, FLIGHT)
+    hole_m = (MID[0], mid, -FLIGHT, FLIGHT)
     outer = (-HALF, HALF, -HALF, HALF)
     inner = (-IN, IN, -IN, IN)
+    drawn = (-IN - WALL / 2, IN + WALL / 2, -IN - WALL / 2, IN + WALL / 2)
     # The ground floor: a slab on the apron, its top a step up.
     K.slab(kit, coll, outer, TOPS[0], TOPS[0] - FOOTING, floor=inner)
-    K.slab(kit, coll, inner, TOPS[1], SLAB, [hole_e], floor=inner)
-    K.slab(kit, coll, inner, TOPS[2], SLAB, [hole_m], floor=inner)
+    K.slab(kit, coll, drawn, TOPS[1], SLAB, [hole_e], floor=inner)
+    K.slab(kit, coll, drawn, TOPS[2], SLAB, [hole_m], floor=inner)
     # Plastered ceilings under the slabs (and the roof), the paint gone grey and flaking.
     for top, holes in ((TOPS[1], [hole_e]), (TOPS[2], [hole_m]), (TOPS[3], [hole_e]), (ROOF, [])):
-        for r in K.rectangles_minus(inner, holes):
+        for r in K.rectangles_minus(drawn, holes):
             box(kit.unique("ceiling"), r[0], r[1], r[2], r[3], top - SLAB - 0.015, top - SLAB, kit.M["plaster"], coll)
     # The cab's floor reaches out as the catwalk round it.
     cat = (-CATWALK, CATWALK, -CATWALK, CATWALK)
