@@ -98,7 +98,8 @@ enum Snapshots {
     /// and `hangar-roof` at the apron's hangar; `fuel-tank`, `fuel-tank-close`,
     /// `fuel-dispenser` and `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
     /// `pilot-shack…` at the pilot shack; `chocks…` at the chocks; `extinguisher-cart…` at the
-    /// extinguisher cart by the floodlight; `cargo…` at the cargo yard the walker climbs.
+    /// extinguisher cart by the floodlight; `cargo…` at the cargo yard the walker climbs;
+    /// `control-tower…` at the control tower and inside it.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         // From the bundle even with `--structures off`, so the same spots can be compared.
         guard let s = IslandSource.bundle()?.structures().first(where: { $0.kind == "airstrip" }),
@@ -211,6 +212,26 @@ enum Snapshots {
             let toward: Double = (IslandSource.bundle()?.structures().first { $0.kind == "hangar" })
                 .map { shack.local(x: $0.x, y: $0.y).u < 0 ? 1 : -1 } ?? 1
             views.append(look("pilot-shack-apron", from: (-8 * toward, 38), at: (-25 * toward, 0), pitch: 3))
+        }
+        if let tower = IslandSource.bundle()?.structures().first(where: { $0.kind == "control-tower" }) {
+            // The control tower (models/control_tower.py; u its x, v its front, minus its y):
+            // `control-tower` out on the apron, up at it; `control-tower-door` at its front door;
+            // inside at eye height on each floor: `-office` (ground floor), `-stairs` (the foot
+            // of the first flight, up it), `-radio` (first floor), `-cab` (out over the console
+            // to the runway) and `-catwalk` (along its west side).
+            func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double,
+                      floor: Double? = nil) -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = tower.world(u: from.u, v: from.v), b = tower.world(u: at.u, v: at.v)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                                pitch: pitch * radians), floor.map { $0 + 1.6 })
+            }
+            views.append(look("control-tower", from: (14, 26), at: (0, 0), pitch: 14))
+            views.append(look("control-tower-door", from: (-1.6, 8), at: (-1.6, 0), pitch: 4))
+            views.append(look("control-tower-office", from: (-0.5, 3.0), at: (-3, -1), pitch: -5, floor: 0.15))
+            views.append(look("control-tower-stairs", from: (3.1, 3.3), at: (3.1, -2), pitch: 22, floor: 0.15))
+            views.append(look("control-tower-radio", from: (0.5, 2.5), at: (-2, -3.3), pitch: -8, floor: 3.15))
+            views.append(look("control-tower-cab", from: (0.5, -2.5), at: (0, 6), pitch: -6, floor: 9.15))
+            views.append(look("control-tower-catwalk", from: (-4.6, -3.5), at: (-4.6, 6), pitch: -4, floor: 9.15))
         }
         if let chocks = IslandSource.bundle()?.structures().first(where: { $0.kind == "chocks" }),
            let hangar = IslandSource.bundle()?.structures().first(where: { $0.kind == "hangar" }),

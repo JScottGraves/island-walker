@@ -101,6 +101,12 @@ public struct Airstrip: StructureKind {
         public var cargoPalletModel: String? = "pallet-stack"
         public var cargoAlong = 38.0
         public var cargoBack = 6.0
+        /// The derelict control tower (a Blender model of floors, stairs and walls the walker
+        /// goes into: models/control_tower.py): in the apron's back corner at its +u end (the
+        /// hangar is at the −u end), this far in from the apron's end and back edge to its
+        /// catwalk, its door facing the runway. nil for none.
+        public var controlTowerModel: String? = "control-tower"
+        public var controlTowerInset = 12.0
         public init() {}
     }
 
@@ -239,6 +245,43 @@ public struct Airstrip: StructureKind {
             + chocks(on: apron, runway: runway, u: pick.u, hangar: shed.first)
             + extinguisherCart(on: apron, runway: runway, u: pick.u, pole: pole.first)
             + cargoYard(on: apron, runway: runway, side: pick.side, u: pick.u)
+            + controlTower(on: apron, runway: runway, side: pick.side, u: pick.u)
+    }
+
+    /// The control tower (`Params.controlTowerModel`) in the apron's back corner at its +u end,
+    /// its front door and the cab's console facing the runway across the apron. Its pad is a
+    /// concrete zone round its walls (the catwalk overhangs it). None if it wouldn't fit.
+    func controlTower(on apron: Structure, runway: Structure, side: Double, u apronU: Double) -> [Structure] {
+        let p = params
+        guard let name = p.controlTowerModel, let slab = apron.zones.first else { return [] }
+        let model: StructureModel
+        do { model = try StructureModel.named(name) } catch {
+            print("structures: no control tower: \(error)")
+            return []
+        }
+        guard !model.colliders.isEmpty else { return [] }
+        // Its whole reach (the catwalk), and its walls' (the ground floor's FLOOR_ boxes).
+        var lo = model.colliders[0].lo, hi = model.colliders[0].hi
+        for c in model.colliders { lo = pointwiseMin(lo, c.lo); hi = pointwiseMax(hi, c.hi) }
+        let reach = Swift.max(-lo.x, hi.x, -lo.y, hi.y)
+        let ground = model.boxes.filter { $0.kind == .floor && $0.bottom < 0 }
+        let walls = ground.map { Swift.max(-$0.lo.x, $0.hi.x, -$0.lo.y, $0.hi.y) }.max() ?? reach
+        let pad = walls + 0.85
+        let along = slab.halfLength - p.controlTowerInset - reach
+        let across = side * (slab.halfWidth - p.controlTowerInset - reach)
+        guard along > reach, abs(across) > reach else {
+            print("structures: no room for the control tower on the apron")
+            return []
+        }
+        // Its front (+v in the model) faces the runway (−side across the apron): turned round on a +v apron.
+        let flip = side > 0
+        let (x, y) = apron.world(u: along, v: across)
+        return [Structure(id: "control-tower", kind: "control-tower", x: x, y: y,
+                          heading: (runway.heading + (flip ? 180 : 0)).truncatingRemainder(dividingBy: 360),
+                          elevation: runway.gradeHeight(u: apronU + along), slope: 0,
+                          zones: [StructureZone(name: "control tower pad", halfLength: pad, halfWidth: pad,
+                                                surface: .concrete, plants: .none, graded: true)],
+                          properties: ["condition": apron.properties["condition"] ?? "abandoned", "model": name])]
     }
 
     /// The cargo yard (`Params.cargo…`): where each piece stands in the yard's frame (along
