@@ -13,7 +13,8 @@ Conventions (docs/models.md):
     The engine draws these from the maps (glTF PBR), so texture coordinates and the images
     are exported with the model.
   * Mesh objects named COL_... are colliders: the walker can't enter their footprint (a box
-    round their xy extent). They are exported but never drawn.
+    round their xy extent). They are exported but never drawn. So are a building's FLOOR_...
+    (stood on), WALL_... (walls at any height) and RAMP_... (stairs) colliders.
   * Everything below z = 0 is footing, hidden under a floor on a slight grade.
   * `solar` is a solar panel's cells, `lamp` a lamp's glass (it glows when the lamps are on).
   * Spot lights are lamps: the engine lights the ground from them at night. Objects under an
@@ -26,6 +27,9 @@ import sys
 
 import bpy
 
+# Collider objects' name prefixes: never drawn (COL_ props' boxes; a building's floors, walls
+# and ramps for the walker).
+COLLIDERS = ("COL_", "FLOOR_", "WALL_", "RAMP_")
 ENGINE_MATERIALS = ("concrete", "block", "steel", "galvanised", "rubber", "paint", "solar", "lamp")
 
 
@@ -55,7 +59,7 @@ def check():
     for obj in bpy.context.scene.objects:
         if obj.type != "MESH" or obj.hide_render:
             continue
-        if obj.name.startswith("COL_"):
+        if obj.name.startswith(COLLIDERS):
             continue
         if not obj.data.materials:
             problems.append(f"{obj.name}: no material")

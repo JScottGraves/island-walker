@@ -1,0 +1,320 @@
+"""A modular kit for buildings the walker goes into: walls with door and window openings,
+floor slabs with stairwell holes, solid concrete stair flights, railings, door and window
+frames. Each piece draws itself and makes the colliders the walker needs (docs/models.md):
+
+  * FLOOR_...  slabs stood on, one box per rectangle (a slab with a hole is several);
+  * WALL_...   fend the walker off at any height and are never climbed (walls, railings);
+  * RAMP_...   a solid wedge rising along one axis: a stair flight's walking surface;
+  * COL_...    plain boxes (furniture): as tall as what's drawn in them.
+
+Sizes are metres on a 5 cm grid; +Z up, the front of the building towards -Y. Used by
+models/control_tower.py; meant for the procedural buildings that come after it.
+
+A piece is a function that adds Blender objects to a collection: `wall`, `slab`, `stair`,
+`railing`, `window_frame`, `door_frame`, `debris`. They share `Kit`, which holds the materials
+and the collections for drawn parts and for colliders.
+"""
+
+import math
+import random
+
+import bmesh
+import bpy
+
+from avgas_tank import box, collection, material, obj_from_bmesh, prism  # noqa: F401
+
+# A door the walker (1 m tall on all fours, 0.8 m wide) goes through with room to spare.
+DOOR_W, DOOR_H = 1.2, 2.1
+# Railings and the sills of openings it mustn't go out of: over its highest hop (1 m).
+RAIL_H = 1.1
+
+
+class Kit:
+    """The kit's materials and the collections it builds into."""
+
+    def __init__(self, name):
+        self.M = {
+            "concrete": material("concrete", (0.45, 0.44, 0.41), 0.9),
+            "block": material("block", (0.62, 0.6, 0.55), 0.9),
+            "steel": material("steel", (0.25, 0.12, 0.06), 0.8, 0.6),
+            "galv": material("galvanised", (0.55, 0.56, 0.56), 0.4, 1.0),
+            "door": material("paint_green", (0.18, 0.28, 0.2), 0.5),
+            "trim": material("paint_cream", (0.78, 0.74, 0.62), 0.5),
+            "grey": material("paint_grey", (0.42, 0.44, 0.45), 0.5),
+            "rubber": material("rubber", (0.03, 0.03, 0.03), 0.9),
+        }
+        self.name = name
+        self.colliders = collection("colliders")
+        self._count = {}
+
+    def coll(self, name):
+        c = bpy.data.collections.get(name)
+        return c if c else collection(name)
+
+    def unique(self, prefix):
+        n = self._count.get(prefix, 0)
+        self._count[prefix] = n + 1
+        return f"{prefix}{n}"
+
+    def collider(self, kind, x0, x1, y0, y1, z0, z1):
+        """A FLOOR_, WALL_ or COL_ box (never drawn)."""
+        ob = box(self.unique(f"{kind}_"), x0, x1, y0, y1, z0, z1, self.M["concrete"], self.colliders)
+        ob.display_type = "WIRE"
+        ob.hide_render = True
+        return ob
+
+    def finish(self):
+        for ob in self.colliders.objects:
+            ob.display_type = "WIRE"
+            ob.hide_render = True
+
+
+# ---- Walls ----
+
+def wall(kit, coll, axis, at, start, end, z0, z1, thickness, openings=(), mat=None, collide=True,
+         collide_z=None):
+    """A straight wall along `axis` ('x' or 'y') at `at` across it (its middle line), from `start`
+    to `end` along it, z0 to z1, with openings cut through it.
+
+    `openings`: (from, to, bottom, top) along the wall; a door's bottom is z0. The wall is
+    built as piers between openings, sills under them and lintels over them. Its colliders
+    are WALL_ boxes over its whole height (`collide_z`, default z0..z1), with gaps only where a
+    door reaches the floor: windows are walls to the walker (it can't hop out of them)."""
+    mat = mat or kit.M["block"]
+    h = thickness / 2
+
+    def piece(a0, a1, b0, b1):
+        if a1 - a0 < 1e-4 or b1 - b0 < 1e-4:
+            return
+        name = kit.unique(f"{coll.name}_")
+        if axis == "x":
+            box(name, a0, a1, at - h, at + h, b0, b1, mat, coll)
+        else:
+            box(name, at - h, at + h, a0, a1, b0, b1, mat, coll)
+
+    ops = sorted(openings)
+    a = start
+    for (o0, o1, ob, ot) in ops:
+        piece(a, o0, z0, z1)
+        piece(o0, o1, z0, ob)        # sill (nothing for a door)
+        piece(o0, o1, ot, z1)        # lintel and the wall over it
+        a = o1
+    piece(a, end, z0, z1)
+
+    if not collide:
+        return
+    c0, c1 = collide_z or (z0, z1)
+    a = start
+    for (o0, o1, ob, ot) in ops:
+        if ob > z0 + 0.3:
+            continue                  # a window: still a wall to the walker
+        if o0 - a > 1e-4:
+            _wall_collider(kit, axis, at, h, a, o0, c0, c1)
+        a = o1
+    if end - a > 1e-4:
+        _wall_collider(kit, axis, at, h, a, end, c0, c1)
+
+
+def _wall_collider(kit, axis, at, h, a0, a1, z0, z1):
+    if axis == "x":
+        kit.collider("WALL", a0, a1, at - h, at + h, z0, z1)
+    else:
+        kit.collider("WALL", at - h, at + h, a0, a1, z0, z1)
+
+
+# ---- Floors ----
+
+def rectangles_minus(outer, holes):
+    """`outer` (x0, x1, y0, y1) less the `holes`, as rectangles: cut into bands along y at every
+    hole edge, each band split along x round the holes crossing it."""
+    x0, x1, y0, y1 = outer
+    ys = sorted({y0, y1, *[max(min(v, y1), y0) for hx0, hx1, hy0, hy1 in holes for v in (hy0, hy1)]})
+    out = []
+    for ya, yb in zip(ys, ys[1:]):
+        if yb - ya < 1e-4:
+            continue
+        mid = (ya + yb) / 2
+        cuts = sorted((max(hx0, x0), min(hx1, x1)) for hx0, hx1, hy0, hy1 in holes if hy0 < mid < hy1)
+        a = x0
+        for c0, c1 in cuts:
+            if c0 - a > 1e-4:
+                out.append((a, c0, ya, yb))
+            a = max(a, c1)
+        if x1 - a > 1e-4:
+            out.append((a, x1, ya, yb))
+    # Merge bands with the same x extent that touch along y (fewer, bigger boxes).
+    merged = []
+    for r in sorted(out, key=lambda r: (r[0], r[1], r[2])):
+        if merged and abs(merged[-1][0] - r[0]) < 1e-6 and abs(merged[-1][1] - r[1]) < 1e-6 \
+                and abs(merged[-1][3] - r[2]) < 1e-6:
+            merged[-1] = (r[0], r[1], merged[-1][2], r[3])
+        else:
+            merged.append(r)
+    return merged
+
+
+def slab(kit, coll, outer, top, thickness, holes=(), floor=None, mat=None):
+    """A concrete floor slab over `outer` (x0, x1, y0, y1) with its top at `top`, less the
+    `holes` (stairwells). Drawn over `outer`; stood on (FLOOR_) over `floor` (default the same:
+    pass the walls' inside so the walker stands only within them)."""
+    mat = mat or kit.M["concrete"]
+    for r in rectangles_minus(outer, holes):
+        box(kit.unique(f"{coll.name}_"), r[0], r[1], r[2], r[3], top - thickness, top, mat, coll)
+    for r in rectangles_minus(floor or outer, holes):
+        kit.collider("FLOOR", r[0], r[1], r[2], r[3], top - thickness, top)
+
+
+# ---- Stairs ----
+
+def stair(kit, coll, x0, x1, y_low, y_high, z0, z1, risers, mat=None, base=None):
+    """A solid concrete flight across x0..x1 climbing from y_low (its foot, at z0) to y_high
+    (its head, at z1) in `risers` equal steps; y_high may be less than y_low (it climbs
+    towards -y). Filled underneath down to `base` (default z0): no space to walk under.
+
+    The walker walks it as a RAMP_ through the middle of each tread (half a going nearer the
+    foot than the nosings), and stands on the last half tread at the head on a FLOOR_ box."""
+    mat = mat or kit.M["concrete"]
+    base = z0 if base is None else base
+    s = 1 if y_high > y_low else -1
+    run = abs(y_high - y_low)
+    going, rise = run / risers, (z1 - z0) / risers
+    # The profile in (y, z): up each riser and along each tread, then down the head's face and
+    # back along the base.
+    pts = [(y_low, base)]
+    for i in range(risers):
+        y = y_low + s * i * going
+        pts.append((y, z0 + i * rise))
+        pts.append((y, z0 + (i + 1) * rise))
+    pts.append((y_high, z1))
+    pts.append((y_high, base))
+    # Dedupe (the first riser starts at the base).
+    clean = []
+    for p in pts:
+        if not clean or abs(clean[-1][0] - p[0]) > 1e-6 or abs(clean[-1][1] - p[1]) > 1e-6:
+            clean.append(p)
+    if s < 0:
+        clean.reverse()
+    prism(kit.unique(f"{coll.name}_flight"), clean, x0, x1, mat, coll)
+    # Nosings: a steel angle on each step's edge, rusted.
+    for i in range(1, risers):
+        y = y_low + s * i * going
+        box(kit.unique(f"{coll.name}_nosing"), x0 + 0.02, x1 - 0.02, min(y, y + s * 0.03), max(y, y + s * 0.03),
+            z0 + i * rise - 0.01, z0 + i * rise + 0.004, kit.M["steel"], coll)
+
+    # The walking surface: a wedge from (y_low - going/2, z0) to (y_high - going/2, z1).
+    ya, yb = y_low - s * going / 2, y_high - s * going / 2
+    bm = bmesh.new()
+    lo = [bm.verts.new((x, ya, z0)) for x in (x0, x1)]
+    hi = [bm.verts.new((x, yb, z0)) for x in (x0, x1)]
+    up = [bm.verts.new((x, yb, z1)) for x in (x0, x1)]
+    bm.faces.new((lo[0], lo[1], hi[1], hi[0]))
+    bm.faces.new((hi[0], hi[1], up[1], up[0]))
+    bm.faces.new((lo[0], up[0], up[1], lo[1]))
+    bm.faces.new((lo[0], hi[0], up[0]))
+    bm.faces.new((lo[1], up[1], hi[1]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ramp = obj_from_bmesh(kit.unique("RAMP_"), bm, [kit.M["concrete"]], kit.colliders)
+    ramp.display_type = "WIRE"
+    ramp.hide_render = True
+    # The last half tread, level with the floor it reaches.
+    kit.collider("FLOOR", x0, x1, min(yb, y_high), max(yb, y_high), z1 - 0.25, z1)
+
+
+# ---- Railings and frames ----
+
+def railing(kit, coll, points, z, height=RAIL_H, mat=None, collide=True, post_every=1.2):
+    """A steel pipe railing along the polyline `points` [(x, y)...] on a floor at z: posts, a
+    top rail and a mid rail. A WALL_ box along each run fends the walker off (from the floor
+    under it up through the rail)."""
+    mat = mat or kit.M["steel"]
+    r = 0.025
+    for (ax, ay), (bx, by) in zip(points, points[1:]):
+        length = math.hypot(bx - ax, by - ay)
+        if length < 1e-4:
+            continue
+        along_x = abs(bx - ax) > abs(by - ay)
+        n = max(1, round(length / post_every))
+        for k in range(n + 1):
+            t = k / n
+            px, py = ax + (bx - ax) * t, ay + (by - ay) * t
+            box(kit.unique(f"{coll.name}_post"), px - r, px + r, py - r, py + r, z, z + height, mat, coll)
+        for zr in (z + height - r, z + height * 0.5):
+            if along_x:
+                box(kit.unique(f"{coll.name}_rail"), min(ax, bx), max(ax, bx), ay - r, ay + r, zr - r, zr + r, mat, coll)
+            else:
+                box(kit.unique(f"{coll.name}_rail"), ax - r, ax + r, min(ay, by), max(ay, by), zr - r, zr + r, mat, coll)
+        if collide:
+            t = 0.05
+            kit.collider("WALL", min(ax, bx) - t, max(ax, bx) + t, min(ay, by) - t, max(ay, by) + t,
+                         z - 0.25, z + height)
+
+
+def window_frame(kit, coll, axis, at, a0, a1, z0, z1, thickness, mullions=1, mat=None, glazing_bars=True):
+    """A rusted steel window frame in an opening: the frame round it, `mullions` uprights and a
+    transom, the glass long gone."""
+    mat = mat or kit.M["steel"]
+    f = 0.05
+    d = 0.06
+    h = thickness / 2
+
+    def bar(b0, b1, c0, c1):
+        name = kit.unique(f"{coll.name}_frame")
+        if axis == "x":
+            box(name, b0, b1, at - d / 2, at + d / 2, c0, c1, mat, coll)
+        else:
+            box(name, at - d / 2, at + d / 2, b0, b1, c0, c1, mat, coll)
+
+    bar(a0, a1, z0, z0 + f)
+    bar(a0, a1, z1 - f, z1)
+    bar(a0, a0 + f, z0, z1)
+    bar(a1 - f, a1, z0, z1)
+    for k in range(1, mullions + 1):
+        m = a0 + (a1 - a0) * k / (mullions + 1)
+        bar(m - f / 2, m + f / 2, z0, z1)
+    if glazing_bars:
+        zt = z0 + (z1 - z0) * 0.62
+        bar(a0, a1, zt - f / 2, zt + f / 2)
+    # A concrete sill, a little proud of the wall outside.
+    name = kit.unique(f"{coll.name}_sill")
+    if axis == "x":
+        box(name, a0 - 0.04, a1 + 0.04, at - h - 0.05, at + h, z0 - 0.06, z0, kit.M["concrete"], coll)
+    else:
+        box(name, at - h, at + h + 0.05, a0 - 0.04, a1 + 0.04, z0 - 0.06, z0, kit.M["concrete"], coll)
+
+
+def door_frame(kit, coll, axis, at, a0, a1, z0, z1, thickness, mat=None):
+    """A steel door frame lining an opening (the door itself long gone)."""
+    mat = mat or kit.M["steel"]
+    f = 0.06
+    h = thickness / 2 + 0.01
+
+    def bar(b0, b1, c0, c1):
+        name = kit.unique(f"{coll.name}_doorframe")
+        if axis == "x":
+            box(name, b0, b1, at - h, at + h, c0, c1, mat, coll)
+        else:
+            box(name, at - h, at + h, b0, b1, c0, c1, mat, coll)
+
+    bar(a0, a0 + f, z0, z1)
+    bar(a1 - f, a1, z0, z1)
+    bar(a0, a1, z1 - f, z1)
+
+
+def debris(kit, coll, x0, x1, y0, y1, z, count, seed, mat=None, largest=0.25):
+    """Broken concrete and fallen plaster on a floor: small tilted chunks too low to step over
+    (no colliders)."""
+    rng = random.Random(seed)
+    mat = mat or kit.M["concrete"]
+    for _ in range(count):
+        s = rng.uniform(0.04, largest)
+        cx, cy = rng.uniform(x0 + s, x1 - s), rng.uniform(y0 + s, y1 - s)
+        hz = rng.uniform(0.02, min(0.08, s * 0.5))
+        ob = box(kit.unique(f"{coll.name}_chunk"), cx - s / 2, cx + s / 2, cy - s * 0.35, cy + s * 0.35,
+                 z - 0.01, z + hz, mat, coll)
+        # Turned about its own middle, and tipped a little.
+        a, tip = rng.uniform(0, math.pi), rng.uniform(-0.12, 0.12)
+        ca, sa = math.cos(a), math.sin(a)
+        for v in ob.data.vertices:
+            dx, dy = v.co.x - cx, v.co.y - cy
+            v.co.x, v.co.y = cx + dx * ca - dy * sa, cy + dx * sa + dy * ca
+            v.co.z += tip * dx
