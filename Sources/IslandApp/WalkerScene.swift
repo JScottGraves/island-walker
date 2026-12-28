@@ -31,17 +31,9 @@ final class WalkerScene {
                     walls.append(WallSegment(a: SIMD2(a.x, a.y), b: SIMD2(b.x, b.y), halfThickness: w.halfThickness, top: top))
                 }
             } else if let model = (try? Hangar.model(s)) ?? (try? StructureModel(s)) {
-                let axis = SIMD2(s.axis.x, s.axis.y)
-                for (c, relief) in zip(model.boxes, model.reliefs()) {
-                    let mid = (c.lo + c.hi) / 2
-                    let centre = s.world(u: mid.x, v: mid.y)
-                    let box = ColliderBox(centre: SIMD2(centre.x, centre.y), axis: axis,
-                                          half: SIMD2((c.hi.x - c.lo.x) / 2, (c.hi.y - c.lo.y) / 2),
-                                          bottom: s.elevation + c.bottom, top: s.elevation + c.top, relief: relief,
-                                          wall: c.kind == .wall)
-                    // (u, v) is the box's own frame: along its axis and across it.
-                    if c.kind == .ramp { ramps.append(Ramp(box: box, rise: c.rise)) } else { boxes.append(box) }
-                }
+                let found = WalkerWorld.colliders(of: model, at: s)
+                boxes += found.boxes
+                ramps += found.ramps
             }
         }
         self.walls = walls

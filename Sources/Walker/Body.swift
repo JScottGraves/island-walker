@@ -559,6 +559,9 @@ public struct Body: Sendable {
         let rise = at(m) - at(k)
         if abs(rise) <= Body.highestStep { return .free }
         let edge = p + d * (Double(k) * ds + 0.5 * ds)
+        // A wall (a railing) before the edge: it's what stops the body (`penetration`), not
+        // a ledge to hop up or off over it.
+        if let wall = wallDistance(along: d, world: world), wall < Double(k) * ds + 0.5 * ds { return .free }
 
         /// A landing `beyond` metres past index j along d, on ground at most a step from
         /// where it lands and clear of every obstacle; nil if there's none.
@@ -604,6 +607,30 @@ public struct Body: Sendable {
             }
         }
         return .blocked(normal: edgeNormal(at: edge, d: d, up: up, world: world))
+    }
+
+    /// How far along `d` from the centre the first collider that would block the body begins
+    /// (a building's wall, a railing, a tall box), or nil if none is within 4 m.
+    func wallDistance(along d: SIMD2<Double>, world: WalkerWorld) -> Double? {
+        let p = SIMD2(position.x, position.y), z = position.z
+        var nearest: Double?
+        for b in world.boxes where world.blocks(b, feet: z, height: height) {
+            let q = b.local(p)
+            let dl = SIMD2((d * b.axis).sum(), d.x * b.axis.y - d.y * b.axis.x)
+            var enter = -Double.infinity, leave = Double.infinity, missed = false
+            for i in 0..<2 {
+                if abs(dl[i]) < 1e-9 {
+                    if abs(q[i]) >= b.half[i] { missed = true }
+                    continue
+                }
+                let t1 = (-b.half[i] - q[i]) / dl[i], t2 = (b.half[i] - q[i]) / dl[i]
+                enter = Swift.max(enter, Swift.min(t1, t2))
+                leave = Swift.min(leave, Swift.max(t1, t2))
+            }
+            guard !missed, enter <= leave, leave > 0, enter < 4 else { continue }
+            nearest = Swift.min(nearest ?? .infinity, Swift.max(enter, 0))
+        }
+        return nearest
     }
 
     /// Looks round the footprint (every 45°) for an edge it may not cross that the travel

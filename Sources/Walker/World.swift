@@ -64,6 +64,26 @@ public struct WalkerWorld {
     public func depth(_ x: Double, _ y: Double) -> Double { seaLevel - terrain(x, y) }
 }
 
+extension WalkerWorld {
+    /// A model's colliders as the walker meets them where structure `s` stands: COL_ and
+    /// FLOOR_ boxes, WALL_ boxes (`ColliderBox.wall`), and RAMP_ wedges as ramps.
+    public static func colliders(of model: StructureModel, at s: Structure) -> (boxes: [ColliderBox], ramps: [Ramp]) {
+        let axis = SIMD2(s.axis.x, s.axis.y)
+        var boxes: [ColliderBox] = [], ramps: [Ramp] = []
+        for (c, relief) in zip(model.boxes, model.reliefs()) {
+            let mid = (c.lo + c.hi) / 2
+            let centre = s.world(u: mid.x, v: mid.y)
+            let box = ColliderBox(centre: SIMD2(centre.x, centre.y), axis: axis,
+                                  half: SIMD2((c.hi.x - c.lo.x) / 2, (c.hi.y - c.lo.y) / 2),
+                                  bottom: s.elevation + c.bottom, top: s.elevation + c.top, relief: relief,
+                                  wall: c.kind == .wall)
+            // (u, v) is the box's own frame: along its axis and across it.
+            if c.kind == .ramp { ramps.append(Ramp(box: box, rise: c.rise)) } else { boxes.append(box) }
+        }
+        return (boxes, ramps)
+    }
+}
+
 /// A wall's centre line and half thickness, world xy.
 public struct WallSegment: Sendable, Equatable {
     public var a: SIMD2<Double>
