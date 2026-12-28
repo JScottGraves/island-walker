@@ -77,6 +77,18 @@ final class ChaseCameraTests: XCTestCase {
         XCTAssertLessThan(settle(&camera, Body(x: 0, y: 0, world: room), room).eye.z, 2.8)
     }
 
+    func testKeepsClearOfAWallAtTheShoulder() {
+        // A wall along the body's right side (x = 0.45..0.65): the over-the-shoulder pivot
+        // would be in it. The camera keeps its clearance from the wall, never inside.
+        let wall = ColliderBox(centre: SIMD2(0.55, 0), axis: SIMD2(1, 0), half: SIMD2(0.1, 6), bottom: 0, top: 3.0, wall: true)
+        let world = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall])
+        for pitch in [-0.6, -0.2, 0.3] {
+            var camera = ChaseCamera(yaw: 0, pitch: pitch)
+            let view = settle(&camera, Body(x: 0, y: 0, world: world), world)
+            XCTAssertLessThan(view.eye.x, 0.45 - ChaseCamera.clearance + 1e-6, "pitch \(pitch)")
+        }
+    }
+
     /// Whether the sight line from a to b passes through box.
     static func hidden(by box: ColliderBox, from a: SIMD3<Double>, to b: SIMD3<Double>) -> Bool {
         (0...200).contains { k in

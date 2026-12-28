@@ -195,11 +195,16 @@ def cab(kit, coll):
             else:
                 box(name, at - 0.06, at + 0.06, m - 0.05, m + 0.05, sill, head, kit.M["steel"], coll)
         for z in (sill, head - 0.04, sill + 0.55):
-            name = kit.unique("cab_sash")
-            if axis == "x":
-                box(name, start, end, at - 0.04, at + 0.04, z, z + 0.04, kit.M["steel"], coll)
-            else:
-                box(name, at - 0.04, at + 0.04, start, end, z, z + 0.04, kit.M["steel"], coll)
+            # Broken at the doorway below its head (they ran across it).
+            runs = [(start, end)]
+            if ops and z < ops[0][3]:
+                runs = [(start, ops[0][0] - 0.05), (ops[0][1] + 0.05, end)]
+            for r0, r1 in runs:
+                name = kit.unique("cab_sash")
+                if axis == "x":
+                    box(name, r0, r1, at - 0.04, at + 0.04, z, z + 0.04, kit.M["steel"], coll)
+                else:
+                    box(name, at - 0.04, at + 0.04, r0, r1, z, z + 0.04, kit.M["steel"], coll)
     # The doorway's posts and head, up to the sash.
     K.door_frame(kit, coll, "y", x_w, door[0], door[1], z0, z0 + K.DOOR_H, WALL)
     box("cab_door_head", x_w - 0.06, x_w + 0.06, door[0], door[1], z0 + K.DOOR_H, head, kit.M["steel"], coll)
@@ -215,6 +220,8 @@ def cab(kit, coll):
                 CATWALK - 0.1 if s > 0 else -HALF, t - 0.08, t + 0.08, z0 - SLAB - 0.5, z0 - SLAB, kit.M["steel"], coll)
     # The roof: a slab over the cab with a low parapet, and the stump of the beacon's mast.
     box("roof", -HALF - 0.4, HALF + 0.4, -HALF - 0.4, HALF + 0.4, ROOF - SLAB, ROOF, kit.M["concrete"], coll)
+    # A collider for the roof too, so the chase camera stays under it.
+    kit.collider("FLOOR", -HALF - 0.4, HALF + 0.4, -HALF - 0.4, HALF + 0.4, ROOF - SLAB, ROOF)
     p = HALF + 0.4
     for (x0, x1, y0, y1) in ((-p, p, -p, -p + 0.15), (-p, p, p - 0.15, p), (-p, -p + 0.15, -p, p), (p - 0.15, p, -p, p)):
         box(kit.unique("roof_parapet"), x0, x1, y0, y1, ROOF, ROOF + 0.3, kit.M["concrete"], coll)

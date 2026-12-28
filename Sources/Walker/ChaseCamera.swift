@@ -37,8 +37,9 @@ public struct ChaseCamera: Sendable {
     public static let firstPersonEye = 1.0
     public static let firstPersonAhead = 0.45
     public static let switchTime = 0.3
-    /// How far from what it may not see into the camera keeps (m).
-    public static let clearance = 0.3
+    /// How far from what it may not see into the camera keeps (m): past the near plane's
+    /// corners (0.3 m ahead, 60° tall at 16:9: 0.46 m from the eye), or they cut into a wall.
+    public static let clearance = 0.5
     static let pitchRange = -1.25...1.1
     /// Free look's swing back behind the body (s).
     public static let swingBack = 0.5
@@ -159,7 +160,20 @@ public struct ChaseCamera: Sendable {
         } else {
             pivot = target
         }
-        let p = pivot ?? target
+        var p = pivot ?? target
+        // Never in a wall: with a wall at its right shoulder (or lagging round a corner) slid
+        // back towards the body's middle until it's clear.
+        if !clear(p, world: world) {
+            let middle = target - right * ChaseCamera.pivotRight
+            let from = p
+            p = middle
+            for k in 1...4 {
+                let q = from + (middle - from) * (Double(k) / 4)
+                if clear(q, world: world) { p = q; break }
+            }
+            // The body itself close beside a wall: out from it to the clearance.
+            if !clear(p, world: world) { p = pushedOut(p, world: world) }
+        }
 
         // How far back it may go along the view: marched out from the pivot, rising over a
         // collider in the way (not the ground, walls or trunks).
@@ -227,6 +241,13 @@ public struct ChaseCamera: Sendable {
         }
         lift += (rise - lift) * (1 - exp(-dt / (rise > lift ? ChaseCamera.liftEase.up : ChaseCamera.liftEase.down)))
         var eye = p - f * (current ?? wanted) + up * lift
+        // Easing out (back or down) never carries it into what it may not see: then it goes
+        // straight to where it may stand.
+        if !clear(eye, world: world) {
+            current = wanted
+            lift = rise
+            eye = p - f * wanted + up * rise
+        }
         // The walker's near-plane rule: ground near the eye stays well below it.
         eye.z = Walker.eyeZ(x: eye.x, y: eye.y, feet: eye.z, eyeHeight: 0, ground: world.terrain)
 
@@ -275,6 +296,21 @@ public struct ChaseCamera: Sendable {
             if hypot(t.x - q.x, t.y - q.y) < t.radius + c && q.z < world.terrain(t.x, t.y) + 4 { return false }
         }
         return true
+    }
+
+    /// q moved out sideways from the boxes whose sides are nearer than the clearance (not
+    /// from one it's inside), to the clearance.
+    func pushedOut(_ q: SIMD3<Double>, world: WalkerWorld) -> SIMD3<Double> {
+        let c = ChaseCamera.clearance
+        var xy = SIMD2(q.x, q.y)
+        for _ in 0..<3 {
+            for b in world.boxes where q.z > b.bottom - c && q.z < b.top + c {
+                let d = xy - b.closest(xy)
+                let l = (d * d).sum().squareRoot()
+                if l > 1e-6 && l < c { xy += d / l * (c - l + 0.001) }
+            }
+        }
+        return SIMD3(xy.x, xy.y, q.z)
     }
 
     /// How far q must rise to clear the colliders that keep it out (0 if none does): over the
