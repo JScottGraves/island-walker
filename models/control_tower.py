@@ -68,7 +68,10 @@ ENTRANCE = (-2.2, -1.0)
 def storey_walls(kit, k, coll):
     """The outside walls of storey k (0..2), from its floor to the slab over it, with their
     windows; colliders over the slab edges too."""
-    z0, z1 = TOPS[k], TOPS[k + 1] - SLAB
+    # Up past the slab over it: the blockwork runs on over the floors' edges, which stay
+    # inside it (a concrete band there read as a smeared stripe across the front).
+    # The cab's slab runs out over the walls to carry the catwalk, so the top storey stops under it.
+    z0, z1 = TOPS[k], TOPS[k + 1] - (SLAB if k == 2 else 0.0)
     cz = (FOOTING if k == 0 else TOPS[k] - SLAB, TOPS[k + 1])
     sill, head = z0 + 1.0, z0 + 2.2
     rooms = [(-3.2, -1.7), (-0.8, 0.7)]
@@ -128,8 +131,12 @@ def floors(kit, coll):
     inner = (-IN, IN, -IN, IN)
     # The ground floor: a slab on the apron, its top a step up.
     K.slab(kit, coll, outer, TOPS[0], TOPS[0] - FOOTING, floor=inner)
-    K.slab(kit, coll, outer, TOPS[1], SLAB, [hole_e], floor=inner)
-    K.slab(kit, coll, outer, TOPS[2], SLAB, [hole_m], floor=inner)
+    K.slab(kit, coll, inner, TOPS[1], SLAB, [hole_e], floor=inner)
+    K.slab(kit, coll, inner, TOPS[2], SLAB, [hole_m], floor=inner)
+    # Plastered ceilings under the slabs (and the roof), the paint gone grey and flaking.
+    for top, holes in ((TOPS[1], [hole_e]), (TOPS[2], [hole_m]), (TOPS[3], [hole_e]), (ROOF, [])):
+        for r in K.rectangles_minus(inner, holes):
+            box(kit.unique("ceiling"), r[0], r[1], r[2], r[3], top - SLAB - 0.015, top - SLAB, kit.M["plaster"], coll)
     # The cab's floor reaches out as the catwalk round it.
     cat = (-CATWALK, CATWALK, -CATWALK, CATWALK)
     K.slab(kit, coll, cat, TOPS[3], SLAB, [hole_e], floor=cat)

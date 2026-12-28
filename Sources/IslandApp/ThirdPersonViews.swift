@@ -32,8 +32,11 @@ enum ThirdPerson {
         -> (eye: SIMD3<Double>, forward: SIMD3<Float>, pose: WalkerBodyPose, body: Body, camera: ChaseCamera) {
         let world = scene.world(near: c.x, c.y)
         var body = Body(x: c.x, y: c.y, world: world)
-        // On top of a collider when the view stands inside one (`tp-climb-down`).
-        if let top = world.boxes.filter({ $0.contains(c.x, c.y) }).map(\.top).max(), top > body.position.z {
+        // On top of a collider when the view stands inside one standing on the ground
+        // (`tp-climb-down`): not on a building's walls or its upper floors over the ground floor.
+        let feet = body.position.z
+        if let top = world.boxes.filter({ !$0.wall && $0.bottom <= feet + 0.3 && $0.contains(c.x, c.y) }).map(\.top).max(),
+           top > body.position.z {
             body.position.z = top
         }
         body.heading = c.yaw

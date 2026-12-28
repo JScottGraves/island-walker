@@ -41,6 +41,7 @@ class Kit:
             "door": material("paint_green", (0.18, 0.28, 0.2), 0.5),
             "trim": material("paint_cream", (0.78, 0.74, 0.62), 0.5),
             "grey": material("paint_grey", (0.42, 0.44, 0.45), 0.5),
+            "plaster": material("paint_plaster", (0.66, 0.65, 0.6), 0.8),
             "rubber": material("rubber", (0.03, 0.03, 0.03), 0.9),
         }
         self.name = name
