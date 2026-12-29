@@ -8,6 +8,11 @@ or, to flatten the door leaf in the library as it stands (flatten_leaf, without 
 
     blender -b --factory-startup --python models/tower_props.py -- --fix-door
 
+and to reshade the boxy props by their faces' angles in the library (reshade, keeping their
+maps' detail):
+
+    blender -b --factory-startup --python models/tower_props.py -- --fix-shading
+
 SOURCES holds NAME-source.glb for each of PROPS (Meshy's downloads as they came; kept on
 Scott's Mac in ~/JScottGraves/meshy/tower/). Each goes through cargo_props' steps: seam-split
 vertices merged, scaled to the prop's canonical size (front towards -Y, as Meshy makes
@@ -157,6 +162,88 @@ def fix_door(path):
     bpy.ops.wm.save_as_mainfile(filepath=path, relative_remap=True)
 
 
+# The boxy props (steel panels, drawers, a desk's top): decimated, their flat panels came out
+# in a few big triangles whose corners all sit on edges, and smooth shaded all over each corner
+# took the normal of the edge it sits on, ~45° off its face. The panels lit up or went dark in
+# wedges (a triangle at a time), and lamp rays leaving a surface along its normal set off from
+# inside a neighbouring panel, or out under a desk's lip, and leaked light there. Shaded by
+# angle instead: smooth across an edge whose faces meet within ANGLE, sharp at the rest.
+BOXY = ("console", "cabinet", "desk", "bench", "radio")
+ANGLE = 30.0
+
+
+def shade_by_angle(ob, angle=ANGLE):
+    """Smooth across the edges whose faces meet within `angle` degrees, sharp at the others;
+    no custom normals (decimated, the import's no longer fit the faces)."""
+    import math
+    me = ob.data
+    if me.has_custom_normals:
+        with bpy.context.temp_override(object=ob, active_object=ob, selected_objects=[ob]):
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+    me.shade_smooth()
+    me.set_sharp_from_angle(angle=math.radians(angle))
+    me.update()
+
+
+def reshade(ob, angle=ANGLE):
+    """shade_by_angle with the prop's normal map carried over: its own maps' surface (the old
+    normals bent by the map) baked from a copy of it as it was onto its new normals, so the
+    detail stays where it was and only the faces' broad shading changes. Writes the normal
+    map back to its file."""
+    import numpy as np
+    scene = bpy.context.scene
+    src = ob.copy()
+    src.data = ob.data.copy()
+    scene.collection.objects.link(src)
+    shade_by_angle(ob, angle)
+    nt = ob.data.materials[0].node_tree
+    nmap = next(n for n in nt.nodes if n.type == "NORMAL_MAP")
+    im = nmap.inputs["Color"].links[0].from_node.image
+    w, h = im.size
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 4
+    bake = scene.render.bake
+    bake.use_selected_to_active = True
+    bake.use_cage = False
+    bake.cage_extrusion = 0.005
+    bake.max_ray_distance = 0.01
+    bake.margin = 8
+    mat = ob.data.materials[0]
+    target_mat = bpy.data.materials.new("reshade_target")
+    target_mat.use_nodes = True
+    target = target_mat.node_tree.nodes.new("ShaderNodeTexImage")
+    out = bpy.data.images.new("reshade_normal", w, h, alpha=False, float_buffer=True)
+    out.colorspace_settings.name = "Non-Color"
+    target.image = out
+    target_mat.node_tree.nodes.active = target
+    ob.data.materials[0] = target_mat
+    for o in scene.objects:
+        o.select_set(o in (src, ob))
+    bpy.context.view_layer.objects.active = ob
+    bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT")
+    px = np.empty(w * h * 4, np.float32)
+    out.pixels.foreach_get(px)
+    ob.data.materials[0] = mat
+    sm = src.data
+    bpy.data.objects.remove(src)
+    bpy.data.meshes.remove(sm)
+    bpy.data.materials.remove(target_mat)
+    bpy.data.images.remove(out)
+    path = bpy.path.abspath(im.filepath)
+    C.write(px.reshape(h, w, 4), path, w, "Non-Color")
+    im.reload()
+    print(f"{ob.name}: shaded by angle, normal map rebaked to {path}")
+
+
+def fix_shading(path, names=BOXY):
+    """reshade on the library's boxy props as they stand (their Meshy sources not to hand)."""
+    bpy.ops.wm.open_mainfile(filepath=path)
+    for name in names:
+        reshade(bpy.data.objects[f"meshy_tower-{name}"])
+    bpy.ops.wm.save_as_mainfile(filepath=path, relative_remap=True)
+
+
 def build_all(sources, only=None):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
@@ -172,9 +259,12 @@ def build_all(sources, only=None):
         C.unwrap(lo_ob)
         if name == "door":
             flatten_leaf(lo_ob)
+        if name in BOXY:
+            shade_by_angle(lo_ob)
         paths = C.bake(hi_ob, lo_ob, f"tower-{name}", p["tex"], cage=p.get("cage", 0.02))
-        for poly in lo_ob.data.polygons:
-            poly.use_smooth = True
+        if name not in BOXY:
+            for poly in lo_ob.data.polygons:
+                poly.use_smooth = True
         if name == "door":
             shade_leaf_flat(lo_ob)
             flatten_leaf_normals(lo_ob)
@@ -196,6 +286,9 @@ if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
     if argv[:1] == ["--fix-door"]:
         fix_door(os.path.join(HERE, "tower-props.blend"))
+        sys.exit(0)
+    if argv[:1] == ["--fix-shading"]:
+        fix_shading(os.path.join(HERE, "tower-props.blend"))
         sys.exit(0)
     src = os.path.expanduser(argv[0] if argv else "~/JScottGraves/meshy/tower")
     build_all(src)

@@ -53,6 +53,39 @@ final class ControlTowerTests: XCTestCase {
         XCTAssertNil(KitSurfaces.layer(named: "paint_green"))
     }
 
+    /// The Meshy furniture's corners are shaded by the faces round them: no corner's normal
+    /// is bent far off its own triangle's (decimated and smooth shaded all over, a console's
+    /// flat panels took the 45° normals of their edges, and its corners lit up or went dark
+    /// in wedges, and lamp rays leaving along them leaked under the desk's lip).
+    func testItsFurnitureIsShadedByItsOwnFaces() throws {
+        let model = try StructureModel.named("control-tower")
+        let m = model.mesh
+        // (The mesh's frame is mirrored from Blender's, so its triangles wind the other way.)
+        let wind: Double = -1
+        for name in ["console", "cabinet", "desk", "bench", "radio"] {
+            guard let set = model.textureSets.firstIndex(where: { $0.name.hasSuffix("tower-\(name)") }) else {
+                XCTFail("no \(name)"); continue
+            }
+            var corners = 0, bent = 0, worst = 0.0
+            for t in stride(from: 0, to: m.indices.count - 2, by: 3) where m.vertices[Int(m.indices[t])].textureSet == set {
+                let v = (0..<3).map { m.vertices[Int(m.indices[t + $0])] }
+                let p = v.map { SIMD3<Double>(Double($0.position.x), Double($0.position.y), Double($0.position.z)) }
+                let c = simd_cross(p[1] - p[0], p[2] - p[0])
+                guard simd_length(c) / 2 > 1e-4 else { continue }
+                let n = wind * simd_normalize(c)
+                for x in v {
+                    let a = acos(min(1, max(-1, simd_dot(n, simd_normalize(SIMD3<Double>(x.normal))))))
+                    corners += 1
+                    worst = max(worst, a)
+                    if a > 40 * .pi / 180 { bent += 1 }
+                }
+            }
+            XCTAssertGreaterThan(corners, 300, name)
+            XCTAssertLessThan(Double(bent) / Double(corners), 0.01,
+                              "\(name): \(bent) of \(corners) corners shaded over 40° off their face (worst \(Int(worst * 180 / .pi))°)")
+        }
+    }
+
     /// Steered from waypoint to waypoint (Blender's x, y; the floor it should be on there).
     func testWalksInAndUpEveryFloorToTheCatwalk() throws {
         let w = try Self.world()
