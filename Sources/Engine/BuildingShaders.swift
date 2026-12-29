@@ -676,7 +676,7 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
     return look;
 }
 
-[[early_fragment_tests]]
+
 // ---- Kit surfaces (KitSurfaces): photo-scanned materials laid in metres ----
 // Each layer's colour (sRGB) and detail (the normal map's x and y, OpenGL, and height), laid by
 // the box projection's plane coordinates (`pattern`, metres) through hex tiles: three tile
@@ -784,6 +784,7 @@ BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> de
     return look;
 }
 
+[[early_fragment_tests]]
 fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms &u [[buffer(1)]],
                                  texture2d<float> skyView [[texture(0)]],
                                  texture2d<float> clouds [[texture(2)]],
