@@ -84,12 +84,22 @@ uint2 lampBlockPixel(constant Uniforms &u) {
 }
 
 // A pixel's random number in [0, 1) this frame (a PCG hash of the pixel and frame).
-float lampRandom(constant Uniforms &u, uint2 g, uint salt) {
-    uint v = g.x * 1664525u + g.y * 1013904223u + uint(u.frame.z) * 2654435761u + salt * 374761393u;
+float lampHash(uint2 g, uint salt) {
+    uint v = g.x * 1664525u + g.y * 1013904223u + salt * 374761393u;
     v = v * 747796405u + 2891336453u;
     v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
     v = (v >> 22u) ^ v;
     return float(v & 0xffffffu) / 16777216.0;
+}
+// A pixel's random numbers, low-discrepancy over frames: each pixel starts at its own random
+// point and steps by the golden ratio (R2 for two), so the few frames the denoiser blends
+// cover the range evenly rather than clumping as fresh white noise would.
+float lampRandom(constant Uniforms &u, uint2 g, uint salt) {
+    return fract(lampHash(g, salt) + float(uint(u.frame.z) % 4096u) * 0.61803398875);
+}
+float2 lampRandom2(constant Uniforms &u, uint2 g, uint salt) {
+    return fract(float2(lampHash(g, salt), lampHash(g, salt + 1u)) +
+                 float(uint(u.frame.z) % 4096u) * float2(0.7548776662, 0.5698402910));
 }
 
 // The weight a lamp's light gets on the prepass's surface for picking which to trace and
@@ -123,7 +133,7 @@ float lampVisibility(constant Uniforms &u, LampData L, SunSurface s, float3 toLa
         if (clearance < 0.1) {
             // A bulb is a few centimetres across, so its shade's shadow has a soft edge: each
             // pixel aims at a point of its disc, a new one each frame (denoised over time).
-            float2 n = float2(lampRandom(u, g, 7u), lampRandom(u, g, 11u));
+            float2 n = lampRandom2(u, g, 7u);
             float3 side = normalize(cross(toLamp, abs(toLamp.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
             float3 up = cross(side, toLamp);
             float r = kBulbRadius * sqrt(n.x), a = 6.2831853 * n.y;
@@ -198,32 +208,39 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
         out.write(lampSampleWord(hidden != 0u ? float3(0.0) : float3(1.0), 1.0 - z, -1), gid);
         return;
     }
-    // One ray, however many lamps: to the strongest where it gives nearly all the light (as in a
-    // room with its own bulb), otherwise to a lamp picked in proportion to its light, its
-    // estimate scaled by the inverse of that chance (unbiased; the denoiser evens it out).
+    // The strongest lamp always gets a ray: where it gives most of the light (a room's own
+    // bulb) the estimate is then exact but for its own penumbra. The rest get one more ray,
+    // with a chance growing with their share (all of it from a third on) and their estimate
+    // scaled by its inverse, to one of them picked in proportion to its light: unbiased, at
+    // most two rays however many lamps.
     float3 through = float3(0.0);
-    int picked = strongest;
-    float scale = 1.0;
-    if (others > 1 && top < 0.9 * total) {
-        float pick = lampRandom(u, g, 3u) * total;
+    {
+        float3 toLamp;
+        float dist;
+        LampData L = lamps[tile[1 + strongest]];
+        float3 f = lampWeight(L, s, toLamp, dist);
+        through = f * lampVisibility(u, L, s, toLamp, dist, g, buildings, origin, walker, walkerBody);
+    }
+    float rest = total - top;
+    float chance = saturate(rest / (0.33 * total));
+    if (others > 1 && rest > 1e-6 && lampRandom(u, g, 5u) < chance) {
+        float pick = lampRandom(u, g, 3u) * rest;
+        int picked = -1;
         for (uint k = 0; k < count; k++) {
             float l = lum[k];
-            if ((hidden & (1u << k)) != 0u || l < 1e-6) continue;
+            if (int(k) == strongest || (hidden & (1u << k)) != 0u || l < 1e-6) continue;
             picked = int(k);
             pick -= l;
             if (pick <= 0.0) break;
         }
-        scale = total / lum[picked];
-    } else {
-        // The others' light, so little, goes through as unshadowed as the strongest's does.
-        scale = total / top;
-    }
-    {
-        float3 toLamp;
-        float dist;
-        LampData L = lamps[tile[1 + picked]];
-        float3 f = lampWeight(L, s, toLamp, dist);
-        through = f * scale * lampVisibility(u, L, s, toLamp, dist, g, buildings, origin, walker, walkerBody);
+        if (picked >= 0) {
+            float3 toLamp;
+            float dist;
+            LampData L = lamps[tile[1 + picked]];
+            float3 f = lampWeight(L, s, toLamp, dist);
+            through += f * (rest / (chance * lum[picked])) *
+                       lampVisibility(u, L, s, toLamp, dist, g, buildings, origin, walker, walkerBody);
+        }
     }
     float3 ratio = clamp(through / max(whole, float3(1e-9)), 0.0, 8.0);
     out.write(lampSampleWord(ratio, 1.0 - z, int(tile[1 + strongest])), gid);
@@ -272,7 +289,7 @@ kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
             if (gap > 0.03) continue;
             float2 at = float2(b * 2) + offset;
             float2 d = at - float2(g);
-            float w = exp(-0.3 * dot(d, d));
+            float w = exp(-0.08 * dot(d, d));
             sum += r * w;
             weight += w;
             lo = min(lo, r);
@@ -292,7 +309,10 @@ kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
                 float before = length(s.p - u.previousCamera.xyz);
                 if (abs(float(h.a) - before) < 0.03 * before + 0.05) {
                     float3 past = clamp(float3(h.rgb), lo - 0.03, hi + 0.03);
-                    result = mix(past, r, 0.25);
+                    // Where the pixel holds still a longer history (about ten frames), so a
+                    // penumbra settles; moving, a shorter one, so nothing trails.
+                    float moved = length(at - (float2(g) + 0.5));
+                    result = mix(past, r, mix(0.1, 0.25, saturate(moved - 0.25)));
                 }
             }
         }
