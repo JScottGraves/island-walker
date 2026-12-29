@@ -1,5 +1,6 @@
 #if canImport(MetalKit)
 import Metal
+import QuartzCore
 import MetalKit
 import MetalFX
 import os
@@ -1289,9 +1290,9 @@ public final class TerrainRenderer {
         u.lampLight = .zero
         u.lampGlass = .zero
         u.lampColour = (.zero, .zero, .zero, .zero)
-        guard !lampsOff else { litLamps = []; return }
+        guard !lampsOff else { litLamps = []; slotLamps = []; lampSlots = LampSlots(); return }
         let light = floodlights.light(hour: hour, day: day, override: lampType)
-        guard !light.isEmpty else { litLamps = []; return }
+        guard !light.isEmpty else { litLamps = []; slotLamps = []; lampSlots = LampSlots(); return }
         // The lamps nearest the eye this frame (Floodlights.nearest), floodlights first.
         let eye = SIMD3<Double>(u.cameraPosition)
         lampFrame += 1
@@ -1301,12 +1302,22 @@ public final class TerrainRenderer {
             if floodlights.seesLight(k, from: eye) { lampSeen[k] = lampFrame }
             return lampFrame - (lampSeen[k] ?? Int.min / 2) <= Self.lampSightHold
         })
-        let lamps = litLamps.map { floodlights.lamps[$0] }
-        let lit = litLamps.map { light[$0] }
+        // Lamps fade in and out of the slots over LampSlots.fade, not switch; at once with no
+        // history (a snapshot, a jump).
+        let now = CACurrentMediaTime()
+        let dt = lampClock.map { Swift.min(now - $0, 0.1) } ?? 0
+        lampClock = now
+        // Floodlights first in the uniforms (the halos draw the first few).
+        let slots = lampSlots.update(desired: litLamps, dt: dt, snap: !historyValid).sorted {
+            (floodlights.lamps[$0.lamp].indoor ? 1 : 0, $0.lamp) < (floodlights.lamps[$1.lamp].indoor ? 1 : 0, $1.lamp)
+        }
+        slotLamps = slots.map(\.lamp)
+        let lamps = slots.map { floodlights.lamps[$0.lamp] }
+        let lit = slots.map { light[$0.lamp] }
         func position(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].position, lamps[k].cosInner) : .zero }
         func direction(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].direction, lamps[k].cosOuter) : .zero }
         func colour(_ k: Int) -> SIMD4<Float> {
-            k < lamps.count ? SIMD4(SIMD3<Float>(lit[k].colour) * Float(lit[k].output), lamps[k].intensity) : .zero
+            k < lamps.count ? SIMD4(SIMD3<Float>(lit[k].colour) * Float(lit[k].output) * slots[k].weight, lamps[k].intensity) : .zero
         }
         func clearance(_ k: Int) -> Float { k < lamps.count ? lamps[k].clearance : 0 }
         func reach(_ k: Int) -> Float { k < lamps.count ? lamps[k].reach : 1 }
@@ -1317,7 +1328,7 @@ public final class TerrainRenderer {
         u.lampReach = SIMD4(reach(0), reach(1), reach(2), reach(3))
         u.lampLight = SIMD4(0, 0, 0, Float(lamps.count))
         u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0,
-                            Float(floodlights.monochrome(override: lampType, of: litLamps)))
+                            Float(floodlights.monochrome(override: lampType, of: slots.map(\.lamp))))
     }
 
     /// The lamps lit straight this frame (indices into floodlights.lamps, as in the uniforms).
@@ -1325,6 +1336,11 @@ public final class TerrainRenderer {
     /// The frame each bulb's light was last in sight (Floodlights.seesLight), and the count.
     var lampSeen: [Int: Int] = [:]
     var lampFrame = 0
+    /// The lit slots' lamps and fades, and when they were last updated.
+    var lampSlots = LampSlots()
+    /// The lamps in the uniforms' slots this frame, in order (litLamps and those fading out).
+    var slotLamps: [Int] = []
+    var lampClock: CFTimeInterval?
     static let lampSightHold = 20
 
     /// Gives each of the frame's nodes its slot of the vertex pool and encodes the bake of
@@ -1639,7 +1655,7 @@ public final class TerrainRenderer {
             // triangles and cost the most (10 ms at the pilot shack's door at 1440p): trace them
             // at one pixel per 2×2 block, then the rest, sharing them where they agree. Further
             // off, one pass is cheaper than the two passes' reads (0.8 against 2.8 ms on the runway).
-            let nearest = litLamps.map { simd_distance(SIMD3<Double>(floodlights.lamps[$0].position), eye) }.min() ?? .infinity
+            let nearest = slotLamps.map { simd_distance(SIMD3<Double>(floodlights.lamps[$0].position), eye) }.min() ?? .infinity
             var pass: UInt32 = nearest < TerrainRenderer.lampShareRange ? 0 : 2
             enc.setBytes(&pass, length: 4, index: 2)
             if pass == 0 {
@@ -1722,7 +1738,7 @@ public final class TerrainRenderer {
             shade.setDepthStencilState(lampGlowDepthState)
             shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
             shade.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: litLamps.filter { !floodlights.lamps[$0].indoor }.count)
+            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: slotLamps.filter { !floodlights.lamps[$0].indoor }.count)
         }
         shade.endEncoding()
 

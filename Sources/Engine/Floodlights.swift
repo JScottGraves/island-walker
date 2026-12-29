@@ -182,3 +182,32 @@ public struct Floodlights: Sendable {
         }.max() ?? 0
     }
 }
+
+/// The few slots lamps are lit straight in (Floodlights.maxLamps), each lamp's light faded in
+/// and out over `fade` seconds as the choice (Floodlights.nearest) changes, rather than
+/// switched. A lamp leaving keeps its slot while it fades; one wanting in waits for a free slot.
+public struct LampSlots: Sendable {
+    public static let fade = 0.7
+    /// The lamps in the slots and how far each is faded up (0–1).
+    var slots: [(lamp: Int, weight: Float)] = []
+
+    public init() {}
+
+    /// The frame's lamps and their weights, given the lamps wanted lit, `dt` seconds after the
+    /// last frame; `snap` lights the wanted lamps at once (no history: a snapshot, a jump).
+    public mutating func update(desired: [Int], dt: Double, snap: Bool) -> [(lamp: Int, weight: Float)] {
+        if snap {
+            slots = desired.prefix(Floodlights.maxLamps).map { ($0, 1) }
+            return slots
+        }
+        let step = Float(Swift.max(dt, 0) / Self.fade)
+        slots = slots.compactMap { s in
+            let w = desired.contains(s.lamp) ? Swift.min(s.weight + step, 1) : s.weight - step
+            return w > 0 ? (s.lamp, w) : nil
+        }
+        for k in desired where slots.count < Floodlights.maxLamps && !slots.contains(where: { $0.lamp == k }) {
+            slots.append((k, Swift.min(step, 1)))
+        }
+        return slots
+    }
+}
