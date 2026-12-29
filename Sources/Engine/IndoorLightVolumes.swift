@@ -40,7 +40,8 @@ final class IndoorLightVolumes {
         for p in placed {
             let first: Int
             if let k = slices.firstIndex(where: { $0.light.values.count == p.light.values.count && $0.light.origin == p.light.origin
-                && $0.light.size == p.light.size && $0.light.values == p.light.values }) {
+                && $0.light.size == p.light.size && $0.light.values == p.light.values
+                && $0.light.lampBounceValues == p.light.lampBounceValues }) {
                 first = slices[k].first
             } else {
                 first = depth
@@ -77,7 +78,8 @@ final class IndoorLightVolumes {
                 let c = (i + sx * (j + sy * k)) * 6
                 let t = i + 2 * width * (j + height * (first + k))
                 let v = light.values
-                let l = light.lampValues.isEmpty ? [Float](repeating: 0, count: 6) : Array(light.lampValues[c..<(c + 6)])
+                // Only the bounced light: the renderer lights straight from each bulb (Floodlights).
+                let l = light.lampBounceValues.isEmpty ? [Float](repeating: 0, count: 6) : Array(light.lampBounceValues[c..<(c + 6)])
                 a[t] = SIMD4(Float16(v[c]), Float16(v[c + 1]), Float16(v[c + 2]), Float16(v[c + 3]))
                 a[t + width] = SIMD4(Float16(l[0]), Float16(l[1]), Float16(l[2]), Float16(l[3]))
                 b[t] = SIMD4(Float16(v[c + 4]), Float16(v[c + 5]), Float16(l[4]), Float16(l[5]))

@@ -27,6 +27,10 @@ public struct IndoorLight: Sendable {
     /// axis), straight and bounced. Empty without lamps.
     public var lamps: [Lamp] = []
     public var lampValues: [Float] = []
+    /// Only what of it bounces (the same layout): what the renderer draws, lighting surfaces
+    /// straight from each bulb itself with ray-traced shadows (Floodlights), which this grid is
+    /// far too coarse for (a shade's shadow on the ceiling).
+    public var lampBounceValues: [Float] = []
 
     /// A lamp: a spot light in the building's frame.
     public struct Lamp: Sendable, Equatable {
@@ -245,6 +249,7 @@ public struct IndoorLight: Sendable {
             }
             Self.fillInside(&lampDirect, inside, sx, sy, sz)
             lampValues = bounce.run(lampDirect, limit: .infinity)
+            lampBounceValues = zip(lampValues, lampDirect).map { Swift.max($0 - $1, 0) }
         }
         // Drawn as the eye takes it in: a room's few percent of the daylight lifted (the eye
         // also adapts, EyeAdaptation), so a lit room reads dim, not black.

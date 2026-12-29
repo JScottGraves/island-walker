@@ -105,6 +105,7 @@ struct Uniforms {
     float4 lampGlass;       // lit glass's radiance (x), a floodlight's intensity (y: lampReach), 1 for monochromatic light (w)
     float4 lampColour[4];   // each lamp's colour at its output (luminance), its intensity (w: irradiance at 1 m on axis)
     float4 walkerSpheres[3];  // the walker's body as spheres hiding the sky: centre (xyz), radius (w; 0 without one)
+    float4 lampClearance;   // how far (m) each lamp's shadow rays stop short of it (its own housing)
 };
 
 // How much of the sky the walker's body leaves a point facing n: the analytic occlusion of

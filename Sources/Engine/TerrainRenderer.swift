@@ -86,6 +86,9 @@ public final class TerrainRenderer {
         var lampColour: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
         /// The walker's body as three spheres hiding the sky (walkerSkyOcclusion).
         var walkerSpheres: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
+        /// How far (m) each lamp's shadow rays stop short of it: clear of a floodlight's head,
+        /// a few centimetres for a bulb (its shade must still cast its shadow).
+        var lampClearance: SIMD4<Float> = .zero
     }
 
     /// How terrain casts sun shadows.
@@ -1284,21 +1287,30 @@ public final class TerrainRenderer {
         u.lampLight = .zero
         u.lampGlass = .zero
         u.lampColour = (.zero, .zero, .zero, .zero)
-        guard !lampsOff else { return }
+        guard !lampsOff else { litLamps = []; return }
         let light = floodlights.light(hour: hour, day: day, override: lampType)
-        guard !light.isEmpty else { return }
-        let lamps = floodlights.lamps
+        guard !light.isEmpty else { litLamps = []; return }
+        // The lamps nearest the eye this frame (Floodlights.nearest), floodlights first.
+        litLamps = floodlights.nearest(SIMD3<Double>(u.cameraPosition), previous: litLamps)
+        let lamps = litLamps.map { floodlights.lamps[$0] }
+        let lit = litLamps.map { light[$0] }
         func position(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].position, lamps[k].cosInner) : .zero }
         func direction(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].direction, lamps[k].cosOuter) : .zero }
         func colour(_ k: Int) -> SIMD4<Float> {
-            k < lamps.count ? SIMD4(SIMD3<Float>(light[k].colour) * Float(light[k].output), lamps[k].intensity) : .zero
+            k < lamps.count ? SIMD4(SIMD3<Float>(lit[k].colour) * Float(lit[k].output), lamps[k].intensity) : .zero
         }
+        func clearance(_ k: Int) -> Float { k < lamps.count ? lamps[k].clearance : 0 }
         u.lampPosition = (position(0), position(1), position(2), position(3))
         u.lampDirection = (direction(0), direction(1), direction(2), direction(3))
         u.lampColour = (colour(0), colour(1), colour(2), colour(3))
+        u.lampClearance = SIMD4(clearance(0), clearance(1), clearance(2), clearance(3))
         u.lampLight = SIMD4(0, 0, 0, Float(lamps.count))
-        u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0, Float(floodlights.monochrome(override: lampType)))
+        u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0,
+                            Float(floodlights.monochrome(override: lampType, of: litLamps)))
     }
+
+    /// The lamps lit straight this frame (indices into floodlights.lamps, as in the uniforms).
+    var litLamps: [Int] = []
 
     /// Gives each of the frame's nodes its slot of the vertex pool and encodes the bake of
     /// those new to the pool or whose data has changed (within `bakeBudget`). After the fine
@@ -1612,7 +1624,7 @@ public final class TerrainRenderer {
             // triangles and cost the most (10 ms at the pilot shack's door at 1440p): trace them
             // at one pixel per 2×2 block, then the rest, sharing them where they agree. Further
             // off, one pass is cheaper than the two passes' reads (0.8 against 2.8 ms on the runway).
-            let nearest = floodlights.lamps.map { simd_distance(SIMD3<Double>($0.position), eye) }.min() ?? .infinity
+            let nearest = litLamps.map { simd_distance(SIMD3<Double>(floodlights.lamps[$0].position), eye) }.min() ?? .infinity
             var pass: UInt32 = nearest < TerrainRenderer.lampShareRange ? 0 : 2
             enc.setBytes(&pass, length: 4, index: 2)
             if pass == 0 {
@@ -1695,7 +1707,7 @@ public final class TerrainRenderer {
             shade.setDepthStencilState(lampGlowDepthState)
             shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
             shade.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: floodlights.lamps.count)
+            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: litLamps.filter { !floodlights.lamps[$0].indoor }.count)
         }
         shade.endEncoding()
 

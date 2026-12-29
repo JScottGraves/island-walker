@@ -6,8 +6,8 @@
 let floodlightShaderSource = """
 // ---- Floodlights (Floodlights.swift) ----
 // A lamp's light is faded out past its reach (lampReach: 220 m for a floodlight).
-// Shadow rays end this far (m) short of a lamp: clear of its own floodlight.
-constant float kLampClearance = 0.8;
+// Shadow rays end u.lampClearance short of a lamp (Floodlights.clearance): clear of a
+// floodlight's own head, a few centimetres short of a bulb.
 
 // Which lamps the buildings hide from a pass 1 pixel, from the pass 0 pixels of the 2×2
 // blocks touching it (their masks, one per block: the lamps hidden + 16 × the lamps traced).
@@ -82,12 +82,12 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
                 intersector<triangle_data> isect;
                 isect.accept_any_intersection(true);
                 float3 origin = s.p - float3(buildingOrigin) + s.n * 0.03;
-                ray r(origin, toLamp, 0.01, max(dist - kLampClearance, 0.02));
+                ray r(origin, toLamp, 0.01, max(dist - u.lampClearance[i], 0.02));
                 traced |= bit;
                 if (isect.intersect(r, buildings).type != intersection_type::none) { hidden |= bit; continue; }
             }
             // The walker's body, per pixel (not in the shared masks).
-            seen[i] = walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - kLampClearance, 0.02));
+            seen[i] = walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - u.lampClearance[i], 0.02));
         }
     }
     out.write(half4(seen), g);

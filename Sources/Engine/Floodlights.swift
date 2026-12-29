@@ -17,9 +17,15 @@ public struct Floodlights: Sendable {
         public var type: LampType
         /// Luminous intensity on its axis at full output, renderer irradiance at 1 m.
         public var intensity: Float
+        /// A bulb inside a building (IndoorLight bakes only its bounced light): lit straight
+        /// only while among the lamps nearest the eye (`nearest`), and drawn without a halo.
+        public var indoor: Bool = false
+        /// How far (m) its shadow rays stop short of it: clear of a floodlight's own head and
+        /// arm; a few centimetres for a bulb, whose shade must still cast its shadow.
+        public var clearance: Float { indoor ? 0.05 : 0.8 }
     }
 
-    /// At most this many lamps are lit (the shaders' fixed array).
+    /// At most this many lamps are lit at once (the shaders' fixed array): `nearest`.
     public static let maxLamps = 4
     /// A floodlight's luminous intensity on its axis at full output, as renderer irradiance at
     /// 1 m (sunlight is about 1.2); a structure's "lampIntensity" property sets its own. Far brighter than a real 250 W floodlight against the
@@ -36,7 +42,23 @@ public struct Floodlights: Sendable {
     public let lamps: [Lamp]
 
     public init(structures: [Structure]) {
-        lamps = Array(Self.lamps(structures).prefix(Self.maxLamps))
+        lamps = Self.lamps(structures)
+    }
+
+    /// The lamps lit straight this frame, at most `maxLamps`: those giving the most light near
+    /// `eye` (intensity over distance squared, within reach), the floodlights first. Lamps
+    /// already in `previous` count half as much again, so two about as near don't swap back
+    /// and forth.
+    public func nearest(_ eye: SIMD3<Double>, previous: [Int] = []) -> [Int] {
+        let scored = lamps.indices.compactMap { k -> (Int, Double)? in
+            let d = simd_distance(SIMD3<Double>(lamps[k].position), eye)
+            guard d < Double(Self.range(intensity: lamps[k].intensity)) else { return nil }
+            var score = Double(lamps[k].intensity) / Swift.max(d * d, 1)
+            if previous.contains(k) { score *= 1.5 }
+            return (k, score)
+        }
+        let picked = scored.sorted { $0.1 > $1.1 }.prefix(Self.maxLamps).map(\.0)
+        return picked.sorted { (lamps[$0].indoor ? 1 : 0, $0) < (lamps[$1].indoor ? 1 : 0, $1) }
     }
 
     /// Every lamp among `structures`' models, in world space. A structure's "lamp" property
@@ -46,10 +68,10 @@ public struct Floodlights: Sendable {
         var out: [Lamp] = []
         for s in structures {
             guard let model = try? StructureModel(s), !model.lamps.isEmpty else { continue }
-            // A building with an inside has its lamps' light baked (IndoorLight).
-            if IndoorLight.wanted(model) { continue }
-            let type = s.properties["lamp"].flatMap(LampType.init(property:)) ?? .sodium(.highPressure)
-            let intensity = s.properties["lampIntensity"].flatMap(Float.init) ?? Self.intensity
+            // A building with an inside: its bulbs (IndoorLight bakes their bounced light).
+            let indoor = IndoorLight.wanted(model)
+            let type = s.properties["lamp"].flatMap(LampType.init(property:)) ?? (indoor ? .incandescent : .sodium(.highPressure))
+            let intensity = s.properties["lampIntensity"].flatMap(Float.init) ?? (indoor ? IndoorLights.bulbIntensity : Self.intensity)
             let a = s.axis
             for l in model.lamps {
                 let p = s.world(u: l.position.x, v: l.position.y)
@@ -59,7 +81,7 @@ public struct Floodlights: Sendable {
                 let d = simd_normalize(SIMD3(dx, dy, l.direction.z))
                 out.append(Lamp(position: SIMD3(Float(p.x), Float(p.y), Float(s.elevation + l.position.z)),
                                 direction: SIMD3<Float>(d), cosInner: Float(cos(l.innerCone)),
-                                cosOuter: Float(cos(l.outerCone)), type: type, intensity: intensity))
+                                cosOuter: Float(cos(l.outerCone)), type: type, intensity: intensity, indoor: indoor))
             }
         }
         return out
@@ -86,8 +108,8 @@ public struct Floodlights: Sendable {
     /// How monochrome the lamps' light is where they light a surface (LampType.monochrome):
     /// the strongest sodium lamp's. Their light is summed per pixel, so a door bulb near a
     /// low-pressure floodlight is greyed with it.
-    public func monochrome(override: SodiumLamp?) -> Double {
-        lamps.map { lamp -> Double in
+    public func monochrome(override: SodiumLamp?, of picked: [Int]? = nil) -> Double {
+        (picked?.map { lamps[$0] } ?? lamps).map { lamp -> Double in
             if case .sodium = lamp.type, let override { return override.monochrome }
             return lamp.type.monochrome
         }.max() ?? 0

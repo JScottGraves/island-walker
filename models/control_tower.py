@@ -331,9 +331,10 @@ PENDANTS = [
 
 
 def lamps(kit, coll, lib):
-    """Enamel pendants on drop rods (Meshy's, models/tower_props.py), each with a bulb that
-    glows and its light (a wide spot, pointing down, 4 cm under the bulb so rays to it clear
-    the glass)."""
+    """Enamel pendants on drop rods (Meshy's, models/tower_props.py), each with its bulb
+    glowing (a sphere just round Meshy's own bulb, 0–6 cm over the pendant's foot, 3.4 cm
+    across) and its light: a point light (a bare bulb shines every way) 4 cm under the bulb,
+    so the shade over it throws its shadow up on the ceiling and rays to it clear the glass."""
     import bmesh
     from avgas_tank import obj_from_bmesh
     glass = K.material("lamp_bulb", (1.0, 0.85, 0.6), 0.1)
@@ -342,16 +343,14 @@ def lamps(kit, coll, lib):
         bottom = ceiling - height
         K.place(kit, coll, lib, "lamp", x, y, bottom, yaw=17 * len(name), collide=False)
         bm = bmesh.new()
-        bmesh.ops.create_uvsphere(bm, u_segments=10, v_segments=6, radius=0.03)
-        bmesh.ops.translate(bm, vec=(x, y, bottom + 0.035), verts=bm.verts)
-        obj_from_bmesh(kit.unique("lamp_bulb"), bm, [glass], coll)
-        light = bpy.data.lights.new(f"LAMP_{name}", "SPOT")
-        light.spot_size = math.radians(170)
-        light.spot_blend = 0.4
+        bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=0.037)
+        bmesh.ops.translate(bm, vec=(x, y, bottom + 0.03), verts=bm.verts)
+        obj_from_bmesh(kit.unique("lamp_bulb"), bm, [glass], coll, smooth_angle=80)
+        light = bpy.data.lights.new(f"LAMP_{name}", "POINT")
         light.color = (1.0, 0.8, 0.55)
         light.energy = 40
         ob = bpy.data.objects.new(f"LAMP_{name}", light)
-        ob.location = (x, y, bottom - 0.04)   # a spot's beam is its -Z: straight down
+        ob.location = (x, y, bottom - 0.04)
         coll.objects.link(ob)
 
 
