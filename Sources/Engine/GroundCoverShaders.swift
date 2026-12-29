@@ -747,7 +747,8 @@ float3 coverAlbedo(int species, float t, float tint, float mown, float dead) {
 float3 coverShade(constant Uniforms &u, float3 albedo, float3 n, float t, float3 world, float2 pixel,
                   texture2d<float> cloudShadows, texture2d<float, access::read> tracedSun,
                   texture2d<float> skyVisibility, texture2d_array<float, access::read> horizons,
-                  texture2d<half, access::read> lampLit, float sunlit = 1.0) {
+                  texture2d<half, access::read> lampLit,
+                  const device LampData *lampData, const device uint *lampTiles, float sunlit = 1.0) {
     float occlusion = mix(0.35, 1.0, smoothstep(0.0, 0.6, t));
     float3 l = normalize(u.sunDirection);
     float nDotL = saturate((dot(n, l) + 0.4) / 1.4);
@@ -771,7 +772,7 @@ float3 coverShade(constant Uniforms &u, float3 albedo, float3 n, float t, float3
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, occlusion * walkerSkyOcclusion(u, world, float3(0.0, 0.0, 1.0)), cloudSun);
     if (kRayTraced) {
         // Lit as a layer, wrapped like a leaf card's (no relief).
-        LampsSeen lamps = lampsSeen(u, lampLit, pixel, world, n, true);
+        LampsSeen lamps = lampsSeen(u, lampLit, lampData, lampTiles, pixel, world, n, true);
         color += lampAlbedo(u, albedo) * (lampsOn(u, lamps, world, n, n, true, 1.0) * occlusion);
     }
     // Sun through the blade looking towards a low sun.
@@ -794,12 +795,14 @@ fragment float4 coverFragment(CoverOut in [[stage_in]], bool front [[front_facin
                               texture2d<float, access::read> tracedSun [[texture(5), function_constant(kRayTraced)]],
                               texture2d<float> skyVisibility [[texture(8)]],
                               texture2d_array<float, access::read> horizons [[texture(9)]],
-                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
+                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                const device LampData *lampData [[buffer(28), function_constant(kRayTraced)]],
+                                const device uint *lampTiles [[buffer(29), function_constant(kRayTraced)]]) {
     float t = saturate(in.t);
     float3 albedo = coverAlbedo(in.species, t, in.tint, in.mown, in.dead);
     float3 blade = normalize(front ? in.normal : -in.normal);
     float3 n = normalize(mix(in.ground, blade, 0.5 * smoothstep(0.0, 0.45, t)));
-    float3 color = coverShade(u, albedo, n, t, in.world, in.position.xy, cloudShadows, tracedSun, skyVisibility, horizons, lampLit);
+    float3 color = coverShade(u, albedo, n, t, in.world, in.position.xy, cloudShadows, tracedSun, skyVisibility, horizons, lampLit, lampData, lampTiles);
     return finishSurface(u, skyView, clouds, cloudDistance, color, in.world, in.position.xy);
 }
 

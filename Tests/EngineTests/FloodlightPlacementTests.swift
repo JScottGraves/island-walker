@@ -78,10 +78,9 @@ final class FloodlightPlacementTests: XCTestCase {
         XCTAssertTrue(lights.light(hour: 12, day: 288, override: nil).isEmpty)
     }
 
-    /// The tower's bulbs join the floodlight's lamps, but only the four giving the most light
-    /// near the eye are lit straight each frame: inside the tower its bulbs, out on the apron
-    /// the floodlight, and a lamp already lit keeps its place against one about as near.
-    func testNearestLampsAreLit() throws {
+    /// The tower's seven bulbs join the floodlight's lamps, incandescent, with their shades
+    /// within a ray's reach.
+    func testTowerBulbsAreLamps() throws {
         let pole = Structure(id: "floodlight-1", kind: "floodlight", x: 0, y: 0, heading: 0, elevation: 0,
                              slope: 0, zones: [], properties: ["model": "floodlight-pole", "lamp": "hps"])
         let tower = Structure(id: "control-tower-1", kind: "control-tower", x: 80, y: 0, heading: 0, elevation: 0,
@@ -93,66 +92,5 @@ final class FloodlightPlacementTests: XCTestCase {
             XCTAssertEqual(lights.lamps[k].type, .incandescent)
             XCTAssertLessThan(lights.lamps[k].clearance, 0.1, "rays reach the shade over the bulb")
         }
-        let inside = lights.nearest(SIMD3(80, 0, 1.5))
-        XCTAssertEqual(inside.count, Floodlights.maxLamps)
-        XCTAssertTrue(inside.allSatisfy { lights.lamps[$0].indoor })
-        let apron = lights.nearest(SIMD3(0, 20, 1.5))
-        XCTAssertFalse(apron.isEmpty)
-        XCTAssertTrue(apron.allSatisfy { !lights.lamps[$0].indoor })
-        XCTAssertEqual(lights.nearest(SIMD3(80, 0, 1.5), previous: inside), inside)
-    }
-
-    /// Out on the apron by the tower, the floodlight and the shack's door lamp keep their
-    /// places however near the tower's bulbs are: the bulbs only fill what slots are left.
-    /// Inside, the bulbs come first.
-    func testOutdoorLampsKeepTheirPlacesByTheTower() throws {
-        // Where they stand from the tower on the island (seed 42): the pole 136 m off, the shack 82 m.
-        let pole = Structure(id: "floodlight-1", kind: "floodlight", x: -111, y: -78, heading: 0, elevation: 0,
-                             slope: 0, zones: [], properties: ["model": "floodlight-pole", "lamp": "hps"])
-        let shack = Structure(id: "pilot-shack-1", kind: "pilot-shack", x: -66, y: -48, heading: 0, elevation: 0,
-                              slope: 0, zones: [], properties: ["model": "pilot-shack", "lamp": "incandescent",
-                                                                "lampIntensity": "2.00"])
-        let tower = Structure(id: "control-tower-1", kind: "control-tower", x: 0, y: 0, heading: 0, elevation: 0,
-                              slope: 0, zones: [], properties: ["model": "control-tower"])
-        let lights = Floodlights(structures: [pole, shack, tower])
-        // The floodlight's two lamps reach the tower; the shack's door lamp (82 m off) doesn't.
-        let floodlight = Set(lights.lamps.indices.filter { lights.lamps[$0].type == .sodium(.highPressure) })
-        XCTAssertEqual(floodlight.count, 2)
-        // 5 and 10 m out from the tower's walls, eye high, all round it.
-        for (x, y) in [(9.0, 0.0), (14.0, 0.0), (0.0, 9.0), (-9.0, 0.0), (0.0, -9.0), (6.0, 7.0)] {
-            let picked = lights.nearest(SIMD3(x, y, 1.6))
-            XCTAssertTrue(floodlight.isSubset(of: Set(picked)), "at \(x), \(y): \(picked)")
-            XCTAssertLessThanOrEqual(picked.count, Floodlights.maxLamps)
-            XCTAssertEqual(lights.nearest(SIMD3(x, y, 1.6), previous: picked), picked)
-        }
-        // A bulb fills a slot left over, near enough.
-        XCTAssertTrue(lights.nearest(SIMD3(6, 0, 1.6)).contains { lights.lamps[$0].indoor })
-        // Inside on each floor: the bulbs first.
-        for z in [1.6, 4.6, 7.6, 10.6] {
-            let picked = lights.nearest(SIMD3(0.5, 0.5, z))
-            XCTAssertTrue(picked.allSatisfy { lights.lamps[$0].indoor }, "at \(z) m: \(picked)")
-        }
-    }
-
-    /// A bulb counts only while the eye could see its light: from the front office its own
-    /// bulb does, the cab's (three floors up) and the second floor's don't; from the apron
-    /// outside the office window, the office's does.
-    func testBulbsOutOfSightAreDropped() throws {
-        let tower = Structure(id: "control-tower-1", kind: "control-tower", x: 0, y: 0, heading: 0, elevation: 0,
-                              slope: 0, zones: [], properties: ["model": "control-tower"])
-        let lights = Floodlights(structures: [tower])
-        func bulb(near u: Float, _ v: Float, _ z: Float) -> Int {
-            lights.lamps.indices.min { simd_distance(lights.lamps[$0].local, SIMD3(u, v, z)) < simd_distance(lights.lamps[$1].local, SIMD3(u, v, z)) }!
-        }
-        let office = bulb(near: -1.4, 1.6, 2.6), cab = bulb(near: -1.2, -0.8, 11.5), east = bulb(near: -0.1, 0, 8.6)
-        XCTAssertEqual(Set([office, cab, east]).count, 3)
-        // In the office (tower frame u −1, v 2.5; heading 0 puts u along world y, v along x).
-        let eye = SIMD3<Double>(2.5, -1.0, 1.6)
-        XCTAssertTrue(lights.seesLight(office, from: eye))
-        XCTAssertFalse(lights.seesLight(cab, from: eye))
-        XCTAssertFalse(lights.seesLight(east, from: eye))
-        let picked = lights.nearest(eye, sees: { lights.seesLight($0, from: eye) })
-        XCTAssertTrue(picked.contains(office))
-        XCTAssertFalse(picked.contains(cab))
     }
 }
