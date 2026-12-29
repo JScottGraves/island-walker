@@ -40,6 +40,11 @@ public struct ChaseCamera: Sendable {
     /// How far from what it may not see into the camera keeps (m): past the near plane's
     /// corners (0.3 m ahead, 60° tall at 16:9: 0.46 m from the eye), or they cut into a wall.
     public static let clearance = 0.5
+    /// Nearer than this it starts easing in (or the pivot in off the shoulder) before it must
+    /// (m): indoors a wall coming up behind draws it in smoothly, not with a jump.
+    public static let softClearance = 0.9
+    /// How fast it eases in, and the pivot across, ahead of the hard limits (1/s).
+    static let easeIn = 4.0
     static let pitchRange = -1.25...1.1
     /// Free look's swing back behind the body (s).
     public static let swingBack = 0.5
@@ -47,6 +52,9 @@ public struct ChaseCamera: Sendable {
     /// The spring-smoothed pivot, the distance collisions leave it, and first person's share.
     var pivot: SIMD3<Double>?
     var pivotVelocity = SIMD3<Double>(0, 0, 0)
+    /// The pivot's eased offset to the right of the view (m): `pivotRight` in the open, less
+    /// beside a wall.
+    var shoulder = ChaseCamera.pivotRight
     public private(set) var allowed = ChaseCamera.defaultDistance
     var current: Double?
     /// How far it's raised over a collider behind the body (m), eased.
@@ -144,8 +152,15 @@ public struct ChaseCamera: Sendable {
         }
         let f = forward
         let right = SIMD3(cos(yaw), -sin(yaw), 0)
-        let target = body.position + SIMD3(0, 0, ChaseCamera.pivotHeight + ChaseCamera.uprightRise * body.uprightShare)
-            + right * ChaseCamera.pivotRight
+        let middle = body.position + SIMD3(0, 0, ChaseCamera.pivotHeight + ChaseCamera.uprightRise * body.uprightShare)
+        // Over the shoulder as far as a wall beside it leaves room, eased there.
+        var room = 0.0
+        for k in stride(from: 4, through: 0, by: -1) {
+            let o = ChaseCamera.pivotRight * Double(k) / 4
+            if clear(middle + right * o, world: world, clearance: ChaseCamera.softClearance) { room = o; break }
+        }
+        shoulder += (room - shoulder) * (1 - exp(-ChaseCamera.easeIn * dt))
+        let target = middle + right * shoulder
         // A critically damped spring after the pivot (lag, no overshoot).
         if var p = pivot {
             let omega = 12.0
@@ -161,18 +176,13 @@ public struct ChaseCamera: Sendable {
             pivot = target
         }
         var p = pivot ?? target
-        // Never in a wall: with a wall at its right shoulder (or lagging round a corner) slid
-        // back towards the body's middle until it's clear.
+        // Never in a wall: the shoulder offset eases in ahead of a wall beside it; if the
+        // pivot's still too near one (lagging round a corner, a wall at the body's side), it's
+        // moved out from it.
         if !clear(p, world: world) {
-            let middle = target - right * ChaseCamera.pivotRight
-            let from = p
-            p = middle
-            for k in 1...4 {
-                let q = from + (middle - from) * (Double(k) / 4)
-                if clear(q, world: world) { p = q; break }
-            }
-            // The body itself close beside a wall: out from it to the clearance.
-            if !clear(p, world: world) { p = pushedOut(p, world: world) }
+            // Out from what it's in (continuously, so it doesn't jump), else to the middle.
+            let out = pushedOut(p, world: world)
+            p = clear(out, world: world) ? out : pushedOut(middle, world: world)
         }
 
         // How far back it may go along the view: marched out from the pivot, rising over a
@@ -188,7 +198,7 @@ public struct ChaseCamera: Sendable {
             var q = p - f * s + up * rise
             if !clear(q, world: world) {
                 if rise == 0 && unraised == nil { unraised = allowed }
-                let more = colliderRise(q, world: world)
+                let more = colliderRise(q, world: world, feet: body.position.z)
                 guard more > 0, rise + more <= ChaseCamera.highestLift, clear(q + up * more, world: world),
                       !Self.covered(q, by: more, world: world) else { break }
                 rise += more
@@ -234,10 +244,28 @@ public struct ChaseCamera: Sendable {
             }
         }
         let wanted = Swift.min(distance, allowed)
-        if let c = current, c <= wanted {
-            current = c + (wanted - c) * (1 - exp(-1.5 * dt))
+        // Where it eases to: short of a wall by the soft clearance (unraised), never past the
+        // hard limit, which it's held to at once.
+        var soft = wanted
+        if rise == 0 {
+            let margin = ChaseCamera.softClearance
+            var s = step
+            soft = 0
+            while s <= wanted + 1e-9, clear(p - f * s, world: world, clearance: margin) {
+                soft = s
+                s += step
+            }
+            soft = Swift.max(soft, Swift.min(wanted, 0.6))
+        }
+        if let c = current {
+            if c < soft {
+                current = c + (soft - c) * (1 - exp(-1.5 * dt))
+            } else {
+                current = c + (soft - c) * (1 - exp(-ChaseCamera.easeIn * dt))
+            }
+            current = Swift.min(current ?? wanted, wanted)
         } else {
-            current = wanted
+            current = soft
         }
         lift += (rise - lift) * (1 - exp(-dt / (rise > lift ? ChaseCamera.liftEase.up : ChaseCamera.liftEase.down)))
         var eye = p - f * (current ?? wanted) + up * lift
@@ -275,7 +303,7 @@ public struct ChaseCamera: Sendable {
 
     /// Whether the camera may stand at q: clear of the ground (by the near-plane clearance's
     /// headroom round it), walls, tall colliders and trunks.
-    func clear(_ q: SIMD3<Double>, world: WalkerWorld) -> Bool {
+    func clear(_ q: SIMD3<Double>, world: WalkerWorld, clearance: Double = ChaseCamera.clearance) -> Bool {
         if world.terrain(q.x, q.y) + Walker.headroom > q.z { return false }
         for k in 0..<8 {
             let a = Double(k) * .pi / 4
@@ -283,7 +311,7 @@ public struct ChaseCamera: Sendable {
             if world.terrain(q.x + r * sin(a), q.y + r * cos(a)) + Walker.headroom > q.z { return false }
         }
         let xy = SIMD2(q.x, q.y)
-        let c = ChaseCamera.clearance
+        let c = clearance
         for w in world.walls where q.z < w.top + c {
             let d = w.closest(xy) - xy
             if (d * d).sum().squareRoot() < w.halfThickness + c { return false }
@@ -315,14 +343,15 @@ public struct ChaseCamera: Sendable {
 
     /// How far q must rise to clear the colliders that keep it out (0 if none does): over the
     /// top of each, with the clearance to spare.
-    func colliderRise(_ q: SIMD3<Double>, world: WalkerWorld) -> Double {
+    func colliderRise(_ q: SIMD3<Double>, world: WalkerWorld, feet: Double = -.infinity) -> Double {
         let xy = SIMD2(q.x, q.y), c = ChaseCamera.clearance
         var rise = 0.0
         for b in world.boxes where q.z > b.bottom - c && q.z < b.top + c && b.top > q.z - 3 {
             let d = b.closest(xy) - xy
             guard (d * d).sum().squareRoot() < c else { continue }
-            // Never over a wall: a building's walls run up to the floor above.
-            if b.wall { return 0 }
+            // Never over a wall (a building's walls run up to the floor above), nor over what
+            // doesn't stand on the body's own floor: a roof's eaves, the floor above.
+            if b.wall || b.bottom > feet + 0.5 { return 0 }
             rise = Swift.max(rise, b.top + c + 0.01 - q.z)
         }
         return rise

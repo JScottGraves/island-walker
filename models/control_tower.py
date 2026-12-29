@@ -114,14 +114,19 @@ def stairwell(kit, coll):
     at = (STAIR_WALL[0] + STAIR_WALL[1]) / 2
     thick = STAIR_WALL[1] - STAIR_WALL[0]
     for k, landing in enumerate([FRONT_LANDING, BACK_LANDING, FRONT_LANDING]):
-        z0, z1 = TOPS[k], TOPS[k + 1] - SLAB
+        # Up through the slab over it, which stops halfway into it, and 5 mm proud of the
+        # floor there (its top flush with the floor's would flicker), the storey over it
+        # standing on it.
+        z0, z1 = TOPS[k] + (0.005 if k else 0.0), TOPS[k + 1] + 0.005
         door = (landing[0], landing[1], z0, z0 + K.DOOR_H)
-        K.wall(kit, coll, "y", at, -IN, IN, z0, z1, thick, [door], collide_z=(z0, TOPS[k + 1]))
+        K.wall(kit, coll, "y", at, -IN, IN, z0, z1, thick, [door], collide_z=(TOPS[k], TOPS[k + 1]))
         K.door_frame(kit, coll, "y", at, landing[0], landing[1], z0, z0 + K.DOOR_H, thick)
     # Railings across the open ends of the holes the flights come up through.
-    K.railing(kit, coll, [(EAST[0], -FLIGHT), (EAST[1], -FLIGHT)], t1)   # first floor, over flight one's foot
-    K.railing(kit, coll, [(MID[0], FLIGHT), (MID[1], FLIGHT)], t2)       # second floor, behind flight two
-    K.railing(kit, coll, [(EAST[0], -FLIGHT), (EAST[1], -FLIGHT)], t3)   # the cab, over flight three's foot
+    # On the floor just short of the edge, so no post hangs half over the hole.
+    e = FLIGHT + 0.03
+    K.railing(kit, coll, [(EAST[0], -e), (EAST[1], -e)], t1)   # first floor, over flight one's foot
+    K.railing(kit, coll, [(MID[0], e), (MID[1], e)], t2)       # second floor, behind flight two
+    K.railing(kit, coll, [(EAST[0], -e), (EAST[1], -e)], t3)   # the cab, over flight three's foot
 
 
 def floors(kit, coll):
@@ -130,8 +135,8 @@ def floors(kit, coll):
     # fights it for the pixels (a flickering strip round every room). The walked floors
     # stay on the rooms.
     mid = (SPINE[0] + SPINE[1]) / 2
-    hole_e = (mid, EAST[1], -FLIGHT, FLIGHT)
-    hole_m = (MID[0], mid, -FLIGHT, FLIGHT)
+    hole_e = (mid, IN + WALL / 2, -FLIGHT, FLIGHT)
+    hole_m = (STAIR_WALL[0] + (STAIR_WALL[1] - STAIR_WALL[0]) / 2, mid, -FLIGHT, FLIGHT)
     outer = (-HALF, HALF, -HALF, HALF)
     inner = (-IN, IN, -IN, IN)
     drawn = (-IN - WALL / 2, IN + WALL / 2, -IN - WALL / 2, IN + WALL / 2)
@@ -145,7 +150,8 @@ def floors(kit, coll):
             box(kit.unique("ceiling"), r[0], r[1], r[2], r[3], top - SLAB - 0.015, top - SLAB, kit.M["plaster"], coll)
     # The cab's floor reaches out as the catwalk round it.
     cat = (-CATWALK, CATWALK, -CATWALK, CATWALK)
-    K.slab(kit, coll, cat, TOPS[3], SLAB, [hole_e], floor=cat)
+    # Its hole stops at the walls' face: the top storey's walls stop under this slab.
+    K.slab(kit, coll, cat, TOPS[3], SLAB, [(hole_e[0], IN, hole_e[2], hole_e[3])], floor=cat)
     # A concrete step at the front door.
     box("front_step", ENTRANCE[0] - 0.3, ENTRANCE[1] + 0.3, -HALF - 0.45, -HALF, FOOTING, TOPS[0] - 0.02,
         kit.M["concrete"], coll)
@@ -223,7 +229,8 @@ def cab(kit, coll):
     # A collider for the roof too, so the chase camera stays under it.
     kit.collider("FLOOR", -HALF - 0.4, HALF + 0.4, -HALF - 0.4, HALF + 0.4, ROOF - SLAB, ROOF)
     p = HALF + 0.4
-    for (x0, x1, y0, y1) in ((-p, p, -p, -p + 0.15), (-p, p, p - 0.15, p), (-p, -p + 0.15, -p, p), (p - 0.15, p, -p, p)):
+    q = p - 0.15                # the east and west runs between the north and south ones
+    for (x0, x1, y0, y1) in ((-p, p, -p, -q), (-p, p, q, p), (-p, -q, -q, q), (q, p, -q, q)):
         box(kit.unique("roof_parapet"), x0, x1, y0, y1, ROOF, ROOF + 0.3, kit.M["concrete"], coll)
     box("beacon_mast", -0.08, 0.08, -0.08, 0.08, ROOF, ROOF + 1.6, kit.M["steel"], coll)
     box("beacon_base", -0.25, 0.25, -0.25, 0.25, ROOF, ROOF + 0.15, kit.M["steel"], coll)

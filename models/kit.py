@@ -199,7 +199,7 @@ def stair(kit, coll, x0, x1, y_low, y_high, z0, z1, risers, mat=None, base=None)
     # Nosings: a steel angle on each step's edge, rusted.
     for i in range(1, risers):
         y = y_low + s * i * going
-        box(kit.unique(f"{coll.name}_nosing"), x0 + 0.02, x1 - 0.02, min(y, y + s * 0.03), max(y, y + s * 0.03),
+        box(kit.unique(f"{coll.name}_nosing"), x0 + 0.02, x1 - 0.02, min(y - s * 0.004, y + s * 0.03), max(y - s * 0.004, y + s * 0.03),
             z0 + i * rise - 0.01, z0 + i * rise + 0.004, kit.M["steel"], coll)
 
     # The walking surface: a wedge from (y_low - going/2, z0) to (y_high - going/2, z1).
@@ -229,6 +229,8 @@ def railing(kit, coll, points, z, height=RAIL_H, mat=None, collide=True, post_ev
     under it up through the rail)."""
     mat = mat or kit.M["steel"]
     r = 0.025
+    rr = 0.018                  # the rails thinner than the posts: no faces shared with them
+    posts = set()
     for (ax, ay), (bx, by) in zip(points, points[1:]):
         length = math.hypot(bx - ax, by - ay)
         if length < 1e-4:
@@ -238,12 +240,17 @@ def railing(kit, coll, points, z, height=RAIL_H, mat=None, collide=True, post_ev
         for k in range(n + 1):
             t = k / n
             px, py = ax + (bx - ax) * t, ay + (by - ay) * t
-            box(kit.unique(f"{coll.name}_post"), px - r, px + r, py - r, py + r, z, z + height, mat, coll)
+            key = (round(px, 3), round(py, 3))
+            if key in posts:        # a corner two runs share: one post
+                continue
+            posts.add(key)
+            # Capped a centimetre over the top rail (and clear of a wall top at rail height).
+            box(kit.unique(f"{coll.name}_post"), px - r, px + r, py - r, py + r, z, z + height + 0.01, mat, coll)
         for zr in (z + height - r, z + height * 0.5):
             if along_x:
-                box(kit.unique(f"{coll.name}_rail"), min(ax, bx), max(ax, bx), ay - r, ay + r, zr - r, zr + r, mat, coll)
+                box(kit.unique(f"{coll.name}_rail"), min(ax, bx), max(ax, bx), ay - rr, ay + rr, zr - rr, zr + rr, mat, coll)
             else:
-                box(kit.unique(f"{coll.name}_rail"), ax - r, ax + r, min(ay, by), max(ay, by), zr - r, zr + r, mat, coll)
+                box(kit.unique(f"{coll.name}_rail"), ax - rr, ax + rr, min(ay, by), max(ay, by), zr - rr, zr + rr, mat, coll)
         if collide:
             t = 0.05
             kit.collider("WALL", min(ax, bx) - t, max(ax, bx) + t, min(ay, by) - t, max(ay, by) + t,
@@ -258,29 +265,33 @@ def window_frame(kit, coll, axis, at, a0, a1, z0, z1, thickness, mullions=1, mat
     d = 0.06
     h = thickness / 2
 
-    def bar(b0, b1, c0, c1):
+    def bar(b0, b1, c0, c1, depth=d):
         name = kit.unique(f"{coll.name}_frame")
         if axis == "x":
-            box(name, b0, b1, at - d / 2, at + d / 2, c0, c1, mat, coll)
+            box(name, b0, b1, at - depth / 2, at + depth / 2, c0, c1, mat, coll)
         else:
-            box(name, at - d / 2, at + d / 2, b0, b1, c0, c1, mat, coll)
+            box(name, at - depth / 2, at + depth / 2, b0, b1, c0, c1, mat, coll)
 
-    bar(a0, a1, z0, z0 + f)
-    bar(a0, a1, z1 - f, z1)
+    # No two bars share a face (they'd flicker): the jambs full height, the head and foot
+    # between them a little thinner, the mullions between those thinner again, the transom
+    # thinnest, through the mullions.
     bar(a0, a0 + f, z0, z1)
     bar(a1 - f, a1, z0, z1)
+    bar(a0 + f, a1 - f, z0, z0 + f, d - 0.006)
+    bar(a0 + f, a1 - f, z1 - f, z1, d - 0.006)
     for k in range(1, mullions + 1):
         m = a0 + (a1 - a0) * k / (mullions + 1)
-        bar(m - f / 2, m + f / 2, z0, z1)
+        bar(m - f / 2, m + f / 2, z0 + f, z1 - f, d - 0.012)
     if glazing_bars:
         zt = z0 + (z1 - z0) * 0.62
-        bar(a0, a1, zt - f / 2, zt + f / 2)
-    # A concrete sill, a little proud of the wall outside.
+        bar(a0 + f, a1 - f, zt - f / 2 + 0.003, zt + f / 2 - 0.003, d - 0.018)
+    # A concrete sill, a little proud of the wall outside, and a centimetre proud of it on top
+    # and inside (flush, they'd flicker).
     name = kit.unique(f"{coll.name}_sill")
     if axis == "x":
-        box(name, a0 - 0.04, a1 + 0.04, at - h - 0.05, at + h, z0 - 0.06, z0, kit.M["concrete"], coll)
+        box(name, a0 - 0.04, a1 + 0.04, at - h - 0.05, at + h + 0.01, z0 - 0.06, z0 + 0.01, kit.M["concrete"], coll)
     else:
-        box(name, at - h, at + h + 0.05, a0 - 0.04, a1 + 0.04, z0 - 0.06, z0, kit.M["concrete"], coll)
+        box(name, at - h - 0.01, at + h + 0.05, a0 - 0.04, a1 + 0.04, z0 - 0.06, z0 + 0.01, kit.M["concrete"], coll)
 
 
 def door_frame(kit, coll, axis, at, a0, a1, z0, z1, thickness, mat=None):
@@ -296,9 +307,10 @@ def door_frame(kit, coll, axis, at, a0, a1, z0, z1, thickness, mat=None):
         else:
             box(name, at - h, at + h, b0, b1, c0, c1, mat, coll)
 
+    # The head between the jambs: no faces shared where they meet.
     bar(a0, a0 + f, z0, z1)
     bar(a1 - f, a1, z0, z1)
-    bar(a0, a1, z1 - f, z1)
+    bar(a0 + f, a1 - f, z1 - f, z1)
 
 
 def debris(kit, coll, x0, x1, y0, y1, z, count, seed, mat=None, largest=0.25):

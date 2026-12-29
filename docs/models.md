@@ -80,6 +80,13 @@ away from the hangar, its door facing the runway. Views `control-tower`, `-door`
 The build script runs in Blender 5.3, or headless from Python with the `bpy` module from PyPI
 (`pip install bpy==5.3.0`, Python 3.13), which is how it can be rebuilt without a Mac.
 
+**No z-fighting.** Two drawn surfaces in the same plane that overlap flicker (buildings are
+drawn from both sides, so faces either way round count), unless the overlap is buried in a
+solid. Kit pieces never share a face: a sill stands 1 cm proud of the wall, frame bars step in
+depth, rails are thinner than posts, slab and ceiling edges run halfway into the walls. Check a
+model with `models/zfight_check.py FILE.blend` (needs `shapely`; names the objects, exits 1 if
+any) and `ZFightTests` keeps the kit's buildings clean in the test suite.
+
 ## Textures
 
 Any glTF model can be drawn with its own look: a material that names no engine material and

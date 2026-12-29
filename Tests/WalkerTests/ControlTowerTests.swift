@@ -73,6 +73,48 @@ final class ControlTowerTests: XCTestCase {
         XCTAssertGreaterThan(lowestDrop, -0.2)
     }
 
+    /// The chase camera following the walk up the tower, the view turned by hand now and then:
+    /// never inside a wall, floor or ceiling (by the near plane's reach), and no jumps.
+    func testTheCameraFollowsSmoothlyIndoors() throws {
+        let w = try Self.world()
+        let route: [(Double, Double)] = [(-1.6, -3.0), (0.4, -3.05), (1.8, -3.05), (3.1, -3.05), (3.1, 3.05),
+                                         (1.8, 3.05), (1.8, -3.05), (3.1, -3.05), (3.1, 3.05), (0.0, 2.0),
+                                         (-3.0, 0.0), (-4.6, 0.0), (-4.6, -4.6), (4.6, -4.6)]
+        var b = Body(x: -1.6, y: -7, world: w)
+        b.heading = 0
+        var camera = ChaseCamera(yaw: 0, pitch: -0.25)
+        var last: SIMD3<Double>?
+        var frame = 0, jumps = 0, worst = 0.0, inside = 0
+        for p in route {
+            var t = 0
+            while hypot(p.0 - b.position.x, p.1 - b.position.y) > 0.25 && t < 60 * 20 {
+                let d = SIMD2(p.0 - b.position.x, p.1 - b.position.y)
+                let before = b.position
+                b.update(move: d / (d * d).sum().squareRoot(), running: false, faceTravel: true, yaw: camera.yaw, dt: 1 / 60, world: w)
+                // The player swings the view round behind the body as it turns.
+                let behind = ChaseCamera.wrapped(b.heading - camera.yaw)
+                camera.look(yaw: Swift.max(-0.03, Swift.min(0.03, behind * 0.05)), pitch: 0)
+                let view = camera.update(body: b, world: w, running: false, dt: 1 / 60)
+                if !camera.clear(view.eye, world: w, clearance: 0.46) { inside += 1 }
+                if let l = last {
+                    // How far the eye moved beyond the body's own step.
+                    let jump = simd_length((view.eye - l) - (b.position - before))
+                    worst = Swift.max(worst, jump)
+                    if jump > 0.25 { jumps += 1 }
+                }
+                last = view.eye
+                frame += 1
+                t += 1
+            }
+        }
+        print(String(format: "camera up the tower: %d frames, %d jumps over 25 cm, worst %.3f m, %d inside", frame, jumps, worst, inside))
+        XCTAssertEqual(inside, 0)
+        // A few small snaps are left where a flight's foot turns in the narrow stairwell (the
+        // camera then right at the pivot); everywhere else it eases (76 before, 5 now).
+        XCTAssertLessThanOrEqual(jumps, 8)
+        XCTAssertLessThan(worst, 0.6)
+    }
+
     /// Pushed at the railings, the cab's windows and the stairwell's holes from every floor:
     /// it stays on the floor it is on.
     func testRailingsAndWindowsKeepItIn() throws {
