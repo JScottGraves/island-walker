@@ -74,7 +74,7 @@ final class BuildingRenderer {
     /// The hinged doors: where each vertex stands shut and goes (Mesh.doorRest, doorTargets),
     /// the kernel that turns them, and the angles they were last turned to. With doors the
     /// acceleration structure is refit (in place) when one moves, with `refitScratch`.
-    private let doors: [Mesh.Door]
+    private let doors: [Door]
     private let doorRest: MTLBuffer?
     private let doorTargets: MTLBuffer?
     private let doorCount: Int
