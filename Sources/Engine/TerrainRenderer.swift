@@ -81,6 +81,8 @@ public final class TerrainRenderer {
         var lampGlass: SIMD4<Float> = .zero
         /// The walker's body as three spheres hiding the sky (walkerSkyOcclusion).
         var walkerSpheres: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
+        /// The cirrus sheet (cirrusLayer): upper wind xy (m/s), coverage (0 off), clock (s).
+        var cirrus: SIMD4<Float> = .zero
     }
 
     /// How terrain casts sun shadows.
@@ -159,6 +161,12 @@ public final class TerrainRenderer {
     let cloudDetailNoise: MTLTexture
     /// The Milky Way's glow over galactic longitude and latitude (bakeGalaxy), for the night sky.
     let galaxy: MTLTexture
+    /// The cirrus sheet's tiling noise (cirrusNoiseBake, 512², mipmapped) and the sunlight
+    /// reaching its altitude over the sun's local elevation (Cirrus.sunTable).
+    let cirrusNoise: MTLTexture
+    let cirrusSun: MTLTexture
+    /// Share of the sky the cirrus sheet covers (0 for none).
+    public var cirrusCoverage = Cirrus.defaultCoverage
     /// Per-size render targets: terrain depth (read by the cloud march), this frame's
     /// reduced-resolution clouds, and the two cloud histories the resolve ping-pongs between.
     struct Targets {
@@ -484,6 +492,10 @@ public final class TerrainRenderer {
         guard let galaxyBake = library.makeFunction(name: "bakeGalaxy") else { throw RendererError.setup("galaxy kernel") }
         galaxy = try TerrainRenderer.bakeGalaxy(device: device, queue: queue,
                                                 kernel: try device.makeComputePipelineState(function: galaxyBake))
+        guard let cirrusBake = library.makeFunction(name: "cirrusNoiseBake") else { throw RendererError.setup("cirrus kernel") }
+        cirrusNoise = try TerrainRenderer.bakeCirrusNoise(device: device, queue: queue,
+                                                          kernel: try device.makeComputePipelineState(function: cirrusBake))
+        cirrusSun = try TerrainRenderer.cirrusSunTexture(device: device)
 
         let prepassDesc = MTLDepthStencilDescriptor()
         prepassDesc.depthCompareFunction = .less
@@ -760,6 +772,39 @@ public final class TerrainRenderer {
         compute.endEncoding()
         cmd.commit()
         cmd.waitUntilCompleted()
+        return texture
+    }
+
+    /// The cirrus sheet's noise (cirrusNoiseBake): one tiling 2D square with its mip chain.
+    static func bakeCirrusNoise(device: MTLDevice, queue: MTLCommandQueue, kernel: MTLComputePipelineState,
+                                side: Int = 512, storage: MTLStorageMode = .private) throws -> MTLTexture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: side, height: side, mipmapped: true)
+        desc.usage = [.shaderRead, .shaderWrite]
+        desc.storageMode = storage
+        guard let texture = device.makeTexture(descriptor: desc), let cmd = queue.makeCommandBuffer(),
+              let compute = cmd.makeComputeCommandEncoder() else { throw RendererError.setup("cirrus noise") }
+        compute.setComputePipelineState(kernel)
+        compute.setTexture(texture, index: 0)
+        compute.dispatchThreads(MTLSize(width: side, height: side, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        compute.endEncoding()
+        guard let blit = cmd.makeBlitCommandEncoder() else { throw RendererError.setup("cirrus noise mips") }
+        blit.generateMipmaps(for: texture)
+        blit.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return texture
+    }
+
+    /// Cirrus.sunTable as a one-row texture (it depends on the altitude alone, not the sun).
+    static func cirrusSunTexture(device: MTLDevice) throws -> MTLTexture {
+        let n = Cirrus.sunTableSize
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: n, height: 1, mipmapped: false)
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: desc) else { throw RendererError.setup("cirrus sunlight") }
+        // Half floats: filterable on every Apple GPU (32-bit float textures are not).
+        let texels: [SIMD4<Float16>] = Cirrus.sunTable().map { SIMD4(Float16($0.r), Float16($0.g), Float16($0.b), 1) }
+        texture.replace(region: MTLRegionMake2D(0, 0, n, 1), mipmapLevel: 0, withBytes: texels, bytesPerRow: n * 8)
         return texture
     }
 
@@ -1495,6 +1540,7 @@ public final class TerrainRenderer {
             frame: SIMD4(Float(width), Float(height), Float(frameNumber % 4096), historyValid ? 1 : 0),
             jitter: SIMD4(jitter.x, jitter.y, Float(renderScale), antialiasing != .off ? 1 : 0))
         setLamps(&u)
+        u.cirrus = SIMD4(Float(Cirrus.wind.x), Float(Cirrus.wind.y), Float(cirrusCoverage), u.cloudLayer.z)
         // The walker's body: this frame's matrices (and last frame's, for its motion) and its
         // parts placed for the sun and lamp rays.
         let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
@@ -1577,7 +1623,7 @@ public final class TerrainRenderer {
         let group = MTLSize(width: 8, height: 8, depth: 1)
         compute.setComputePipelineState(cloudShadowPipeline)
         compute.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-        compute.setTextures([cloudMap, cloudShadows, cloudShapeNoise, cloudDetailNoise], range: 0..<4)
+        compute.setTextures([cloudMap, cloudShadows, cloudShapeNoise, cloudDetailNoise, cirrusNoise], range: 0..<5)
         compute.dispatchThreads(MTLSize(width: cloudShadows.width, height: cloudShadows.height, depth: 1),
                                 threadsPerThreadgroup: group)
         let grid = MTLSize(width: targets.clouds.width, height: targets.clouds.height, depth: 1)
@@ -1689,6 +1735,7 @@ public final class TerrainRenderer {
                                   range: 0..<5)
         ocean.bindSky(shade)
         shade.setFragmentTexture(galaxy, index: 20)
+        shade.setFragmentTextures([cirrusNoise, cirrusSun], range: 22..<24)
         shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
         shade.setRenderPipelineState(pipeline)

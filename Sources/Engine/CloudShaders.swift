@@ -511,6 +511,9 @@ float cloudShadow(constant Uniforms &u, texture2d<float> cloudMap, texture3d<flo
     return mix(0.3, 1.0, exp(-tau));
 }
 
+// Defined with the cirrus sheet (cirrusShaderSource, after this).
+float cirrusShadow(float4 cirrus, texture2d<float> noise, float3 p, float3 sunDir);
+
 // The cloud shadow map: sunlight through the layer from the cloud base up, over the
 // island. Marched once per texel each frame instead of once per pixel.
 kernel void cloudShadowMap(constant Uniforms &u [[buffer(0)]],
@@ -518,11 +521,14 @@ kernel void cloudShadowMap(constant Uniforms &u [[buffer(0)]],
                            texture2d<float, access::write> shadows [[texture(1)]],
                            texture3d<float> shapeNoise [[texture(2)]],
                            texture3d<float> detailNoise [[texture(3)]],
+                           texture2d<float> cirrusNoise [[texture(4)]],
                            uint2 g [[thread_position_in_grid]]) {
     uint side = shadows.get_width();
     if (g.x >= side || g.y >= side) return;
     float2 xy = (float2(g) + 0.5) / float(side) * u.cloudLayer.w;
-    shadows.write(float4(cloudShadow(u, cloudMap, shapeNoise, detailNoise, float3(xy, u.cloudLayer.x))), g);
+    float3 p = float3(xy, u.cloudLayer.x);
+    // The cirrus sheet far above dims the sun a little more (cirrusShadow, CirrusShaders).
+    shadows.write(float4(cloudShadow(u, cloudMap, shapeNoise, detailNoise, p) * cirrusShadow(u.cirrus, cirrusNoise, p, u.sunDirection)), g);
 }
 
 // Sunlight reaching a ground point through the clouds, from the shadow map: follow the

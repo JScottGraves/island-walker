@@ -102,6 +102,7 @@ struct Uniforms {
     float4 lampLight;       // how many lamps are in the lamp buffer (w; 0 by day)
     float4 lampGlass;       // lit glass's radiance (x), a floodlight's intensity (y), 1 for monochromatic light (w)
     float4 walkerSpheres[3];  // the walker's body as spheres hiding the sky: centre (xyz), radius (w; 0 without one)
+    float4 cirrus;          // the cirrus sheet: upper wind xy (m/s), coverage (0 off), clock (s)
 };
 
 // How much of the sky the walker's body leaves a point facing n: the analytic occlusion of
@@ -170,7 +171,7 @@ float3 skyIrradiance(constant Uniforms &u, float3 n) {
         + u.skySH[7].rgb * (1.092548 * n.x * n.z) + u.skySH[8].rgb * (0.546274 * (n.x * n.x - n.y * n.y));
     return max(e, 0.0);
 }
-""" + cloudShaderSource + """
+""" + cloudShaderSource + cirrusShaderSource + """
 struct VOut {
     // Invariant: the depth prepass and the shading pass must produce identical depths.
     float4 position [[position, invariant]];
@@ -3131,7 +3132,9 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant Uniforms &u [[buffe
                             texture2d<float> cloudDistance [[texture(3)]],
                             constant OceanParams &ocean [[buffer(7)]],
                             texture2d<float> environment [[texture(8)]],
-                            texture2d<float> galaxy [[texture(20)]]) {
+                            texture2d<float> galaxy [[texture(20)]],
+                            texture2d<float> cirrusNoise [[texture(22)]],
+                            texture2d<float> cirrusSun [[texture(23)]]) {
     float4 far = u.inverseViewProjection * float4(in.ndc, 1.0, 1.0);
     float3 dir = normalize(far.xyz / far.w);
     // Stars are drawn where they'd fall without this frame's jitter: they're filtered
@@ -3153,6 +3156,12 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant Uniforms &u [[buffe
     // The sun's disc (0.53°), far brighter than anything else; the tone mapper clips it.
     float cosSun = dot(dir, normalize(u.sunDirection));
     color += u.sunRadiance * (2000.0 * smoothstep(cos(0.0050), cos(0.0042), cosSun));
+    // The cirrus sheet far above, over the sky, sun and stars (none past the sea's horizon).
+    if (dir.z > -0.1) {
+        CirrusSample cirrus = cirrusLayer(u.cirrus, cirrusNoise, cirrusSun, u.cameraPosition, dir, pixel,
+                                          u.sunDirection, skyIrradiance(u, float3(0.0, 0.0, 1.0)));
+        color = compositeCirrus(cirrus, color, skyAbove(skyView, dir), dir);
+    }
     // Below the horizon the view ends on the sea; clouds in between still count.
     color = compositeClouds(u, clouds, cloudDistance, color, in.position.xy, skyViewEnd(u, dir));
     return float4(pbrNeutral(color * u.exposure), 1.0);
