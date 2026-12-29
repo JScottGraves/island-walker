@@ -427,6 +427,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
             walker = w
             let dir = SIMD3<Float>(Float(sin(w.yaw) * cos(w.pitch)), Float(cos(w.yaw) * cos(w.pitch)), Float(sin(w.pitch)))
             // The body stays where it was left, drawn.
+            renderer.adaptEye(at: SIMD3(w.x, w.y, w.z), forward: dir, dt: dt)
             renderer.draw(in: view, eye: SIMD3(w.x, w.y, w.z), forward: dir)
             return
         }
@@ -448,6 +449,8 @@ final class Coordinator: NSObject, MTKViewDelegate {
         renderer.walkerPose = animator.pose(b, world: world, opacity: shot.bodyOpacity, dt: dt)
         lastEye = shot.eye
         let f = shot.forward
+        // Eyes adjust to the dark indoors, and back to the light outside.
+        renderer.adaptEye(at: shot.eye, forward: SIMD3(Float(f.x), Float(f.y), Float(f.z)), dt: dt)
         renderer.draw(in: view, eye: shot.eye, forward: SIMD3(Float(f.x), Float(f.y), Float(f.z)))
     }
 }
