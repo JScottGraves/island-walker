@@ -163,6 +163,28 @@ final class ControlTowerTests: XCTestCase {
         XCTAssertLessThan(ghost, frames / 8)
     }
 
+    /// Standing on the catwalk beside the cab, facing out over the railing (the cab's wall
+    /// right behind): the camera looks down past the head, the body drawn whole.
+    func testFacingTheRailingTheBodyStaysSolid() throws {
+        let w = try Self.world()
+        for (x, y, yaw) in [(-4.55, 1.8, -Double.pi / 2), (4.55, -1.0, Double.pi / 2), (0.5, 4.55, 0.0), (-2.0, -4.55, Double.pi)] {
+            var b = Body(x: x, y: y, world: w)
+            b.position.z = 9.15
+            var camera = ChaseCamera(yaw: yaw, pitch: -0.1)
+            var ghost = 0, inside = 0
+            for _ in 0..<(60 * 3) {
+                b.update(move: .zero, running: false, faceTravel: true, yaw: yaw, dt: 1 / 60, world: w)
+                let view = camera.update(body: b, world: w, running: false, dt: 1 / 60)
+                if view.bodyOpacity > 0.02 && view.bodyOpacity < 0.95 { ghost += 1 }
+                if !camera.cramped && !camera.clear(view.eye, world: w, clearance: 0.46) { inside += 1 }
+            }
+            XCTAssertEqual(b.position.z, 9.15, accuracy: 0.05)
+            XCTAssertLessThan(ghost, 20, "see-through at (\(x), \(y))")
+            XCTAssertEqual(inside, 0, "(\(x), \(y))")
+            XCTAssertFalse(camera.cramped)
+        }
+    }
+
     /// Pushed at the railings, the cab's windows and the stairwell's holes from every floor:
     /// it stays on the floor it is on.
     func testRailingsAndWindowsKeepItIn() throws {

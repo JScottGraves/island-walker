@@ -87,6 +87,9 @@ public struct ChaseCamera: Sendable {
     var holdOut = 0.0
     /// How long it's stood close enough behind the body to see through it (s).
     var closeFor = 0.0
+    /// How far the first-person eye is drawn back from the head towards the body's middle
+    /// (0–1), off a wall the head is pressed to.
+    var headPull = 0.0
     /// How long it's had no room to stand back (s), and how long before that's first person.
     var tightFor = 0.0
     static let tightFor = 0.2
@@ -312,6 +315,17 @@ public struct ChaseCamera: Sendable {
         } else {
             current = soft
         }
+        // Outdoors, held under a metre behind the body (a wall at its back: facing a catwalk's
+        // railing from beside the cab), it climbs over the head to look down past it, rather
+        // than through it.
+        if !indoors, let c = current, c < 1.0 {
+            var r = rise
+            while r < ChaseCamera.highestLift, Self.distanceToBody(p - f * c + up * r, body: body) < 1.0 {
+                guard clear(p - f * c + up * (r + 0.1), world: world) else { break }
+                r += 0.1
+            }
+            rise = r
+        }
         lift += (rise - lift) * (1 - exp(-dt / (rise > lift ? ChaseCamera.liftEase.up : ChaseCamera.liftEase.down)))
         var eye = p - f * (current ?? wanted) + up * lift
         // Easing out (back or down) never carries it into what it may not see: then it goes
@@ -354,8 +368,22 @@ public struct ChaseCamera: Sendable {
         let rate = dt / ChaseCamera.switchTime
         blend = blend < goal ? Swift.min(goal, blend + rate) : Swift.max(goal, blend - rate)
         let e = headEye ?? SIMD3(0, ChaseCamera.firstPersonAhead, ChaseCamera.firstPersonEye)
-        let head = body.position + SIMD3(cos(body.heading), -sin(body.heading), 0) * e.x
+        var head = body.position + SIMD3(cos(body.heading), -sin(body.heading), 0) * e.x
             + SIMD3(sin(body.heading), cos(body.heading), 0) * e.y + SIMD3(0, 0, e.z)
+        // The head pressed to a wall (looking out of a window under it): the eye drawn back
+        // towards the body's middle, as far as the near plane's corners need to clear the wall,
+        // promptly but not in one jump.
+        var need = 0.0
+        if blend > 0 {
+            let middle = body.position + SIMD3(0, 0, e.z)
+            while need < 1, !clear(head + (middle - head) * need, world: world, clearance: 0.46) { need += 0.1 }
+            need = Swift.min(need, 1)
+            let rate = need > headPull ? 4.0 : 1.5     // of the way back a second
+            headPull = need > headPull ? Swift.min(need, headPull + rate * dt) : Swift.max(need, headPull - rate * dt)
+            head += (middle - head) * headPull
+        } else {
+            headPull = 0
+        }
         let t = blend * blend * (3 - 2 * blend)
         let shown = eye + (head - eye) * t
         // Raised, it looks down at the pivot (unraised that's the view's own direction).
