@@ -106,11 +106,37 @@ final class ChaseCameraTests: XCTestCase {
         // Outdoors by the same wall: third person, pulled in.
         let outside = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall])
         var c2 = ChaseCamera(yaw: 0, pitch: -0.2)
-        _ = settle(&c2, Body(x: 0, y: 0, world: outside), outside)
+        let pinned = settle(&c2, Body(x: 0, y: 0, world: outside), outside)
         XCTAssertFalse(c2.cramped)
+        // ...looking down past the head from over it, the body drawn whole (not see-through).
+        XCTAssertEqual(pinned.bodyOpacity, 1, accuracy: 0.02)
+        XCTAssertTrue(c2.clear(pinned.eye, world: outside, clearance: 0.46))
         // V's first person isn't left by the room coming back.
         camera.firstPerson = true
         XCTAssertEqual(settle(&camera, Body(x: 0, y: 0, world: Self.flat), Self.flat).bodyOpacity, 0)
+    }
+
+    /// In first person facing a wall close in front (under a window), the eye is drawn back
+    /// into the body until the near plane clears the wall: no seeing into it.
+    func testTheFirstPersonEyeKeepsOffAWall() {
+        let wall = ColliderBox(centre: SIMD2(0, 0.85), axis: SIMD2(1, 0), half: SIMD2(4, 0.1), bottom: 0, top: 3, wall: true)
+        let ceiling = ColliderBox(centre: SIMD2(0, 0), axis: SIMD2(1, 0), half: SIMD2(4, 4), bottom: 2.8, top: 3.0)
+        let room = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall, ceiling])
+        var camera = ChaseCamera(yaw: 0, pitch: 0)
+        camera.firstPerson = true
+        // Settled in first person in the room without the wall, then the wall comes up.
+        let open = WalkerWorld(terrain: { _, _ in 0 }, boxes: [ceiling])
+        var last: SIMD3<Double>? = settle(&camera, Body(x: 0, y: 0, world: open), open).eye
+        XCTAssertFalse(camera.clear(last!, world: room, clearance: 0.46), "the head's eye would see into the wall")
+        var worst = 0.0
+        let body = Body(x: 0, y: 0, world: room)
+        for _ in 0..<120 {
+            let view = camera.update(body: body, world: room, running: false, dt: 1.0 / 60)
+            if let last { worst = Swift.max(worst, simd_length(view.eye - last)) }
+            last = view.eye
+        }
+        XCTAssertTrue(camera.clear(last!, world: room, clearance: 0.46))
+        XCTAssertLessThan(worst, 0.1, "drawn back smoothly")
     }
 
     func testStandsCloserUnderACeiling() {
@@ -196,13 +222,16 @@ final class ChaseCameraTests: XCTestCase {
         XCTAssertEqual(still.yaw, 0, accuracy: 1e-9)
     }
 
-    func testFadesTheBodyWhenClose() {
-        // A wall right behind: the camera ends up close to the body, which fades.
+    func testLooksOverTheBodyWithAWallRightBehind() {
+        // Outdoors, a wall right behind: the camera can't stand back, so it climbs over the
+        // head and looks down past it, the body drawn whole rather than faded see-through.
         let wall = WallSegment(a: SIMD2(-10, -0.7), b: SIMD2(10, -0.7), halfThickness: 0.05, top: 5)
         let world = WalkerWorld(terrain: { _, _ in 0 }, walls: [wall])
         let body = Body(x: 0, y: 0, world: world)
         var camera = ChaseCamera(yaw: 0, pitch: -0.3)
         let view = settle(&camera, body, world)
-        XCTAssertLessThan(view.bodyOpacity, 1)
+        XCTAssertEqual(view.bodyOpacity, 1, accuracy: 0.02)
+        XCTAssertGreaterThan(view.eye.z, body.position.z + body.height + 0.5)
+        XCTAssertFalse(camera.cramped)
     }
 }
