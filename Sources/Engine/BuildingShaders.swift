@@ -771,10 +771,10 @@ BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> de
             float w = saturate((m * 1.6 - 0.3) + (p.height - t.height) * 0.6);
             t.albedo = mix(t.albedo, p.albedo, w);
             t.slope = mix(t.slope, p.slope, w);
-            float bare = saturate((m - 0.6) * 4.0 + (0.5 - p.height));
+            float bare = saturate((m - 0.75) * 4.0 + (0.4 - p.height));
             if (bare > 0.01) {
                 KitTexel c = kitLayer(albedo, detail, kKitConcrete, q, dq1, dq2, 31u);
-                t.albedo = mix(t.albedo, c.albedo * kKitGain[kKitConcrete] * float3(1.05, 1.0, 0.95), bare);
+                t.albedo = mix(t.albedo, c.albedo * kKitGain[kKitConcrete] * float3(1.6, 1.55, 1.45), bare * 0.7);
                 t.slope = mix(t.slope, c.slope, bare);
             }
         }
@@ -787,7 +787,7 @@ BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> de
     // and greyer.
     float patch = buildingNoise(world.xy / 6.5 + world.z / 9.0 + float(layer) * 4.7);
     float warm = buildingNoise(world.yx / 13.0 + 2.9);
-    t.albedo *= mix(0.86, 1.12, patch) * mix(float3(0.97, 0.99, 1.03), float3(1.04, 1.0, 0.94), warm);
+    t.albedo *= (layer == kKitPlaster ? mix(0.95, 1.05, patch) : mix(0.86, 1.12, patch)) * mix(float3(0.97, 0.99, 1.03), float3(1.04, 1.0, 0.94), warm);
     if (wall && layer == kKitOutside) {
         // Weather heaviest low down: the moss and grime of the scan near the ground, fading
         // up the wall (unevenly) to whitewash that has kept most of its white.
