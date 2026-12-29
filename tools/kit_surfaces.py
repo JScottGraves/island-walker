@@ -43,6 +43,32 @@ def fetch(url):
         return Image.open(io.BytesIO(r.read()))
 
 
+def enrich(out):
+    """Plaster and concrete scans are nearly flat in colour: mix in the rough plaster's light
+    and dark and its relief (tiled 3×3, so it still tiles seamlessly), so the engine needn't
+    sample a second layer for them. Run once, on freshly fetched images."""
+    import numpy as np
+    def load(name):
+        return np.asarray(Image.open(os.path.join(out, name)).convert("RGB")).astype(np.float32) / 255.0
+    def tiled(a):
+        t = np.tile(a, (3, 3, 1))
+        return np.asarray(Image.fromarray((t * 255).astype(np.uint8)).resize((SIZE, SIZE), Image.LANCZOS)) / 255.0
+    peel = tiled(load("peeling.jpg"))
+    peel_d = tiled(load("peeling-detail.jpg"))
+    lum = (peel ** 2.2) @ np.array([0.3, 0.59, 0.11])
+    lum = lum / lum.mean()
+    for name, amount in (("plaster", 0.45), ("concrete", 0.35)):
+        c = load(f"{name}.jpg") ** 2.2
+        c = c * (1 + amount * (np.clip(lum, 0.5, 1.6) - 1))[..., None]
+        Image.fromarray((np.clip(c, 0, 1) ** (1 / 2.2) * 255 + 0.5).astype(np.uint8)).save(
+            os.path.join(out, f"{name}.jpg"), quality=90)
+        d = load(f"{name}-detail.jpg")
+        n = (d[..., :2] * 2 - 1) + 0.35 * (peel_d[..., :2] * 2 - 1)
+        d[..., :2] = np.clip(n * 0.5 + 0.5, 0, 1)
+        d[..., 2] = np.clip(d[..., 2] * 0.7 + peel_d[..., 2] * 0.3, 0, 1)
+        Image.fromarray((d * 255 + 0.5).astype(np.uint8)).save(os.path.join(out, f"{name}-detail.jpg"), quality=92)
+
+
 def main():
     out = OUT
     if "--out" in sys.argv:
@@ -75,6 +101,7 @@ def main():
         detail.save(os.path.join(out, f"{name}-detail.jpg"), quality=92)
         credits.append(f"- {name}: [{asset}](https://polyhaven.com/a/{asset}), Poly Haven, CC0")
         print(name, asset)
+    enrich(out)
     with open(os.path.join(out, "CREDITS.md"), "w") as f:
         f.write("# Kit surface materials\n\nFrom Poly Haven (CC0), packed by tools/kit_surfaces.py.\n\n")
         f.write("\n".join(credits) + "\n")
