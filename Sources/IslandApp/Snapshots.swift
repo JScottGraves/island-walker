@@ -218,7 +218,8 @@ enum Snapshots {
             // `control-tower` out on the apron, up at it; `control-tower-door` at its front door;
             // inside at eye height on each floor: `-office` (ground floor), `-stairs` (the foot
             // of the first flight, up it), `-radio` (first floor), `-cab` (out over the console
-            // to the runway) and `-catwalk` (along its west side).
+            // to the runway), `-console` (along the cab's console from a crouch, its joints) and
+            // `-catwalk` (along its west side).
             func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double,
                       floor: Double? = nil) -> (name: String, camera: GroundView.Camera, eye: Double?) {
                 let a = tower.world(u: from.u, v: from.v), b = tower.world(u: at.u, v: at.v)
@@ -231,6 +232,7 @@ enum Snapshots {
             views.append(look("control-tower-stairs", from: (3.1, 3.3), at: (3.1, -2), pitch: 22, floor: 0.15))
             views.append(look("control-tower-radio", from: (0.5, 2.5), at: (-2, -3.3), pitch: -8, floor: 3.15))
             views.append(look("control-tower-cab", from: (0.5, -2.5), at: (0, 6), pitch: -6, floor: 9.15))
+            views.append(look("control-tower-console", from: (-0.8, 2.6), at: (0.75, 4), pitch: -10, floor: 8.65))
             views.append(look("control-tower-catwalk", from: (-4.6, -3.5), at: (-4.6, 6), pitch: -4, floor: 9.15))
         }
         if let chocks = IslandSource.bundle()?.structures().first(where: { $0.kind == "chocks" }),
