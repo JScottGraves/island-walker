@@ -687,3 +687,31 @@ public struct IndoorLights: Sendable {
         return 1
     }
 }
+
+/// Lines of sight through a building's traced triangles, in its frame (u, v, up): which of its
+/// bulbs the eye could see the light of (Floodlights.nearest).
+public struct BuildingSight: Sendable {
+    let scene: Triangles
+
+    public init?(mesh: BuildingMesh) {
+        var tris: [Triangles.Triangle] = []
+        tris.reserveCapacity(mesh.triangleCount)
+        for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+            let a = mesh.vertices[Int(mesh.indices[t])], b = mesh.vertices[Int(mesh.indices[t + 1])],
+                c = mesh.vertices[Int(mesh.indices[t + 2])]
+            guard a.traced else { continue }
+            tris.append(.init(a.position, b.position, c.position, normal: a.normal + b.normal + c.normal))
+        }
+        guard !tris.isEmpty else { return nil }
+        scene = Triangles(tris)
+    }
+
+    /// Whether nothing of the building stands between a and b (stopping `margin` short of b).
+    public func clear(_ a: SIMD3<Float>, _ b: SIMD3<Float>, margin: Float = 0.1) -> Bool {
+        let d = b - a
+        let length = simd_length(d)
+        guard length > margin else { return true }
+        var stack = [Int32](repeating: 0, count: 64)
+        return !scene.blocked(a, d / length, &stack, within: length - margin)
+    }
+}

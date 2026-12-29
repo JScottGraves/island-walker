@@ -55,6 +55,8 @@ final class LampShadingTests: XCTestCase {
         u.lampDirection = (SIMD4(0, 0, -1, 0), SIMD4(-1, 0, 0, 0), none, none)
         u.lampColour = (SIMD4(1, 1, 1, 100), SIMD4(1, 1, 1, 5), none, none)
         u.lampGlass = SIMD4(1, 100, 0, 0)
+        // Reaches as a floodlight's (220 m at the intensity in lampGlass.y), less with the root of a dimmer one's.
+        u.lampReach = SIMD4(220, 220 * (5 / 100 as Float).squareRoot(), 1, 1)
         u.lampLight = SIMD4(0, 0, 0, lit ? 2 : 0)
         return u
     }

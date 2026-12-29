@@ -89,6 +89,8 @@ public final class TerrainRenderer {
         /// How far (m) each lamp's shadow rays stop short of it: clear of a floodlight's head,
         /// a few centimetres for a bulb (its shade must still cast its shadow).
         var lampClearance: SIMD4<Float> = .zero
+        /// How far (m) each lamp's light reaches before it is faded out (Floodlights.Lamp.reach).
+        var lampReach: SIMD4<Float> = .zero
     }
 
     /// How terrain casts sun shadows.
@@ -1291,7 +1293,14 @@ public final class TerrainRenderer {
         let light = floodlights.light(hour: hour, day: day, override: lampType)
         guard !light.isEmpty else { litLamps = []; return }
         // The lamps nearest the eye this frame (Floodlights.nearest), floodlights first.
-        litLamps = floodlights.nearest(SIMD3<Double>(u.cameraPosition), previous: litLamps)
+        let eye = SIMD3<Double>(u.cameraPosition)
+        lampFrame += 1
+        litLamps = floodlights.nearest(eye, previous: litLamps, sees: { k in
+            // A bulb whose light the eye can't see is dropped, but only after it has stayed out
+            // of sight a moment (`lampSightHold` frames): no flicker at a door's edge.
+            if floodlights.seesLight(k, from: eye) { lampSeen[k] = lampFrame }
+            return lampFrame - (lampSeen[k] ?? Int.min / 2) <= Self.lampSightHold
+        })
         let lamps = litLamps.map { floodlights.lamps[$0] }
         let lit = litLamps.map { light[$0] }
         func position(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].position, lamps[k].cosInner) : .zero }
@@ -1300,10 +1309,12 @@ public final class TerrainRenderer {
             k < lamps.count ? SIMD4(SIMD3<Float>(lit[k].colour) * Float(lit[k].output), lamps[k].intensity) : .zero
         }
         func clearance(_ k: Int) -> Float { k < lamps.count ? lamps[k].clearance : 0 }
+        func reach(_ k: Int) -> Float { k < lamps.count ? lamps[k].reach : 1 }
         u.lampPosition = (position(0), position(1), position(2), position(3))
         u.lampDirection = (direction(0), direction(1), direction(2), direction(3))
         u.lampColour = (colour(0), colour(1), colour(2), colour(3))
         u.lampClearance = SIMD4(clearance(0), clearance(1), clearance(2), clearance(3))
+        u.lampReach = SIMD4(reach(0), reach(1), reach(2), reach(3))
         u.lampLight = SIMD4(0, 0, 0, Float(lamps.count))
         u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0,
                             Float(floodlights.monochrome(override: lampType, of: litLamps)))
@@ -1311,6 +1322,10 @@ public final class TerrainRenderer {
 
     /// The lamps lit straight this frame (indices into floodlights.lamps, as in the uniforms).
     var litLamps: [Int] = []
+    /// The frame each bulb's light was last in sight (Floodlights.seesLight), and the count.
+    var lampSeen: [Int: Int] = [:]
+    var lampFrame = 0
+    static let lampSightHold = 20
 
     /// Gives each of the frame's nodes its slot of the vertex pool and encodes the bake of
     /// those new to the pool or whose data has changed (within `bakeBudget`). After the fine
