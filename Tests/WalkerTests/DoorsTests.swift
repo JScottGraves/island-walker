@@ -124,6 +124,51 @@ final class DoorsTests: XCTestCase {
         }
     }
 
+    /// Each leaf's faces are flat: its broad faces (the steel sheet each side, not the handle
+    /// or the hinge knuckles) lie in one plane each and are shaded flat, so the light doesn't
+    /// ripple across them.
+    func testTheTowersDoorLeavesAreFlat() throws {
+        let model = try StructureModel.named("control-tower")
+        let m = model.mesh
+        for d in model.doors {
+            // Roughly, the leaf's thin axis is across the line from the hinge to its middle
+            // (the handle and knuckles pull that a little askew).
+            var mean = SIMD2<Double>(0, 0)
+            for i in d.vertices { mean += SIMD2(Double(m.vertices[i].position.x), Double(m.vertices[i].position.y)) }
+            mean = mean / Double(d.vertices.count) - d.hinge
+            let along = simd_normalize(mean)
+            var across = SIMD2(-along.y, along.x)
+            // Its broad faces: big triangles facing about that way.
+            var broad: [(v: [BuildingMesh.Vertex], p: [SIMD3<Double>], n: SIMD3<Double>, area: Double)] = []
+            for t in stride(from: 0, to: m.indices.count - 2, by: 3) where d.vertices.contains(Int(m.indices[t])) {
+                let v = (0..<3).map { m.vertices[Int(m.indices[t + $0])] }
+                let p = v.map { SIMD3<Double>(Double($0.position.x), Double($0.position.y), Double($0.position.z)) }
+                let c = simd_cross(p[1] - p[0], p[2] - p[0])
+                let area = simd_length(c) / 2
+                guard area > 0.005 else { continue }
+                let n = c / (2 * area)
+                if abs(n.x * across.x + n.y * across.y) > 0.9 { broad.append((v, p, n, area)) }
+            }
+            // Exactly, the thin axis is the way those faces face.
+            var sum = SIMD2<Double>(0, 0)
+            for f in broad { sum += SIMD2(f.n.x, f.n.y) * f.area * (f.n.x * across.x + f.n.y * across.y > 0 ? 1 : -1) }
+            across = simd_normalize(sum)
+            var sides: [[Double]] = [[], []]
+            var bent = 0
+            let faces = broad.count
+            for f in broad {
+                let facing = f.n.x * across.x + f.n.y * across.y
+                for q in f.p { sides[facing > 0 ? 0 : 1].append((q.x - d.hinge.x) * across.x + (q.y - d.hinge.y) * across.y) }
+                for x in f.v where abs(Double(x.normal.x) * across.x + Double(x.normal.y) * across.y) < 0.995 { bent += 1 }
+            }
+            XCTAssertGreaterThan(faces, 4, "\(d.name): no broad faces")
+            for s in sides where !s.isEmpty {
+                XCTAssertLessThan(s.max()! - s.min()!, 0.0015, "\(d.name): a face \(Int(((s.max()! - s.min()!) * 1000).rounded())) mm out of flat")
+            }
+            XCTAssertEqual(bent, 0, "\(d.name): \(bent) corners of its broad faces shaded askew")
+        }
+    }
+
     /// In through the front door shut, up the tower to the cab with every door shut, pushing
     /// them open on the way.
     func testWalksUpTheTowerThroughItsDoorsShut() throws {

@@ -4,6 +4,10 @@ models/control_tower.py places (kit.place) at each spot it needs one, turned and
 
     /opt/bpyenv/bin/python models/tower_props.py [SOURCES]
 
+or, to flatten the door leaf in the library as it stands (flatten_leaf, without the sources):
+
+    blender -b --factory-startup --python models/tower_props.py -- --fix-door
+
 SOURCES holds NAME-source.glb for each of PROPS (Meshy's downloads as they came; kept on
 Scott's Mac in ~/JScottGraves/meshy/tower/). Each goes through cargo_props' steps: seam-split
 vertices merged, scaled to the prop's canonical size (front towards -Y, as Meshy makes
@@ -65,6 +69,94 @@ def low(hi_ob, name, target):
     return ob
 
 
+# The door leaf's faces (models/kit.py door): Meshy's leaf is a steel sheet each side with the
+# handle and the hinge knuckles standing proud of the front, but decimated its sheets came out
+# a few millimetres lumpy in long thin triangles, and smooth shaded they rippled the light
+# across the whole door. Between these depths (y, front towards -Y) a vertex is on the front
+# sheet, and past BACK on the back one: each sheet is flattened to one plane and shaded flat.
+FRONT = (-0.0065, 0.0065)
+BACK = 0.015
+
+
+def flatten_leaf(ob):
+    """Flattens the door leaf's front and back sheets each to one plane (their mean depth)."""
+    vs = ob.data.vertices
+    front = [v for v in vs if FRONT[0] < v.co.y < FRONT[1]]
+    back = [v for v in vs if v.co.y > BACK]
+    for sheet in (front, back):
+        y = sum(v.co.y for v in sheet) / len(sheet)
+        for v in sheet:
+            v.co.y = y
+    ob.data.update()
+
+
+def shade_leaf_flat(ob):
+    """The leaf's sheets' faces shaded flat: their own normals, not ones bent towards the
+    handle's or the edges'."""
+    for poly in flat_sheet_faces(ob):
+        poly.use_smooth = False
+
+
+def flat_sheet_faces(ob):
+    """The leaf's sheets' faces: facing straight out of the door, every corner on a sheet."""
+    vs = ob.data.vertices
+    return [poly for poly in ob.data.polygons
+            if abs(poly.normal.y) > 0.95 and (all(FRONT[0] < vs[i].co.y < FRONT[1] for i in poly.vertices)
+                                              or all(vs[i].co.y > BACK for i in poly.vertices))]
+
+
+def flatten_leaf_normals(ob):
+    """The normal map flat (straight out) over the sheets: baked against the lumpy leaf, it
+    held broad fans of tilt that undid each lump, and on the flattened leaf those would bring
+    the ripples back. Writes the door's normal map image back to its file."""
+    import numpy as np
+    nt = ob.data.materials[0].node_tree
+    nmap = next(n for n in nt.nodes if n.type == "NORMAL_MAP")
+    im = nmap.inputs["Color"].links[0].from_node.image
+    w, h = im.size
+    px = np.empty(w * h * 4, np.float32)
+    im.pixels.foreach_get(px)
+    px = px.reshape(h, w, 4)
+    mask = np.zeros((h, w), bool)
+    uv = ob.data.uv_layers.active.data
+    yy, xx = np.mgrid[0:h, 0:w]
+    for poly in flat_sheet_faces(ob):
+        pts = [np.array(uv[li].uv) * (w, h) for li in poly.loop_indices]
+        for k in range(1, len(pts) - 1):
+            a, b, c = pts[0], pts[k], pts[k + 1]
+            x0, x1 = int(max(min(a[0], b[0], c[0]) - 2, 0)), int(min(max(a[0], b[0], c[0]) + 3, w))
+            y0, y1 = int(max(min(a[1], b[1], c[1]) - 2, 0)), int(min(max(a[1], b[1], c[1]) + 3, h))
+            if x0 >= x1 or y0 >= y1:
+                continue
+            X, Y = xx[y0:y1, x0:x1] + 0.5, yy[y0:y1, x0:x1] + 0.5
+            d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+            if abs(d) < 1e-9:
+                continue
+            l0 = ((b[1] - c[1]) * (X - c[0]) + (c[0] - b[0]) * (Y - c[1])) / d
+            l1 = ((c[1] - a[1]) * (X - c[0]) + (a[0] - c[0]) * (Y - c[1])) / d
+            # Within the triangle or a pixel and a half of it (the bake's seams).
+            e = 1.5 / max(np.hypot(*(b - a)), np.hypot(*(c - b)), np.hypot(*(a - c)), 1.0)
+            mask[y0:y1, x0:x1] |= (l0 > -e) & (l1 > -e) & (1 - l0 - l1 > -e)
+    px[mask, 0] = 0.5
+    px[mask, 1] = 0.5
+    px[mask, 2] = 1.0
+    path = bpy.path.abspath(im.filepath)
+    C.write(px, path, w, "Non-Color")
+    im.reload()
+    print(f"door normal map: {mask.sum()} texels made flat, {path}")
+
+
+def fix_door(path):
+    """flatten_leaf and shade_leaf_flat on the library's door as it stands (its Meshy source
+    not to hand): the maps are kept, the leaf's vertices only move across it, a few mm."""
+    bpy.ops.wm.open_mainfile(filepath=path)
+    ob = bpy.data.objects["meshy_tower-door"]
+    flatten_leaf(ob)
+    shade_leaf_flat(ob)
+    flatten_leaf_normals(ob)
+    bpy.ops.wm.save_as_mainfile(filepath=path, relative_remap=True)
+
+
 def build_all(sources, only=None):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
@@ -78,9 +170,14 @@ def build_all(sources, only=None):
         C.high(hi_ob, size, 0.0)
         lo_ob = low(hi_ob, f"tower-{name}", p["tris"])
         C.unwrap(lo_ob)
+        if name == "door":
+            flatten_leaf(lo_ob)
         paths = C.bake(hi_ob, lo_ob, f"tower-{name}", p["tex"], cage=p.get("cage", 0.02))
         for poly in lo_ob.data.polygons:
             poly.use_smooth = True
+        if name == "door":
+            shade_leaf_flat(lo_ob)
+            flatten_leaf_normals(lo_ob)
         lo_ob.data.materials.append(C.material(f"tower-{name}", paths))
         hm = hi_ob.data
         for o in list(bpy.context.scene.objects):
@@ -96,7 +193,10 @@ def build_all(sources, only=None):
 
 
 if __name__ == "__main__":
-    argv = sys.argv[1:]
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
+    if argv[:1] == ["--fix-door"]:
+        fix_door(os.path.join(HERE, "tower-props.blend"))
+        sys.exit(0)
     src = os.path.expanduser(argv[0] if argv else "~/JScottGraves/meshy/tower")
     build_all(src)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE, "tower-props.blend"), relative_remap=True)
