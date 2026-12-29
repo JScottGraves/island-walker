@@ -21,7 +21,8 @@ import simd
 ///    lamp shadows): an inside skin the outside already shades.
 ///  * The engine materials' patterns (block courses, rust streaks) are laid in metres by box
 ///    projection, per triangle, so they need no UVs; textured ones use the model's own.
-///  * Spot and point lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights.
+///  * Spot lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights; so are
+///    point lights named LAMP_... (bare bulbs). Other point lights (a modeller's fill) aren't.
 ///  * Nodes named SUN_... (and everything under them) turn about their own origin, so their
 ///    front faces the equator whichever way the structure is turned: solar panels.
 ///  * Nodes named DOOR_... are hinged doors (`doors`): one mesh each (leaf, handle and all),
@@ -509,7 +510,7 @@ public struct StructureModel: Sendable {
             for c in node.children ?? [] { stack.append((c, transform, pivot, node.name)) }
             if let index = node.extensions?.KHR_lights_punctual?.light,
                let light = doc.extensions?.KHR_lights_punctual?.lights[safe: index],
-               light.type == "spot" || light.type == "point" {
+               light.type == "spot" || (light.type == "point" && (light.name ?? node.name ?? "").hasPrefix("LAMP_")) {
                 let o = transform * SIMD4(0, 0, 0, 1)
                 let d = simd_normalize(Self.upperLeft(transform) * SIMD3(0, 0, -1))
                 // A point light (a bare bulb): every way, as a cone open all round (pointing
