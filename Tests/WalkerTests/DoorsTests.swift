@@ -124,6 +124,41 @@ final class DoorsTests: XCTestCase {
         }
     }
 
+    /// Each leaf's faces are flat: its broad faces (the steel sheet each side, not the handle
+    /// or the hinge knuckles) lie in one plane each and are shaded flat, so the light doesn't
+    /// ripple across them.
+    func testTheTowersDoorLeavesAreFlat() throws {
+        let model = try StructureModel.named("control-tower")
+        let m = model.mesh
+        for d in model.doors {
+            // The leaf's thin axis: across the line from the hinge to the leaf's middle.
+            var mean = SIMD2<Double>(0, 0)
+            for i in d.vertices { mean += SIMD2(Double(m.vertices[i].position.x), Double(m.vertices[i].position.y)) }
+            mean = mean / Double(d.vertices.count) - d.hinge
+            let along = simd_normalize(mean), across = SIMD2(-along.y, along.x)
+            var sides: [[Double]] = [[], []]
+            var bent = 0, faces = 0
+            for t in stride(from: 0, to: m.indices.count - 2, by: 3) where d.vertices.contains(Int(m.indices[t])) {
+                let v = (0..<3).map { m.vertices[Int(m.indices[t + $0])] }
+                let p = v.map { SIMD3<Double>(Double($0.position.x), Double($0.position.y), Double($0.position.z)) }
+                let c = simd_cross(p[1] - p[0], p[2] - p[0])
+                let area = simd_length(c) / 2
+                guard area > 0.005 else { continue }
+                let n = c / (2 * area)
+                let facing = n.x * across.x + n.y * across.y
+                guard abs(facing) > 0.95 else { continue }
+                faces += 1
+                for q in p { sides[facing > 0 ? 0 : 1].append((q.x - d.hinge.x) * across.x + (q.y - d.hinge.y) * across.y) }
+                for x in v where abs(Double(x.normal.x) * across.x + Double(x.normal.y) * across.y) < 0.995 { bent += 1 }
+            }
+            XCTAssertGreaterThan(faces, 4, "\(d.name): no broad faces")
+            for s in sides where !s.isEmpty {
+                XCTAssertLessThan(s.max()! - s.min()!, 0.0015, "\(d.name): a face \(Int(((s.max()! - s.min()!) * 1000).rounded())) mm out of flat")
+            }
+            XCTAssertEqual(bent, 0, "\(d.name): \(bent) corners of its broad faces shaded askew")
+        }
+    }
+
     /// In through the front door shut, up the tower to the cab with every door shut, pushing
     /// them open on the way.
     func testWalksUpTheTowerThroughItsDoorsShut() throws {
