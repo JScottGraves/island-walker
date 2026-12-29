@@ -90,9 +90,10 @@ final class ChaseCameraTests: XCTestCase {
     }
 
     func testGoesFirstPersonWhereCrampedAndBackOut() {
-        // A wall 0.8 m behind the body: no room to stand back, so first person on its own.
+        // Indoors, a wall 0.8 m behind the body: no room to stand back, so first person on its own.
         let wall = ColliderBox(centre: SIMD2(0, -0.9), axis: SIMD2(1, 0), half: SIMD2(4, 0.1), bottom: 0, top: 3, wall: true)
-        let tight = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall])
+        let ceiling = ColliderBox(centre: SIMD2(0, 0), axis: SIMD2(1, 0), half: SIMD2(4, 4), bottom: 2.8, top: 3.0)
+        let tight = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall, ceiling])
         var camera = ChaseCamera(yaw: 0, pitch: -0.2)
         let view = settle(&camera, Body(x: 0, y: 0, world: tight), tight)
         XCTAssertTrue(camera.cramped)
@@ -102,6 +103,11 @@ final class ChaseCameraTests: XCTestCase {
         XCTAssertFalse(camera.cramped)
         XCTAssertEqual(open.bodyOpacity, 1)
         XCTAssertGreaterThan(open.distance, 3)
+        // Outdoors by the same wall: third person, pulled in.
+        let outside = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall])
+        var c2 = ChaseCamera(yaw: 0, pitch: -0.2)
+        _ = settle(&c2, Body(x: 0, y: 0, world: outside), outside)
+        XCTAssertFalse(c2.cramped)
         // V's first person isn't left by the room coming back.
         camera.firstPerson = true
         XCTAssertEqual(settle(&camera, Body(x: 0, y: 0, world: Self.flat), Self.flat).bodyOpacity, 0)

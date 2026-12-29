@@ -15,9 +15,11 @@ import simd
 /// Indoors: under a ceiling it stands no farther back than `indoorDistance`; it eases in ahead
 /// of a wall coming up behind (`softClearance`) and the pivot in off the shoulder beside one,
 /// snapping only at the hard `clearance` (past the near plane's corners); a sudden pull in
-/// (a doorway) glides over a few frames where the way stays clear. Where it can't stand
-/// `crampedBelow` back (a stairwell) it goes to first person on its own, and back out once it
-/// could stand `roomyAt` back for a moment.
+/// (a doorway) glides over a few frames where the way stays clear. Indoors (a ceiling over the
+/// body and round it, not a roof's eaves), where it can't stand `crampedBelow` back for a
+/// moment (a stairwell) it goes to first person on its own, and back out once it could stand
+/// `roomyAt` back for a moment. Outdoors it never does: on a catwalk it hangs out over the
+/// railing (over a box's top it keeps only `overTop`).
 ///
 /// Free look (left button held): the mouse orbits the camera while steering keeps the heading
 /// it had at the press, and running doesn't swing it; let go and it swings back behind the body
@@ -50,6 +52,8 @@ public struct ChaseCamera: Sendable {
     /// Nearer than this it starts easing in (or the pivot in off the shoulder) before it must
     /// (m): indoors a wall coming up behind draws it in smoothly, not with a jump.
     public static let softClearance = 0.7
+    /// How far over a box's top it keeps (m).
+    public static let overTop = 0.25
     /// How fast it eases in, and the pivot across, ahead of the hard limits (1/s).
     static let easeIn = 4.0
     static let pitchRange = -1.25...1.1
@@ -78,6 +82,14 @@ public struct ChaseCamera: Sendable {
     var roomy = 0.0
     /// The eye it showed last frame (before first person's blend), to glide from.
     var lastEye: SIMD3<Double>?
+    /// After a pull in it can't glide (a doorway), it waits this long before easing back out,
+    /// so it doesn't pump in and out (s).
+    var holdOut = 0.0
+    /// How long it's stood close enough behind the body to see through it (s).
+    var closeFor = 0.0
+    /// How long it's had no room to stand back (s), and how long before that's first person.
+    var tightFor = 0.0
+    static let tightFor = 0.2
     /// Closer than this it goes to first person on its own (m), and back out once it could
     /// stand this far back for `roomyFor` seconds.
     public static let crampedBelow = 0.9
@@ -267,7 +279,14 @@ public struct ChaseCamera: Sendable {
         // Where it eases to: short of a wall by the soft clearance (unraised), never past the
         // hard limit, which it's held to at once.
         // Under a ceiling (a box overhead within 3 m of the pivot): closer in.
-        let indoors = world.boxes.contains { b in b.bottom > p.z && b.bottom < p.z + 3 && b.contains(p.x, p.y) }
+        // (The body under it and the ground a metre round it on at least two sides: not just
+        // the pivot under a roof's eaves over a catwalk. A stairwell counts up to the floor two
+        // storeys up.)
+        let overhead = world.boxes.filter { $0.bottom > p.z && $0.bottom < p.z + 4.5 }
+        func covered(_ x: Double, _ y: Double) -> Bool { overhead.contains { $0.contains(x, y) } }
+        let bx = body.position.x, by = body.position.y
+        let indoors = covered(bx, by)
+            && [covered(bx + 1, by), covered(bx - 1, by), covered(bx, by + 1), covered(bx, by - 1)].filter { $0 }.count >= 2
         var soft = indoors ? Swift.min(wanted, ChaseCamera.indoorDistance) : wanted
         if rise == 0 {
             // Not drawn in by what's already that near the pivot (walking along a wall), only
@@ -282,9 +301,10 @@ public struct ChaseCamera: Sendable {
             }
             soft = Swift.max(soft, Swift.min(reach, 0.6))
         }
+        holdOut = Swift.max(0, holdOut - dt)
         if let c = current {
             if c < soft {
-                current = c + (soft - c) * (1 - exp(-1.5 * dt))
+                if holdOut == 0 { current = c + (soft - c) * (1 - exp(-1.5 * dt)) }
             } else {
                 current = c + (soft - c) * (1 - exp(-ChaseCamera.easeIn * dt))
             }
@@ -309,18 +329,24 @@ public struct ChaseCamera: Sendable {
         if let last = lastEye, simd_length(eye - last) > 0.12 {
             let glide = last + (eye - last) * (1 - exp(-12 * dt))
             let seen = !world.boxes.contains { Self.hides($0, from: glide, to: p, raise: 0) }
-            if seen && clear(glide, world: world, clearance: 0.46) { eye = glide }
+            if seen && clear(glide, world: world, clearance: 0.46) { eye = glide } else { holdOut = 1.0 }
         }
         lastEye = eye
 
         // Cramped: first person on its own once it may stand no more than `crampedBelow` back
         // (the hard limit; easing in ahead of walls doesn't count); back out
         // when it could stand `roomyAt` back (by the hard limit) for `roomyFor`.
-        if !cramped && wanted < ChaseCamera.crampedBelow && Swift.min(distance, ChaseCamera.roomyAt) > ChaseCamera.crampedBelow {
+        // (Or held so close it would see through the body for a moment: against a wall.)
+        closeFor = (current ?? wanted) < 1.0 ? closeFor + dt : 0
+        tightFor = wanted < ChaseCamera.crampedBelow ? tightFor + dt : 0
+        // Only indoors (a ceiling well over the body): out on a catwalk or a balcony it stays
+        // third person, pulled in for a moment where a corner gets in the way.
+        if !indoors { tightFor = 0; closeFor = 0 }
+        if !cramped && (tightFor > ChaseCamera.tightFor || closeFor > 0.3) && Swift.min(distance, ChaseCamera.roomyAt) > ChaseCamera.crampedBelow {
             cramped = true
             roomy = 0
         } else if cramped {
-            roomy = wanted >= Swift.min(distance, ChaseCamera.roomyAt) - 1e-9 ? roomy + dt : 0
+            roomy = Swift.min(soft, wanted) >= Swift.min(distance, ChaseCamera.roomyAt) - 1e-9 ? roomy + dt : 0
             if roomy >= ChaseCamera.roomyFor { cramped = false }
         }
         // First person: the eye in the head, blended in and out.
@@ -360,7 +386,9 @@ public struct ChaseCamera: Sendable {
             let d = w.closest(xy) - xy
             if (d * d).sum().squareRoot() < w.halfThickness + c { return false }
         }
-        for b in world.boxes where q.z > b.bottom - c && q.z < b.top + c && b.top > q.z - 3 {
+        // Over a box's top it keeps only `overTop` (a railing it looks out over: the full
+        // clearance there leaves no room on a narrow catwalk).
+        for b in world.boxes where q.z > b.bottom - c && q.z < b.top + Swift.min(c, ChaseCamera.overTop) && b.top > q.z - 3 {
             let d = b.closest(xy) - xy
             if (d * d).sum().squareRoot() < c { return false }
         }
