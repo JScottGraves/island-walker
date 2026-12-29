@@ -74,7 +74,8 @@ triangles, engine materials only): 8 m square, ground, first and second floors 3
 cab at 9.15 m with a catwalk round it, a dog-leg of three 17-step flights (32°) in a stairwell
 along its east side. `Airstrip.controlTower` stands it in the apron's back corner at the end
 away from the hangar, its door facing the runway. Views `control-tower`, `-door`, `-office`,
-`-stairs`, `-radio`, `-cab`, `-catwalk`; third person `tp-tower`, `tp-tower-stairs`.
+`-stairs`, `-radio`, `-cab`, `-catwalk`; third person `tp-tower`, `tp-tower-stairs`,
+`tp-tower-cab`, `tp-tower-catwalk` (the last two start the body on the cab floor).
 `ControlTowerTests` walks the real model's colliders from the front door to the catwalk.
 
 The build script runs in Blender 5.3, or headless from Python with the `bpy` module from PyPI

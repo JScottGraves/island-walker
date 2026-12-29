@@ -12,6 +12,13 @@ import simd
 /// behind the body it can't stand back past (the container it has just dropped off) it rises
 /// over instead, up to `highestLift`, looking down at the pivot.
 ///
+/// Indoors: under a ceiling it stands no farther back than `indoorDistance`; it eases in ahead
+/// of a wall coming up behind (`softClearance`) and the pivot in off the shoulder beside one,
+/// snapping only at the hard `clearance` (past the near plane's corners); a sudden pull in
+/// (a doorway) glides over a few frames where the way stays clear. Where it can't stand
+/// `crampedBelow` back (a stairwell) it goes to first person on its own, and back out once it
+/// could stand `roomyAt` back for a moment.
+///
 /// Free look (left button held): the mouse orbits the camera while steering keeps the heading
 /// it had at the press, and running doesn't swing it; let go and it swings back behind the body
 /// over `swingBack`, eased in and out the short way round, steering handing back to the camera
@@ -42,7 +49,7 @@ public struct ChaseCamera: Sendable {
     public static let clearance = 0.5
     /// Nearer than this it starts easing in (or the pivot in off the shoulder) before it must
     /// (m): indoors a wall coming up behind draws it in smoothly, not with a jump.
-    public static let softClearance = 0.9
+    public static let softClearance = 0.7
     /// How fast it eases in, and the pivot across, ahead of the hard limits (1/s).
     static let easeIn = 4.0
     static let pitchRange = -1.25...1.1
@@ -65,6 +72,19 @@ public struct ChaseCamera: Sendable {
     /// Raised, it must see this far under the pivot (m): the body to its hips, not just the head.
     public static let sightDrop = 1.0
     var blend = 0.0
+    /// Indoors where there's no room to stand back (a stairwell): first person on its own,
+    /// until there's room again for long enough (`roomy`).
+    public private(set) var cramped = false
+    var roomy = 0.0
+    /// The eye it showed last frame (before first person's blend), to glide from.
+    var lastEye: SIMD3<Double>?
+    /// Closer than this it goes to first person on its own (m), and back out once it could
+    /// stand this far back for `roomyFor` seconds.
+    public static let crampedBelow = 0.9
+    public static let roomyAt = 1.4
+    static let roomyFor = 0.4
+    /// Under a roof or a floor above it stands no farther back than this (m), eased in.
+    public static let indoorDistance = 2.2
     var idle = 0.0
     /// The heading steering keeps while free look holds or swings back.
     var frozen: Double?
@@ -246,16 +266,21 @@ public struct ChaseCamera: Sendable {
         let wanted = Swift.min(distance, allowed)
         // Where it eases to: short of a wall by the soft clearance (unraised), never past the
         // hard limit, which it's held to at once.
-        var soft = wanted
+        // Under a ceiling (a box overhead within 3 m of the pivot): closer in.
+        let indoors = world.boxes.contains { b in b.bottom > p.z && b.bottom < p.z + 3 && b.contains(p.x, p.y) }
+        var soft = indoors ? Swift.min(wanted, ChaseCamera.indoorDistance) : wanted
         if rise == 0 {
-            let margin = ChaseCamera.softClearance
+            // Not drawn in by what's already that near the pivot (walking along a wall), only
+            // by coming nearer to something.
+            let margin = Swift.max(ChaseCamera.clearance, Swift.min(ChaseCamera.softClearance, gap(p, world: world) - 0.02))
+            let reach = soft
             var s = step
             soft = 0
-            while s <= wanted + 1e-9, clear(p - f * s, world: world, clearance: margin) {
+            while s <= reach + 1e-9, clear(p - f * s, world: world, clearance: margin) {
                 soft = s
                 s += step
             }
-            soft = Swift.max(soft, Swift.min(wanted, 0.6))
+            soft = Swift.max(soft, Swift.min(reach, 0.6))
         }
         if let c = current {
             if c < soft {
@@ -278,9 +303,28 @@ public struct ChaseCamera: Sendable {
         }
         // The walker's near-plane rule: ground near the eye stays well below it.
         eye.z = Walker.eyeZ(x: eye.x, y: eye.y, feet: eye.z, eyeHeight: 0, ground: world.terrain)
+        // A sudden pull in (through a doorway the line back from the pivot no longer clears):
+        // it glides there over a few frames instead, as long as the way it goes stays clear of
+        // walls by the near plane's reach and it still sees the pivot.
+        if let last = lastEye, simd_length(eye - last) > 0.12 {
+            let glide = last + (eye - last) * (1 - exp(-12 * dt))
+            let seen = !world.boxes.contains { Self.hides($0, from: glide, to: p, raise: 0) }
+            if seen && clear(glide, world: world, clearance: 0.46) { eye = glide }
+        }
+        lastEye = eye
 
+        // Cramped: first person on its own once it may stand no more than `crampedBelow` back
+        // (the hard limit; easing in ahead of walls doesn't count); back out
+        // when it could stand `roomyAt` back (by the hard limit) for `roomyFor`.
+        if !cramped && wanted < ChaseCamera.crampedBelow && Swift.min(distance, ChaseCamera.roomyAt) > ChaseCamera.crampedBelow {
+            cramped = true
+            roomy = 0
+        } else if cramped {
+            roomy = wanted >= Swift.min(distance, ChaseCamera.roomyAt) - 1e-9 ? roomy + dt : 0
+            if roomy >= ChaseCamera.roomyFor { cramped = false }
+        }
         // First person: the eye in the head, blended in and out.
-        let goal = firstPerson ? 1.0 : 0.0
+        let goal = firstPerson || cramped ? 1.0 : 0.0
         let rate = dt / ChaseCamera.switchTime
         blend = blend < goal ? Swift.min(goal, blend + rate) : Swift.max(goal, blend - rate)
         let e = headEye ?? SIMD3(0, ChaseCamera.firstPersonAhead, ChaseCamera.firstPersonEye)
@@ -324,6 +368,21 @@ public struct ChaseCamera: Sendable {
             if hypot(t.x - q.x, t.y - q.y) < t.radius + c && q.z < world.terrain(t.x, t.y) + 4 { return false }
         }
         return true
+    }
+
+    /// How far q is from the nearest box beside, over or under it (m; up to 2).
+    func gap(_ q: SIMD3<Double>, world: WalkerWorld) -> Double {
+        let xy = SIMD2(q.x, q.y)
+        var g = 2.0
+        for w in world.walls where q.z < w.top + 2 {
+            let d = w.closest(xy) - xy
+            g = Swift.min(g, (d * d).sum().squareRoot() - w.halfThickness)
+        }
+        for b in world.boxes where q.z > b.bottom - 2 && q.z < b.top + 2 {
+            let d = b.closest(xy) - xy
+            g = Swift.min(g, Swift.max((d * d).sum().squareRoot(), b.bottom - q.z, q.z - b.top))
+        }
+        return g
     }
 
     /// q moved out sideways from the boxes whose sides are nearer than the clearance (not

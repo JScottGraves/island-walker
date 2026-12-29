@@ -84,7 +84,7 @@ final class ControlTowerTests: XCTestCase {
         b.heading = 0
         var camera = ChaseCamera(yaw: 0, pitch: -0.25)
         var last: SIMD3<Double>?
-        var frame = 0, jumps = 0, worst = 0.0, inside = 0
+        var frame = 0, jumps = 0, worst = 0.0, inside = 0, ghost = 0, cramped = 0
         for p in route {
             var t = 0
             while hypot(p.0 - b.position.x, p.1 - b.position.y) > 0.25 && t < 60 * 20 {
@@ -95,7 +95,11 @@ final class ControlTowerTests: XCTestCase {
                 let behind = ChaseCamera.wrapped(b.heading - camera.yaw)
                 camera.look(yaw: Swift.max(-0.03, Swift.min(0.03, behind * 0.05)), pitch: 0)
                 let view = camera.update(body: b, world: w, running: false, dt: 1 / 60)
-                if !camera.clear(view.eye, world: w, clearance: 0.46) { inside += 1 }
+                // (In first person the eye is in the head, as with V.)
+                if !camera.cramped && !camera.clear(view.eye, world: w, clearance: 0.46) { inside += 1 }
+                // The body see-through: neither drawn nor gone (first person).
+                if view.bodyOpacity > 0.02 && view.bodyOpacity < 0.95 { ghost += 1 }
+                if camera.cramped { cramped += 1 }
                 if let l = last {
                     // How far the eye moved beyond the body's own step.
                     let jump = simd_length((view.eye - l) - (b.position - before))
@@ -107,12 +111,16 @@ final class ControlTowerTests: XCTestCase {
                 t += 1
             }
         }
-        print(String(format: "camera up the tower: %d frames, %d jumps over 25 cm, worst %.3f m, %d inside", frame, jumps, worst, inside))
+        print(String(format: "camera up the tower: %d frames, %d jumps over 25 cm, worst %.3f m, %d inside, %d see-through, %d first person",
+                     frame, jumps, worst, inside, ghost, cramped))
         XCTAssertEqual(inside, 0)
-        // A few small snaps are left where a flight's foot turns in the narrow stairwell (the
-        // camera then right at the pivot); everywhere else it eases (76 before, 5 now).
+        // Over 25 cm a frame only while blending into first person at a doorway (0.3 s), never
+        // half a metre (76 such frames before this camera, worst 3 m).
         XCTAssertLessThanOrEqual(jumps, 8)
-        XCTAssertLessThan(worst, 0.6)
+        XCTAssertLessThan(worst, 0.45)
+        // See-through only while it blends into or out of first person.
+        XCTAssertLessThan(ghost, frame / 8)
+        XCTAssertGreaterThan(cramped, 0)
     }
 
     /// Pushed at the railings, the cab's windows and the stairwell's holes from every floor:
