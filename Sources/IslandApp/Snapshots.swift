@@ -34,7 +34,7 @@ import Walker
 /// third-person test views (ThirdPerson.views: tp-lawn, tp-slope, tp-slide, tp-beach, tp-pali, tp-hangar-door,
 /// tp-forest, tp-apron). `--body off` keeps those cameras but leaves the body out (A/B timing).
 /// In a sequence `--drop M` starts the body M metres up (falling) and `--stand A,B` holds Q from
-/// A to B seconds (standing up).
+/// A to B seconds (standing up). `--cirrus C` sets the high cirrus sheet's cover (0 for none).
 /// Each view's GPU frame time, and its passes timed one by one, are printed and written to timings.csv.
 enum Snapshots {
     static func option(_ name: String) -> String? {
@@ -352,6 +352,7 @@ enum Snapshots {
             renderer.walkSpeed = option("--walk").flatMap(Double.init) ?? 0
             if option("--parallax") == "off" { renderer.parallax.x = 0 }
             if option("--bark-parallax") == "off" { renderer.barkParallax.x = 0 }
+            if let cover = option("--cirrus").flatMap(Double.init) { renderer.cirrusCoverage = cover }
             Snapshots.configureLamps(renderer)
             print("shadows: \(renderer.shadows.rawValue); antialiasing: \(renderer.antialiasing)")
             // Viewpoints are picked on the overview; the camera then stands on the full-detail ground.
