@@ -237,6 +237,23 @@ public final class TerrainRenderer {
     let structureBuffer: MTLBuffer
     public let seaLevel: Float
     let maxHeight: Float
+    /// The light baked inside the buildings (bound for them and the walker's body).
+    let indoorVolumes: IndoorLightVolumes
+    /// The buildings' indoor light, for the eye's adaptation (EyeAdaptation).
+    public var indoorLights: IndoorLights { buildings?.indoor ?? IndoorLights() }
+    /// How much brighter than the time of day's exposure to draw (the eye adapted to the
+    /// dark indoors: EyeAdaptation.gain); the night's cap still holds.
+    public var eyeGain: Double = 1
+    private var adaptation = EyeAdaptation()
+
+    /// The eye adapts to the light around it (IndoorLights.eye): over `dt` seconds, or at
+    /// once without (a still frame, a jump). Sets `eyeGain`.
+    public func adaptEye(at eye: SIMD3<Double>, forward: SIMD3<Float>, dt: Double?) {
+        let f = SIMD3<Double>(Double(forward.x), Double(forward.y), Double(forward.z))
+        let light = buildings?.indoor.eye(at: eye, looking: f) ?? 1
+        if let dt { adaptation.update(light: light, dt: dt) } else { adaptation.settle(light: light) }
+        eyeGain = adaptation.gain
+    }
     /// Buildings standing on the structures (nil when there are none).
     let buildings: BuildingRenderer?
     /// Native trees and shrubs (nil when drawn without them).
@@ -509,6 +526,7 @@ public final class TerrainRenderer {
         buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
                                          colorFormat: shadeFormat, depthFormat: depthFormat,
                                          rayTraced: shadows == .rayTraced, structures: structures)
+        indoorVolumes = try IndoorLightVolumes(device: device, lights: buildings?.indoor ?? IndoorLights())
         walkerBody = try WalkerBodyRenderer(device: device, queue: queue, library: library, constants: constants, colorFormat: shadeFormat,
                                             depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
         walkerShadows = shadows == .rayTraced ? try WalkerShadowCaster(device: device, queue: queue, library: library) : nil
@@ -943,6 +961,7 @@ public final class TerrainRenderer {
         flora?.fixedFrameTime = 1.0 / 60
         historyValid = false
         ocean.resetHistory()
+        adaptEye(at: eye, forward: forward, dt: nil)
         try runUp(to: clock, seconds: warmup, color: color, eye: eye, forward: forward)
         for k in 0..<TerrainRenderer.snapshotFrames {
             // Load every tile the view needs before the first frame: snapshots don't stream.
@@ -1007,6 +1026,7 @@ public final class TerrainRenderer {
             clock = target
             guard let cmd = queue.makeCommandBuffer() else { throw RendererError.setup("snapshot frame") }
             let shot = framed(eye, forward)
+            adaptEye(at: shot.eye, forward: shot.forward, dt: k == 0 ? nil : step)
             encode([cmd], color: color, eye: shot.eye, forward: shot.forward)
             cmd.commit()
             cmd.waitUntilCompleted()
@@ -1420,7 +1440,7 @@ public final class TerrainRenderer {
             sunDirection: SIMD3<Float>(Float(d.x), Float(d.y), Float(d.z)),
             maxHeight: maxHeight,
             sunRadiance: f3(light.sun),
-            exposure: Float(light.exposure),
+            exposure: Float(Swift.min(light.exposure * eyeGain, SunPath.maxExposure)),
             skySH: (f4(0), f4(1), f4(2), f4(3), f4(4), f4(5), f4(6), f4(7), f4(8)),
             cloudLayer: SIMD4(Float(cloudBase), Float(inversionHeight),
                               // Wrapped to keep the noise coordinates small enough for Float.
@@ -1648,6 +1668,7 @@ public final class TerrainRenderer {
         shade.setFragmentBytes(&parallaxParams, length: 16, index: 4)
         shade.setFragmentBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
         drawTerrain(shade, frame: frameTerrain)
+        indoorVolumes.bind(shade)
         buildings?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
         if let walkerDraw, walkerDraw.info.x > 0.001 {
             walkerBody.drawShading(shade, draw: walkerDraw, skyVisibility: skyVisibility, horizons: horizons)

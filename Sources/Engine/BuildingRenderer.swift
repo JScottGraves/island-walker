@@ -33,6 +33,8 @@ final class BuildingRenderer {
         /// The triangles the rays are traced against: all but untraced materials' (an inside
         /// skin the outside already shades).
         var tracedIndices: [UInt32]
+        /// The models with an inside, their light baked (IndoorLight).
+        var indoor = IndoorLights()
     }
 
     let vertices: MTLBuffer
@@ -45,6 +47,8 @@ final class BuildingRenderer {
     let maskedPrepassPipeline: MTLRenderPipelineState?
     let shadePipeline: MTLRenderPipelineState
     let shadeDepthState: MTLDepthStencilState
+    /// The light baked inside the buildings with an inside (IndoorLight).
+    let indoor: IndoorLights
     /// Their triangles for the sun rays (nil without ray tracing), relative to `accelOrigin`
     /// so the small parts keep their shape (floats this far from the domain's corner keep
     /// only ~4 mm).
@@ -61,6 +65,7 @@ final class BuildingRenderer {
         var library = ModelTextures.Library()
         // Each model's sets join the library once, however many structures stand from it.
         var setBase: [String: Int] = [:]
+        var models: [(structure: Structure, model: StructureModel)] = []
         for s in structures {
             let m: BuildingMesh
             var setOffset = 0
@@ -73,6 +78,7 @@ final class BuildingRenderer {
                     guard let model = try Hangar.model(s) ?? StructureModel(s), let name = s.properties["model"]
                     else { continue }
                     m = model.mesh
+                    models.append((s, model))
                     if !model.textureSets.isEmpty {
                         if let base = setBase[name] { setOffset = base } else {
                             setOffset = library.add(model)
@@ -109,7 +115,7 @@ final class BuildingRenderer {
             }
         }
         return vertices.isEmpty ? nil : Mesh(vertices: vertices, indices: indices + masked, textures: library,
-                                             maskedFrom: indices.count, tracedIndices: traced)
+                                             maskedFrom: indices.count, tracedIndices: traced, indoor: IndoorLights(models))
     }
 
     /// A paint colour as one float, 8 bits a channel (whole numbers below 2²⁴ are exact).
@@ -135,6 +141,7 @@ final class BuildingRenderer {
         indices = ib
         indexCount = mesh.indices.count
         maskedFrom = mesh.maskedFrom
+        indoor = mesh.indoor
         textures = try ModelTextures(device: device, queue: queue, library: mesh.textures)
 
         let desc = MTLRenderPipelineDescriptor()

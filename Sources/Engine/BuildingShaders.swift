@@ -649,6 +649,48 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
     return look;
 }
 
+// The buildings' baked indoor light (IndoorLightVolumes, IndoorLight): each building's
+// probes, an ambient cube a cell, in a 3D atlas.
+struct IndoorVolume {
+    float4 place;   // the structure's centre x, y, floor height (world m), cell size (m)
+    float4 axis;    // its axis (+u) x, y; first slice in the atlas
+    float4 origin;  // the grid's corner in the building's frame (m)
+    float4 size;    // cells along u, v, z
+};
+struct IndoorVolumes {
+    float4 count;
+    IndoorVolume v[8];
+};
+constant float kIndoorOffset = 0.35;   // IndoorLight.offset
+
+// The share of the outdoor sky and bounce light reaching a surface facing n at p: read
+// kIndoorOffset off it, so the probes are all on its own side of its wall. 1 outside every
+// building's probes, fading to 1 over their outermost metre. Mirrors IndoorLight.light.
+float indoorLight(constant IndoorVolumes &iv, texture3d<half> faces, texture3d<half> upDown, float3 world, float3 n) {
+    float3 p = world + n * kIndoorOffset;
+    for (int i = 0; i < int(iv.count.x); i++) {
+        IndoorVolume v = iv.v[i];
+        float2 d = p.xy - v.place.xy;
+        float3 q = float3(d.x * v.axis.x + d.y * v.axis.y, d.x * v.axis.y - d.y * v.axis.x, p.z - v.place.z);
+        float3 g = (q - v.origin.xyz) / v.place.w;
+        float3 s = v.size.xyz;
+        if (any(g < 0.0) || any(g > s)) continue;
+        float edge = min(min(min(g.x, s.x - g.x), min(g.y, s.y - g.y)), min(g.z, s.z - g.z)) * v.place.w;
+        float fade = saturate((edge - 0.25) / 0.75);
+        float3 t = clamp(g, float3(0.5), s - 0.5);
+        t.z += v.axis.z;
+        float3 uvw = t / float3(faces.get_width(), faces.get_height(), faces.get_depth());
+        constexpr sampler linear(filter::linear, address::clamp_to_edge);
+        float4 a = float4(faces.sample(linear, uvw));
+        float2 b = float2(upDown.sample(linear, uvw).xy);
+        float3 nl = float3(n.x * v.axis.x + n.y * v.axis.y, n.x * v.axis.y - n.y * v.axis.x, n.z);
+        float3 n2 = nl * nl;
+        float light = n2.x * (nl.x >= 0.0 ? a.x : a.y) + n2.y * (nl.y >= 0.0 ? a.z : a.w) + n2.z * (nl.z >= 0.0 ? b.x : b.y);
+        return mix(1.0, light, fade);
+    }
+    return 1.0;
+}
+
 [[early_fragment_tests]]
 fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms &u [[buffer(1)]],
                                  texture2d<float> skyView [[texture(0)]],
@@ -666,7 +708,10 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
                                  texture2d_array<float> modelMetalRough [[texture(26)]],
                                  texture2d_array<float> modelOcclusion [[texture(27)]],
                                  texture2d_array<float> modelEmissive [[texture(28)]],
-                                 const device TextureSetGPU *textureSets [[buffer(16)]]) {
+                                 const device TextureSetGPU *textureSets [[buffer(16)]],
+                                 constant IndoorVolumes &indoor [[buffer(17)]],
+                                 texture3d<half> indoorFaces [[texture(29)]],
+                                 texture3d<half> indoorUpDown [[texture(30)]]) {
     float3 n = buildingFacingNormal(in);
     // The pattern's axes on the surface, from the screen derivatives (camera-relative, so
     // they keep their precision far from the origin).
@@ -811,6 +856,8 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     // Indoors (a step off the surface along its facing normal is under the roof): only what
     // the door lets in. Outdoors, darker into the corner with the ground.
     float occlusion = buildingShelter(structures, in.world + n * 0.2);
+    // Inside a building with an inside: what its windows and doors let in (IndoorLight).
+    occlusion *= indoorLight(indoor, indoorFaces, indoorUpDown, in.world, n);
     occlusion *= mix(0.55, 1.0, smoothstep(0.0, 1.2, in.pattern.z));
     occlusion *= cavity;
     if (textured) occlusion *= tex.occlusion;

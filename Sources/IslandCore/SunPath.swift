@@ -49,6 +49,8 @@ public enum SunPath {
     /// Exposure at the reference sun: an 18% grey card on open ground comes out near
     /// sRGB 125, a little brighter than a light meter's mid-grey, like a photo of a bright day.
     static let exposureKey = 1.25
+    /// The most the eye opens up: at night, and indoors (EyeAdaptation) never past it.
+    public static let maxExposure = exposureKey * 8
     /// Brightens the sky as seen directly (and as haze) but not the light it casts. The
     /// single- plus multiple-scattering model gives a zenith about half as bright, relative
     /// to sunlit ground, as the CIE clear-sky luminance model (~4 kcd/m² at a 45° sun),
@@ -86,7 +88,7 @@ public enum SunPath {
         let sky = Atmosphere.evaluateSH(skySH, (0, 0, 1))
         // Adapt to the square root of the change, capped so night isn't amplified to grey.
         let level = adaptationLevel(sun: sun, sky: sky, sinElevation: d.z)
-        let exposure = exposureKey * Swift.min(8, Swift.max(0.8, pow(referenceLevel / Swift.max(level, 1e-5), 0.5)))
+        let exposure = exposureKey * Swift.min(maxExposure / exposureKey, Swift.max(0.8, pow(referenceLevel / Swift.max(level, 1e-5), 0.5)))
         // Starlight and airglow once the stars are out (nightSky in the shaders): a faint blue
         // ambient so the land at night reads as dark ground, not as nothing. Kept out of the
         // exposure, which night already caps.
