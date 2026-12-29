@@ -754,10 +754,12 @@ BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> de
     if (layer == kKitPlaster) {
         // Damp: brown tide-marked stains, rising from the floor and running from the ceiling.
         float damp = buildingNoise(float2(q.x / 2.3, q.y / 1.1) + world.z * 0.21 + 5.7);
-        float stain = smoothstep(0.45, 0.6, damp);
-        float rim = smoothstep(0.45, 0.5, damp) - smoothstep(0.52, 0.6, damp);
-        t.albedo *= mix(float3(1.0), float3(0.74, 0.64, 0.48), stain * 0.85);
-        t.albedo *= 1.0 - 0.3 * rim;
+        // Few and faint (Scott: the first ones looked painted on): only the noise's highest
+        // tops, soft-edged, a light yellowing with a barely darker edge.
+        float stain = smoothstep(0.6, 0.78, damp);
+        float rim = smoothstep(0.6, 0.66, damp) - smoothstep(0.68, 0.78, damp);
+        t.albedo *= mix(float3(1.0), float3(0.9, 0.85, 0.76), stain * 0.6);
+        t.albedo *= 1.0 - 0.06 * rim;
         // Plaster flaked off in patches a metre or two across, more of it in some rooms than
         // others; where most has gone, the bare concrete block behind it.
         float m = smoothstep(0.4, 0.62, buildingNoise(q / 1.6 + world.z * 0.37 + 3.1))
