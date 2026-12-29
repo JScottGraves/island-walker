@@ -30,7 +30,7 @@ import bpy
 # Collider objects' name prefixes: never drawn (COL_ props' boxes; a building's floors, walls
 # and ramps for the walker).
 COLLIDERS = ("COL_", "FLOOR_", "WALL_", "RAMP_")
-ENGINE_MATERIALS = ("concrete", "block", "steel", "galvanised", "rubber", "paint", "solar", "lamp")
+ENGINE_MATERIALS = ("concrete", "block", "steel", "galvanised", "rubber", "paint", "solar", "lamp", "surface")
 
 
 def engine_material(name):

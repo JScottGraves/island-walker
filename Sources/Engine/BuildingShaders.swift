@@ -53,7 +53,7 @@ struct BuildingOut {
 
 constant int kBlock = 0, kRoofIron = 1, kCladding = 2, kCastConcrete = 3, kSteel = 4, kPaint = 5, kGalvanised = 6,
              kRubber = 7, kSolar = 8, kLamp = 9, kWalker = 10, kStainless = 11, kWalkerLight = 12,
-             kWalkerLens = 13, kTextured = 14;
+             kWalkerLens = 13, kTextured = 14, kSurface = 15;
 
 vertex BuildingOut buildingVertex(uint vid [[vertex_id]],
                                   constant Uniforms &u [[buffer(1)]],
@@ -677,6 +677,113 @@ BuildingLook buildingLook(int material, float3 pattern, float3 n, float3 tangent
 }
 
 [[early_fragment_tests]]
+// ---- Kit surfaces (KitSurfaces): photo-scanned materials laid in metres ----
+// Each layer's colour (sRGB) and detail (the normal map's x and y, OpenGL, and height), laid by
+// the box projection's plane coordinates (`pattern`, metres) through hex tiles: three tile
+// corners blended by weight and height, each shifted (and turned, for layers without a
+// direction), so no repeat shows. Over that: colour patches tens of metres across, rain
+// streaks down outside walls, splashed dirt at their foot, plaster flaked off in patches, and
+// paint tinted with the vertex's colour.
+struct KitLayer { float tile; bool turns; };
+constant KitLayer kKitLayers[6] = {
+    {1.8, false},   // outside: whitewash over block, stained (runs downwards)
+    {3.2, true},    // plaster
+    {1.0, true},    // peeling plaster
+    {3.0, true},    // concrete
+    {2.2, true},    // rust
+    {1.0, false},   // paint (runs downwards)
+};
+constant int kKitOutside = 0, kKitPlaster = 1, kKitPeeling = 2, kKitConcrete = 3, kKitPaint = 5;
+
+struct KitTexel { float3 albedo; float2 slope; float height; };
+
+// One layer through the hex tiles at q (metres in the surface's plane, y up on walls), dq1/dq2
+// its screen derivatives; `salt` decorrelates layers.
+KitTexel kitLayer(texture2d_array<float> albedo, texture2d_array<float> detail, int layer, float2 q,
+                  float2 dq1, float2 dq2, uint salt) {
+    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
+    KitLayer kl = kKitLayers[layer];
+    float2 p = q / kl.tile;
+    HexCorners h = hexCorners(p);
+    float3 c = 0.0;
+    float2 n = 0.0;
+    float height = 0.0, wsum = 0.0;
+    for (int k = 0; k < 3; k++) {
+        if (h.w[k] < 0.05) continue;
+        uint r = hexHash(h.corner[k], 11u + salt);
+        float a = kl.turns ? float(r & 0xffffu) / 65536.0 * 6.2831853 : 0.0;
+        float2 turn = float2(cos(a), sin(a));
+        float2 shift = float2(float((r >> 16) & 0xffu), float(r >> 24)) / 256.0;
+        float2 rp = float2(turn.x * p.x - turn.y * p.y, turn.y * p.x + turn.x * p.y);
+        // Image rows run down: v = −up.
+        float2 uv = float2(rp.x, -rp.y) + shift;
+        float2 g1 = float2(turn.x * dq1.x - turn.y * dq1.y, -(turn.y * dq1.x + turn.x * dq1.y)) / kl.tile;
+        float2 g2 = float2(turn.x * dq2.x - turn.y * dq2.y, -(turn.y * dq2.x + turn.x * dq2.y)) / kl.tile;
+        gradient2d g = gradient2d(g1, g2);
+        float3 col = albedo.sample(s, uv, uint(layer), g).rgb;
+        float3 d = detail.sample(s, uv, uint(layer), g).xyz;
+        float2 t = d.xy * 2.0 - 1.0;
+        float wk = h.w[k] * exp2(6.0 * d.z);
+        c += wk * col;
+        // From the corner's turned frame back to the plane's axes.
+        n += wk * float2(turn.x * t.x + turn.y * t.y, -turn.y * t.x + turn.x * t.y);
+        height += wk * d.z;
+        wsum += wk;
+    }
+    KitTexel o;
+    o.albedo = c / max(wsum, 1e-6);
+    o.slope = n / max(wsum, 1e-6);
+    o.height = height / max(wsum, 1e-6);
+    return o;
+}
+
+BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> detail, int layer, float3 world,
+                        float3 pattern, float3 n, float3 tangent, float3 bitangent, float2 dq1, float2 dq2,
+                        float3 tint) {
+    float2 q = pattern.xy;
+    KitTexel t = kitLayer(albedo, detail, layer, q, dq1, dq2, 0u);
+    bool wall = abs(n.z) < 0.5;
+    if (layer == kKitPlaster) {
+        // Plaster flaked off in patches a metre or two across, more of it low down and in
+        // some rooms than others.
+        float m = smoothstep(0.52, 0.72, buildingNoise(q / 1.6 + world.z * 0.37 + 3.1))
+                * smoothstep(0.3, 0.6, buildingNoise(world.xy / 7.0 + 1.3));
+        if (m > 0.01) {
+            KitTexel p = kitLayer(albedo, detail, kKitPeeling, q, dq1, dq2, 7u);
+            // Height-blended: the flakes' edges follow the plaster's own relief.
+            float w = saturate((m * 1.6 - 0.3) + (p.height - t.height) * 0.6);
+            t.albedo = mix(t.albedo, p.albedo, w);
+            t.slope = mix(t.slope, p.slope, w);
+        }
+    }
+    if (layer == kKitPaint) {
+        // A neutral texture (mid grey on average): its wear over the vertex's paint.
+        t.albedo = saturate(tint * t.albedo * 2.0);
+    }
+    // Colour patches over metres (none repeats with the tiles): lighter and darker, warmer
+    // and greyer.
+    float patch = buildingNoise(world.xy / 6.5 + world.z / 9.0 + float(layer) * 4.7);
+    float warm = buildingNoise(world.yx / 13.0 + 2.9);
+    t.albedo *= mix(0.84, 1.12, patch) * mix(float3(0.97, 0.99, 1.03), float3(1.04, 1.0, 0.94), warm);
+    if (wall && (layer == kKitOutside || layer == kKitPaint)) {
+        // Rain runs down from the top in streaks, and dirt splashed up the foot (pattern.z:
+        // height in the building).
+        float streak = buildingNoise(float2(q.x / 0.35, q.y / 7.0) + 8.3);
+        float runs = smoothstep(0.55, 0.85, streak) * (0.35 + 0.65 * buildingNoise(float2(q.x / 2.5, 1.7)));
+        t.albedo *= 1.0 - 0.32 * runs;
+        float foot = 1.0 - smoothstep(0.05, 0.7, pattern.z);
+        t.albedo = mix(t.albedo, t.albedo * float3(0.62, 0.56, 0.48), foot * 0.6);
+    }
+    BuildingLook look;
+    float2 sl = t.slope;
+    look.normal = normalize(n * sqrt(saturate(1.0 - dot(sl, sl))) + tangent * sl.x + bitangent * sl.y);
+    look.albedo = t.albedo;
+    look.shine = layer == 4 ? 0.15 : 0.0;
+    look.faceDepth = 0.0;
+    look.faceWeight = 0.0;
+    return look;
+}
+
 fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms &u [[buffer(1)]],
                                  texture2d<float> skyView [[texture(0)]],
                                  texture2d<float> clouds [[texture(2)]],
@@ -696,7 +803,9 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
                                  const device TextureSetGPU *textureSets [[buffer(16)]],
                                  constant IndoorVolumes &indoor [[buffer(17)]],
                                  texture3d<half> indoorFaces [[texture(29)]],
-                                 texture3d<half> indoorUpDown [[texture(30)]]) {
+                                 texture3d<half> indoorUpDown [[texture(30)]],
+                                 texture2d_array<float> kitAlbedo [[texture(18)]],
+                                 texture2d_array<float> kitDetail [[texture(19)]]) {
     float3 n = buildingFacingNormal(in);
     // The pattern's axes on the surface, from the screen derivatives (camera-relative, so
     // they keep their precision far from the origin).
@@ -763,8 +872,10 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
             }
         }
     }
-    BuildingLook look = buildingLook(in.material, pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2,
-                                     in.tint);
+    BuildingLook look = in.material == kSurface
+        ? kitSurface(kitAlbedo, kitDetail, clamp(in.textureSet, 0, 5), in.world, pattern, n, tangent, bitangent,
+                     duv1, duv2, in.tint)
+        : buildingLook(in.material, pattern, n, tangent, bitangent, footprint, eaves, n.z < -0.2, in.tint);
     // Textured models: their own maps. The diffuse is the base colour less the metal's.
     bool textured = in.material == kTextured;
     float2 duvTex1 = dfdx(in.uv0), duvTex2 = dfdy(in.uv0);

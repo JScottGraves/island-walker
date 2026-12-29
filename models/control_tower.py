@@ -91,6 +91,17 @@ def storey_walls(kit, k, coll):
     for axis, at, start, end, ops in (("x", y_f, -HALF, HALF, front), ("x", y_b, -HALF, HALF, back),
                                       ("y", x_w, -IN, IN, west), ("y", x_e, -IN, IN, east)):
         K.wall(kit, coll, axis, at, start, end, z0, z1, WALL, ops, collide_z=cz)
+        # Plastered inside: a 15 mm skin sunk 3 mm into the blockwork's inner face (no face
+        # shared with it), from 3 mm into the floor to just over the ceiling's underside.
+        inward = 1.0 if at < 0 else -1.0
+        face = at + inward * WALL / 2
+        lining = face + inward * 0.0045
+        top = TOPS[k + 1] - SLAB - 0.01
+        K.wall(kit, coll, axis, lining, max(start, -IN), min(end, IN), TOPS[k] - 0.003, top, 0.015,
+               # Each opening a millimetre wider all round than the blockwork's, so the
+               # skin's reveals never lie in the plane of the wall's.
+               [(a - 0.001, b + 0.001, max(bot - 0.001, TOPS[k] - 0.003), min(t + 0.001, top)) for (a, b, bot, t) in ops],
+               mat=kit.M["plaster"], collide=False)
         for (a, b, bot, top) in ops:
             if bot > z0 + 0.3:
                 K.window_frame(kit, coll, axis, at, a, b, bot, top, WALL, mullions=1 if b - a > 1.0 else 0)
@@ -109,7 +120,7 @@ def stairwell(kit, coll):
     # Flight three: east strip, second to the cab.
     K.stair(kit, coll, EAST[0], EAST[1], -FLIGHT, FLIGHT, t2, t3, RISERS, base=t2)
     # The spine wall between the strips, up to a parapet beside the cab's stair opening.
-    box("stair_spine", SPINE[0], SPINE[1], -FLIGHT, FLIGHT, t0, t3 + K.RAIL_H, kit.M["block"], coll)
+    box("stair_spine", SPINE[0], SPINE[1], -FLIGHT, FLIGHT, t0, t3 + K.RAIL_H, kit.M["plaster"], coll)
     kit.collider("WALL", SPINE[0], SPINE[1], -FLIGHT, FLIGHT, t0, t3 + K.RAIL_H)
     # The stairwell's wall, with a doorway onto the landing where each flight starts.
     at = (STAIR_WALL[0] + STAIR_WALL[1]) / 2
@@ -120,7 +131,8 @@ def stairwell(kit, coll):
         # standing on it.
         z0, z1 = TOPS[k] + (0.005 if k else 0.0), TOPS[k + 1] + 0.005
         door = (landing[0], landing[1], z0, z0 + K.DOOR_H)
-        K.wall(kit, coll, "y", at, -IN, IN, z0, z1, thick, [door], collide_z=(TOPS[k], TOPS[k + 1]))
+        K.wall(kit, coll, "y", at, -IN, IN, z0, z1, thick, [door], collide_z=(TOPS[k], TOPS[k + 1]),
+               mat=kit.M["plaster"])
         K.door_frame(kit, coll, "y", at, landing[0], landing[1], z0, z0 + K.DOOR_H, thick)
     # Railings across the open ends of the holes the flights come up through.
     # On the floor just short of the edge, so no post hangs half over the hole.
@@ -162,11 +174,12 @@ def partitions(kit, coll):
     # Ground floor: front office and back room.
     z0, z1 = TOPS[0], TOPS[1] - SLAB
     K.wall(kit, coll, "x", 0.5, -IN, STAIR_WALL[0], z0, z1, 0.15, [(-2.6, -1.4, z0, z0 + K.DOOR_H)],
-           collide_z=(z0, TOPS[1]))
+           collide_z=(z0, TOPS[1]), mat=kit.M["plaster"])
     K.door_frame(kit, coll, "x", 0.5, -2.6, -1.4, z0, z0 + K.DOOR_H, 0.15)
     # Second floor: east and west rooms.
     z0, z1 = TOPS[2], TOPS[3] - SLAB
-    K.wall(kit, coll, "y", -1.2, -IN, IN, z0, z1, 0.15, [(0.2, 1.4, z0, z0 + K.DOOR_H)], collide_z=(z0, TOPS[3]))
+    K.wall(kit, coll, "y", -1.2, -IN, IN, z0, z1, 0.15, [(0.2, 1.4, z0, z0 + K.DOOR_H)], collide_z=(z0, TOPS[3]),
+           mat=kit.M["plaster"])
     K.door_frame(kit, coll, "y", -1.2, 0.2, 1.4, z0, z0 + K.DOOR_H, 0.15)
 
 

@@ -567,7 +567,9 @@ public struct StructureModel: Sendable {
                 let indices = try indexList(prim.indices, vertexCount: positions.count)
                 let mat = prim.material.flatMap { doc.materials?[safe: $0] }
                 let textureSet = prim.material.flatMap { setOf[$0] } ?? -1
-                let material: BuildingMaterial = textureSet >= 0 ? .textured : Self.material(named: mat?.name ?? "")
+                let surfaceLayer = textureSet >= 0 ? nil : KitSurfaces.layer(named: mat?.name ?? "")
+                let material: BuildingMaterial = textureSet >= 0 ? .textured
+                    : surfaceLayer != nil ? .surface : Self.material(named: mat?.name ?? "")
                 let traced = Self.traced(named: mat?.name ?? "")
                 // Texture coordinates through the base colour's transform; those of a set the
                 // primitive lacks are zero.
@@ -596,7 +598,7 @@ public struct StructureModel: Sendable {
                                                    uv: SIMD2<Float>(Self.project(p[k], faceNormal)),
                                                    material: material, colour: colour,
                                                    texcoord: texcoords?[i] ?? .zero, textureSet: textureSet,
-                                                   traced: traced))
+                                                   traced: traced, surfaceLayer: surfaceLayer ?? -1))
                     }
                     mesh.indices += [first, first + 1, first + 2]
                 }

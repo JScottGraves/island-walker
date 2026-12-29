@@ -41,7 +41,7 @@ public struct FloraTextures: Sendable {
     }
 
     #if canImport(ImageIO)
-    static func decode(url: URL) throws -> (Int, [UInt8]) {
+    public static func decode(url: URL) throws -> (Int, [UInt8]) {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw LoadError.decode(url.lastPathComponent) }
         let w = image.width, h = image.height
@@ -66,7 +66,7 @@ public struct FloraTextures: Sendable {
         return (w, pixels)
     }
     #else
-    static func decode(url: URL) throws -> (Int, [UInt8]) { throw LoadError.decode("no image decoder") }
+    public static func decode(url: URL) throws -> (Int, [UInt8]) { throw LoadError.decode("no image decoder") }
     #endif
 
     /// Box-filtered mips (colour averaged in linear light, weighted by alpha). With

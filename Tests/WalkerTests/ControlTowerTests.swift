@@ -33,6 +33,23 @@ final class ControlTowerTests: XCTestCase {
         for f in model.boxes where f.kind == .floor { XCTAssertLessThan(f.top - f.bottom, 0.6) }
     }
 
+    /// Drawn from the photo-scanned kit surfaces (KitSurfaces), not the old flat materials:
+    /// whitewash outside, plaster inside, concrete floors, rusty frames, painted doors.
+    func testItsSurfacesArePhotoScanned() throws {
+        let model = try StructureModel.named("control-tower")
+        let surface = model.mesh.vertices.filter { $0.material == .surface }
+        XCTAssertGreaterThan(Double(surface.count) / Double(model.mesh.vertices.count), 0.8)
+        let used = Set(surface.map(\.surfaceLayer))
+        for name in ["outside", "plaster", "concrete", "rust", "paint"] {
+            let layer = try XCTUnwrap(KitSurfaces.layers.firstIndex(of: name))
+            XCTAssertTrue(used.contains(layer), "no \(name)")
+            XCTAssertNotNil(KitSurfaces.urls(name), "\(name)'s images")
+        }
+        XCTAssertNotNil(KitSurfaces.urls("peeling"))
+        XCTAssertEqual(KitSurfaces.layer(named: "surface_paint_green.001"), KitSurfaces.layers.firstIndex(of: "paint"))
+        XCTAssertNil(KitSurfaces.layer(named: "paint_green"))
+    }
+
     /// Steered from waypoint to waypoint (Blender's x, y; the floor it should be on there).
     func testWalksInAndUpEveryFloorToTheCatwalk() throws {
         let w = try Self.world()

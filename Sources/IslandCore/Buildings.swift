@@ -37,6 +37,9 @@ public enum BuildingMaterial: Int, Sendable {
     /// metal-rough, occlusion, emissive): the vertex's `textureSet` names which. Codes 10–13
     /// are the walker's own (WalkerBodyRenderer).
     case textured = 14
+    /// A photo-scanned kit material (KitSurfaces), laid in metres through hex tiles so it
+    /// never shows a repeat: the vertex's `surfaceLayer` names which.
+    case surface = 15
 }
 
 /// Triangles in a building's own frame: u along its structure's axis, v across it (+v right
@@ -56,6 +59,8 @@ public struct BuildingMesh: Sendable {
         /// False for a model's `_untraced` materials: drawn, but left out of the triangles the
         /// sun and lamp rays are traced against (an inside skin the outside already shades).
         public var traced = true
+        /// A `surface` vertex's layer in KitSurfaces.layers (−1 for the rest).
+        public var surfaceLayer: Int = -1
     }
     public var vertices: [Vertex] = []
     public var indices: [UInt32] = []
@@ -537,5 +542,30 @@ extension StructureModel {
             return p
         }
         return out
+    }
+}
+
+
+/// The kit buildings' photo-scanned materials (Models/surfaces, packed by
+/// tools/kit_surfaces.py): a model's material named surface_<layer> (surface_plaster…) is
+/// drawn from one. Order = the engine's layers (BuildingShaders' kKitLayers).
+public enum KitSurfaces {
+    public static let layers = ["outside", "plaster", "peeling", "concrete", "rust", "paint"]
+    /// Each layer's colour and detail images (colour; normal x, y and height).
+    public static func urls(_ layer: String) -> (colour: URL, detail: URL)? {
+        func url(_ name: String) -> URL? {
+            Bundle.module.url(forResource: name, withExtension: "jpg", subdirectory: "Models/surfaces")
+        }
+        guard let c = url(layer), let d = url(layer + "-detail") else { return nil }
+        return (c, d)
+    }
+
+    /// The layer a material name asks for (surface_<layer>, any suffix after a further _ or .).
+    public static func layer(named name: String) -> Int? {
+        let n = name.lowercased()
+        guard n.hasPrefix("surface_") else { return nil }
+        let rest = n.dropFirst("surface_".count)
+        let word = rest.prefix { $0.isLetter }
+        return layers.firstIndex(of: String(word))
     }
 }
