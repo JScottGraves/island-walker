@@ -737,23 +737,51 @@ KitTexel kitLayer(texture2d_array<float> albedo, texture2d_array<float> detail, 
     return o;
 }
 
+// Each layer's scale to the albedo it stands for (the scans' mean linear albedos run 0.09 to
+// 0.5): whitewash outside 0.38, plaster inside 0.45, concrete 0.22.
+constant float kKitGain[6] = {1.55, 1.65, 0.9, 2.4, 1.3, 1.0};
+
 BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> detail, int layer, float3 world,
                         float3 pattern, float3 n, float3 tangent, float3 bitangent, float2 dq1, float2 dq2,
                         float3 tint) {
     float2 q = pattern.xy;
+    float z = pattern.z;   // height in the model (m), 0 at the ground
     KitTexel t = kitLayer(albedo, detail, layer, q, dq1, dq2, 0u);
+    t.albedo *= kKitGain[layer];
     bool wall = abs(n.z) < 0.5;
+    bool outdoor = layer == kKitOutside || layer == kKitPaint;
+    if (layer == kKitPlaster || layer == kKitConcrete) {
+        // These scans are nearly flat in colour: borrow the rough plaster's light and dark
+        // (another shift and turn, so it never lines up) for trowel marks and wear.
+        KitTexel r = kitLayer(albedo, detail, kKitPeeling, q * 1.7, dq1 * 1.7, dq2 * 1.7, 23u);
+        float l = dot(r.albedo, float3(0.3, 0.59, 0.11)) / 0.5;
+        t.albedo *= mix(1.0, clamp(l, 0.6, 1.4), layer == kKitPlaster ? 0.45 : 0.35);
+        t.slope += r.slope * 0.35;
+    }
     if (layer == kKitPlaster) {
-        // Plaster flaked off in patches a metre or two across, more of it low down and in
-        // some rooms than others.
-        float m = smoothstep(0.52, 0.72, buildingNoise(q / 1.6 + world.z * 0.37 + 3.1))
-                * smoothstep(0.3, 0.6, buildingNoise(world.xy / 7.0 + 1.3));
+        // Damp: brown tide-marked stains, rising from the floor and running from the ceiling.
+        float damp = buildingNoise(float2(q.x / 2.3, q.y / 1.1) + world.z * 0.21 + 5.7);
+        float stain = smoothstep(0.5, 0.66, damp);
+        float rim = smoothstep(0.5, 0.56, damp) - smoothstep(0.58, 0.66, damp);
+        t.albedo *= mix(float3(1.0), float3(0.78, 0.7, 0.56), stain * 0.7);
+        t.albedo *= 1.0 - 0.22 * rim;
+        // Plaster flaked off in patches a metre or two across, more of it in some rooms than
+        // others; where most has gone, the bare concrete block behind it.
+        float m = smoothstep(0.45, 0.7, buildingNoise(q / 1.6 + world.z * 0.37 + 3.1))
+                * smoothstep(0.25, 0.55, buildingNoise(world.xy / 7.0 + 1.3));
         if (m > 0.01) {
             KitTexel p = kitLayer(albedo, detail, kKitPeeling, q, dq1, dq2, 7u);
+            p.albedo *= kKitGain[kKitPeeling];
             // Height-blended: the flakes' edges follow the plaster's own relief.
             float w = saturate((m * 1.6 - 0.3) + (p.height - t.height) * 0.6);
             t.albedo = mix(t.albedo, p.albedo, w);
             t.slope = mix(t.slope, p.slope, w);
+            float bare = saturate((m - 0.6) * 4.0 + (0.5 - p.height));
+            if (bare > 0.01) {
+                KitTexel c = kitLayer(albedo, detail, kKitConcrete, q, dq1, dq2, 31u);
+                t.albedo = mix(t.albedo, c.albedo * kKitGain[kKitConcrete] * float3(1.05, 1.0, 0.95), bare);
+                t.slope = mix(t.slope, c.slope, bare);
+            }
         }
     }
     if (layer == kKitPaint) {
@@ -764,20 +792,29 @@ BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> de
     // and greyer.
     float patch = buildingNoise(world.xy / 6.5 + world.z / 9.0 + float(layer) * 4.7);
     float warm = buildingNoise(world.yx / 13.0 + 2.9);
-    t.albedo *= mix(0.84, 1.12, patch) * mix(float3(0.97, 0.99, 1.03), float3(1.04, 1.0, 0.94), warm);
-    if (wall && (layer == kKitOutside || layer == kKitPaint)) {
-        // Rain runs down from the top in streaks, and dirt splashed up the foot (pattern.z:
-        // height in the building).
-        float streak = buildingNoise(float2(q.x / 0.35, q.y / 7.0) + 8.3);
-        float runs = smoothstep(0.55, 0.85, streak) * (0.35 + 0.65 * buildingNoise(float2(q.x / 2.5, 1.7)));
-        t.albedo *= 1.0 - 0.32 * runs;
-        float foot = 1.0 - smoothstep(0.05, 0.7, pattern.z);
-        t.albedo = mix(t.albedo, t.albedo * float3(0.62, 0.56, 0.48), foot * 0.6);
+    t.albedo *= mix(0.86, 1.12, patch) * mix(float3(0.97, 0.99, 1.03), float3(1.04, 1.0, 0.94), warm);
+    if (wall && layer == kKitOutside) {
+        // Weather heaviest low down: the moss and grime of the scan near the ground, fading
+        // up the wall (unevenly) to whitewash that has kept most of its white.
+        float grime = saturate(1.25 - z / 7.0 + (buildingNoise(float2(q.x / 3.0, z / 2.0) + 9.1) - 0.5) * 1.2);
+        float lum = dot(t.albedo, float3(0.3, 0.59, 0.11));
+        float3 clean = mix(t.albedo, lum * float3(1.04, 1.02, 0.97) * 1.3, 0.65);
+        t.albedo = mix(clean, t.albedo * 0.9, grime);
+    }
+    if (wall && (outdoor || layer == kKitConcrete)) {
+        // Rain runs down from sills and the roof in streaks.
+        float streak = buildingNoise(float2(q.x / 0.3, q.y / 6.0) + 8.3);
+        float runs = smoothstep(0.5, 0.8, streak) * (0.4 + 0.6 * buildingNoise(float2(q.x / 2.0, 1.7)));
+        t.albedo *= 1.0 - 0.42 * runs;
+        // Dirt splashed up the foot, with a ragged top.
+        float top = 0.55 + 0.45 * buildingNoise(float2(q.x / 0.6, 4.2));
+        float foot = 1.0 - smoothstep(0.0, top, z);
+        t.albedo = mix(t.albedo, t.albedo * float3(0.5, 0.43, 0.34), foot * 0.85);
     }
     BuildingLook look;
     float2 sl = t.slope;
     look.normal = normalize(n * sqrt(saturate(1.0 - dot(sl, sl))) + tangent * sl.x + bitangent * sl.y);
-    look.albedo = t.albedo;
+    look.albedo = saturate(t.albedo);
     look.shine = layer == 4 ? 0.15 : 0.0;
     look.faceDepth = 0.0;
     look.faceWeight = 0.0;

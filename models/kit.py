@@ -69,8 +69,10 @@ class Kit:
     # Pieces whose edges catch the light: frames, sills, doors, steps and furniture get a
     # 1 cm chamfer (walls don't: their pieces meet edge to edge, and chamfers there would
     # groove every joint between a pier and a sill).
+    # (Not the cab's mullions and sashes: their chamfers doubled the triangles sun rays
+    # cross looking out of the cab.)
     BEVELLED = ("frame", "sill", "DOOR_", "step", "desk", "cabinet", "workbench", "drum", "radio", "console",
-                "mullion", "sash", "bracket", "beacon", "parapet")
+                "bracket")
 
     def finish(self):
         for ob in self.colliders.objects:
