@@ -11,6 +11,11 @@ public struct FloraTextures: Sendable {
     public struct Image: Sendable {
         public var size: Int
         public var mips: [[UInt8]]
+
+        public init(size: Int, mips: [[UInt8]]) {
+            self.size = size
+            self.mips = mips
+        }
     }
 
     public var cards: [Image]
