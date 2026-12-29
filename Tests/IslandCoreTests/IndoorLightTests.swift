@@ -98,7 +98,8 @@ final class IndoorLightTests: XCTestCase {
         XCTAssertEqual(model.lamps.count, 7, "the working bulbs")
         for lamp in model.lamps { XCTAssertLessThan(lamp.direction.z, -0.99, "\(lamp.name) hangs pointing down") }
         let start = Date()
-        let l = try XCTUnwrap(IndoorLight(mesh: model.mesh, lamps: model.lamps.map(IndoorLight.Lamp.init)))
+        // As the game bakes it: the doorways open (its doors swing).
+        let l = try XCTUnwrap(IndoorLight(mesh: model.meshWithoutDoors, lamps: model.lamps.map(IndoorLight.Lamp.init)))
         print("control tower: \(l.cellCount) probes, \(l.cell) m, in \(Date().timeIntervalSince(start)) s")
         let up = SIMD3<Float>(0, 0, 1)
         let ground = l.surface(at: SIMD3(-1.5, 0, 0.15), normal: up)

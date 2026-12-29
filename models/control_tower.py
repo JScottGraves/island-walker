@@ -5,7 +5,7 @@ it as models/control-tower.blend and exports it for the engine.
 
 A wartime concrete-block tower by the apron, long abandoned: 8 m square, three storeys of
 rooms under a glass cab with a catwalk round it, about 12 m to the roof. The glass is gone,
-the doors are gone, plaster and concrete lie about the floors.
+most doors are gone (a few hang on, stiff), plaster and concrete lie about the floors.
 
   * Ground floor (0.15 m above the apron): the door at the front, a front office and a back
     room through a partition.
@@ -237,6 +237,35 @@ def cab(kit, coll):
     box("beacon_base", -0.25, 0.25, -0.25, 0.25, ROOF, ROOF + 0.15, kit.M["steel"], coll)
 
 
+# Hung on the doorways' jambs (6 cm), 3 cm off the hinge jamb's face and 1 cm short of the
+# other's, so they swing clear of both; (name, axis, wall's middle line, hinge, far edge,
+# floor, swing, where it stands open), angles in degrees counter-clockwise seen from above.
+J = 0.06
+DOORS = [
+    # The front door, hung on its west jamb, left half open into the office.
+    ("front", "x", -HALF + WALL / 2, ENTRANCE[0] + J + 0.03, ENTRANCE[1] - J - 0.01, TOPS[0], (-90, 90), 70),
+    # The ground floor's office into the back room.
+    ("office", "x", 0.5, -2.6 + J + 0.03, -1.4 - J - 0.01, TOPS[0], (-90, 90), -35),
+    # The landings' doors, hung on the jamb by the front or back wall, so they open back to it.
+    ("landing0", "y", sum(STAIR_WALL) / 2, FRONT_LANDING[0] + J + 0.03, FRONT_LANDING[1] - J - 0.01, TOPS[0],
+     (-90, 90), -50),
+    ("landing1", "y", sum(STAIR_WALL) / 2, BACK_LANDING[1] - J - 0.03, BACK_LANDING[0] + J + 0.01, TOPS[1] + 0.005,
+     (-90, 90), 20),
+    ("landing2", "y", sum(STAIR_WALL) / 2, FRONT_LANDING[0] + J + 0.03, FRONT_LANDING[1] - J - 0.01, TOPS[2] + 0.005,
+     (-90, 90), 85),
+    # The second floor's rooms.
+    ("rooms", "y", -1.2, 0.2 + J + 0.03, 1.4 - J - 0.01, TOPS[2], (-90, 90), 0),
+    # Out to the catwalk, hung on its south jamb, blown open.
+    ("catwalk", "y", -HALF + WALL / 2, -0.6 + J + 0.03, 0.6 - J - 0.01, TOPS[3], (-90, 90), -80),
+]
+
+
+def doors(kit, coll):
+    """The doors still on their hinges (kit.door): stiff, left where the walker pushes them."""
+    for name, axis, at, hinge, far, z0, swing, opened in DOORS:
+        K.door(kit, coll, name, axis, at, hinge, far, z0, swing=swing, opened=opened)
+
+
 def furniture(kit, coll):
     """What's left: a steel desk in the front office, a workbench in the back room, the radio
     bench on the first floor, filing cabinets, the cab's console along its front. Low enough
@@ -324,6 +353,7 @@ def build():
     cab(kit, kit.coll("cab"))
     furniture(kit, kit.coll("furniture"))
     lamps(kit, kit.coll("lamps"))
+    doors(kit, kit.coll("doors"))
     kit.finish()
 
 

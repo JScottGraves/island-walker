@@ -91,6 +91,16 @@ straight and bounced, is baked into the same probes (any number of them; the wal
 shadow from them), switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
 the structure's "lamp" and "lampIntensity" properties say otherwise.
 
+**Hinged doors.** An object named DOOR_... is a door: one mesh (leaf, handle, hinges), its
+origin on the hinge line (vertical), modelled shut (`kit.door` makes one). Custom properties
+(exported as glTF extras): "swing" [from, to] in degrees, counter-clockwise seen from above
+(±90 if missing), and "open", where it stands when the island loads. The walker pushes a door
+by walking into it (Walker's Doors), and it stays where it was left; at its stop it is a wall.
+The renderer turns its vertices on the GPU and refits the sun rays' structure when it moves.
+The indoor light is baked without the doors (doorways open), so a shut door blocks the sun
+through it but doesn't darken the room's sky light. Keep the swing clear of walls and
+furniture (`DoorsTests` checks the tower's).
+
 **No z-fighting.** Two drawn surfaces in the same plane that overlap flicker (buildings are
 drawn from both sides, so faces either way round count), unless the overlap is buried in a
 solid. Kit pieces never share a face: a sill stands 1 cm proud of the wall, frame bars step in

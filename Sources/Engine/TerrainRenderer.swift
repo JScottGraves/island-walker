@@ -261,6 +261,9 @@ public final class TerrainRenderer {
     /// The walker's body, drawn where `walkerPose` puts it (nil: not drawn).
     let walkerBody: WalkerBodyRenderer
     public var walkerPose: WalkerBodyPose?
+    /// The buildings' hinged doors' angles (radians from shut, WalkerScene's Doors.angles); nil
+    /// leaves them where they stand.
+    public var doorAngles: [Float]?
     /// The walker's shadow rays against its own triangles (nil without ray tracing).
     let walkerShadows: WalkerShadowCaster?
     /// The scattered trees' trunks on the CPU, for the walker (nil without scattered trees).
@@ -1458,6 +1461,7 @@ public final class TerrainRenderer {
         let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
         if walkerPose == nil { walkerBody.matrices.previous = nil }
         walkerShadows?.update(cmd, pose: walkerPose)
+        if let doorAngles { buildings?.updateDoors(cmd, angles: doorAngles) }
         u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
         let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
