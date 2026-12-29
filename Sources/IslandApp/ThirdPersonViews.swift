@@ -333,6 +333,19 @@ enum ThirdPerson {
                     floors[name] = floor
                 }
             }
+            // The shipwreck (u, v: Blender's x and -y): `tp-wreck` on the sand at the plate's foot,
+            // walking up it into the breach; `tp-wreck-stair` on the landing over the coaming,
+            // up the flight across the beam; `tp-wreck-walkway` along the boat deck to the
+            // wheelhouse door.
+            if let s = structures.first(where: { $0.kind == "shipwreck" }) {
+                for (name, from, at, floor) in [("tp-wreck", (0.0, -10.5), (0.0, -3.0), nil),
+                                                ("tp-wreck-stair", (-7.2, 3.1), (-7.2, -2.0), 4.08),
+                                                ("tp-wreck-walkway", (-7.5, -2.9), (-12.4, -2.7), 5.37)] as [(String, (Double, Double), (Double, Double), Double?)] {
+                    let a = s.world(u: from.0, v: -from.1), b = s.world(u: at.0, v: -at.1)
+                    cam(name, a.x, a.y, yaw: atan2(b.x - a.x, b.y - a.y), pitch: 0)
+                    if let f = floor { floors[name] = f }
+                }
+            }
             // The pilot shack's roof: `tp-climb-shack` 2.5 m out from its back wall (the low
             // eaves) and `tp-climb-shack-front` from its front (the high ones), walking at it.
             if let s = structures.first(where: { $0.kind == "pilot-shack" }) {

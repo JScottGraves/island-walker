@@ -77,7 +77,7 @@ public protocol StructureKind {
 
 public enum SitePlanner {
     /// The structure types every island gets, in any order (sorted by priority).
-    public static var standardKinds: [StructureKind] { [Airstrip()] }
+    public static var standardKinds: [StructureKind] { [Airstrip(), Shipwreck()] }
 
     /// Places every kind in priority order and grades the ground under them into `context.fine`.
     /// Returns the structures and the graded heights.

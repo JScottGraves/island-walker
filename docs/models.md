@@ -336,6 +336,43 @@ gain is small: Meshy's normal map is soft and its fine diagonal grain is in the 
 not the height, so the panel frames and seams shift and shade a little up close (the door
 leaves most) and the corrugations deepen a little; past 15 m nothing changes.
 
+### A Meshy hull with a way in: the shipwreck
+
+The beached coaster (`models/shipwreck.py`; Meshy text to 3D, meshy-7.5 geometry and meshy-7
+texture at 8K, kept as `~/JScottGraves/meshy/shipwreck/hull-meshy.blend`) is placed by
+`Shipwreck` in islandgen's site planner: high on a sandy beach, its bow up the slope, its
+hold's sand graded flat and bare (`Sources/IslandGen/Structures/Shipwreck.swift`).
+
+    blender -b --factory-startup --python models/shipwreck.py -- ~/JScottGraves/meshy/shipwreck/hull-meshy.blend [--out DIR]
+
+Meshy's 30,000 triangles are the budget, so nothing is decimated: the hull is turned bow to
++X, scaled to 34 m long, sunk 2.4 m into the sand (`KEEL`), shaded by angle, unwrapped by
+projection in metres into four 2048² sheets (the two sides, the decks and hold, the
+superstructure; about 1.2 to 1.5 cm a texel) and Meshy's maps baked onto them with
+hangar.py's bake (the relief's height in the metal-rough map's red). Then the way in, all of it
+measured off the fitted hull by ray casts (the constants at the top of the script):
+
+- **Breach.** A torn outline (`jagged`) boolean-cut through the starboard side over the hold
+  floor, its cut faces the kit's rusted steel, and the plate it came from lying out from the
+  sill onto the sand: a RAMP_ up into the hold.
+- **Stairs.** The boat deck overhangs the deckhouse's front, leaving no room for a flight on
+  the deck under it, so a steel stair climbs the hold's port side to a landing on the aft
+  coaming, and a long flight crosses the beam over the coaming to a landing at the starboard
+  walkway; Meshy's front railing is taken out there.
+- **Wheelhouse.** Meshy's doorway is a slot opening into the wall's cavity: a 1 m doorway is cut
+  through both skins forward of it, and the inside (smeared in Meshy's texture) is repainted
+  with the kit's paint and rust. The wheel and the telegraph are built here (`helm`).
+- **Colliders.** Floors run on under the walls round them (a floor's edge at a wall's face reads
+  to the walker as a ledge to drop off before the wall is met); WALL_ boxes round the hull with
+  a gap at the breach, the coaming, the railings and the wheelhouse.
+
+The loose gear comes from `models/wreck_props.py` (Hunyuan3D 2.1 image-to-3D on the DGX Spark,
+each from a reference picture; sources in `~/JScottGraves/meshy/shipwreck/props/`): a crate,
+a life ring, a toolbox, a windlass and a lantern, decimated and baked like the tower's props
+(the crate and toolbox shaded by angle before their bake); with the tower's drums.
+Hunyuan's textured export carries no normal map, so the normal is baked from its 40k mesh's
+shape. Its ship's wheel and binnacle came out unusable, which is why the wheel is built.
+
 ### Two Meshy models as one: the avgas station
 
 The fuel tank beside the hangar is Meshy's tank in its dike (625k triangles) and Meshy's

@@ -101,6 +101,37 @@ enum Snapshots {
     /// extinguisher cart by the floodlight; `cargo…` at the cargo yard the walker climbs;
     /// `control-tower…` at the control tower and inside it.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
+        airstripViews() + shipwreckViews()
+    }
+
+    /// Views of the beached shipwreck (models/shipwreck.py; u its x, the bow, v minus its y, the
+    /// breached starboard side), when the island has one: `shipwreck` up the beach from its
+    /// starboard quarter, the breach and the plate; `shipwreck-bow` from the sand off its bow;
+    /// `shipwreck-breach` at the foot of the plate, up it into the hold; and at eye height on
+    /// each level: `-hold` (forward, aft to the stair and the wheelhouse), `-stair` (the
+    /// flight across the beam from the landing on the coaming), `-walkway` (aft to the
+    /// wheelhouse door) and `-wheelhouse` (over the wheel out of its front windows).
+    static func shipwreckViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
+        guard let wreck = IslandSource.bundle()?.structures().first(where: { $0.kind == "shipwreck" }) else { return [] }
+        let radians = Double.pi / 180
+        func look(_ name: String, from: (x: Double, y: Double), at: (x: Double, y: Double), pitch: Double,
+                  floor: Double? = nil) -> (name: String, camera: GroundView.Camera, eye: Double?) {
+            let a = wreck.world(u: from.x, v: -from.y), b = wreck.world(u: at.x, v: -at.y)
+            return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                            pitch: pitch * radians), floor.map { $0 + 1.6 })
+        }
+        return [
+            look("shipwreck", from: (16, -30), at: (-2, 0), pitch: 6),
+            look("shipwreck-bow", from: (36, -12), at: (0, 0), pitch: 6),
+            look("shipwreck-breach", from: (0.2, -11.5), at: (0, -3), pitch: 8),
+            look("shipwreck-hold", from: (5.5, -1.5), at: (-6, 1.5), pitch: 2, floor: 1.57),
+            look("shipwreck-stair", from: (-7.2, 3.2), at: (-7.2, -3), pitch: 8, floor: 4.08),
+            look("shipwreck-walkway", from: (-7.4, -2.9), at: (-12.8, -2.6), pitch: 0, floor: 5.37),
+            look("shipwreck-wheelhouse", from: (-12.2, -1.0), at: (-8.8, 0.3), pitch: -4, floor: 5.37),
+        ]
+    }
+
+    static func airstripViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         // From the bundle even with `--structures off`, so the same spots can be compared.
         guard let s = IslandSource.bundle()?.structures().first(where: { $0.kind == "airstrip" }),
               let runway = s.zones.first(where: { $0.surface == .paved }) else { return [] }
