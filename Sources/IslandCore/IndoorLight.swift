@@ -612,7 +612,7 @@ public struct IndoorLights: Sendable {
 
     public var placed: [Placed] = []
     /// A bare bulb's intensity (renderer units: a floodlight's is 40, Floodlights.intensity).
-    public static let bulbIntensity: Float = 0.6
+    public static let bulbIntensity: Float = 0.25
 
     public init() {}
 

@@ -88,7 +88,7 @@ or a doorway if it should not be dark; walls should be closed solids (a probe in
 found by seeing the backs of its faces). `ISLAND_INDOOR=off` lights them as outdoors, to compare.
 Such a building's spot lights (LAMP_) don't join the island's few floodlights: their light,
 straight and bounced, is baked into the same probes (any number of them; the walker casts no
-shadow from them), switched by the photocell. A bare bulb (incandescent, intensity 0.6) unless
+shadow from them), switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
 the structure's "lamp" and "lampIntensity" properties say otherwise.
 
 **No z-fighting.** Two drawn surfaces in the same plane that overlap flicker (buildings are
