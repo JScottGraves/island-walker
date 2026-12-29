@@ -291,13 +291,16 @@ def furniture(kit, coll, lib):
     P("desk", -3.0, -1.9, t0, yaw=90)
     # Back room: the workbench along the back wall, a drum beside it, set askew.
     P("bench", -2.2, IN - 0.37, t0)
-    P("drum", 0.45, 3.15, t0, yaw=35)
+    P("drum", 0.6, 2.2, t0, yaw=35)
     # First floor: the radio bench under the back windows, a cabinet by the stairwell door.
     P("radio", -1.9, IN - 0.34, t1)
     P("cabinet", 0.7, 1.7, t1, yaw=-90)
     # Second floor: a cabinet against the west wall, another toppled on its back.
     P("cabinet", -IN + 0.36, -0.7, t2, yaw=90)
     P("cabinet", -1.95, 2.45, t2, yaw=80, tip=-90)
+    # The east room: a desk against the back wall, a cabinet by the front wall.
+    P("desk", -0.1, IN - 0.73, t2)
+    P("cabinet", -0.75, -IN + 0.36, t2, yaw=180)
     # The cab: console sections along the front, facing the room, and one on the west side.
     for x in (-3.0, -1.5, 0.0, 1.5, 3.0):
         P("console", x, -IN + 0.35, t3, yaw=180, size=(1.5, 0.7, 0.95))
