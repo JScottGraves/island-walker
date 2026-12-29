@@ -649,7 +649,7 @@ public struct IndoorLights: Sendable {
             let light: IndoorLight?
             if let done = baked[name] { light = done } else {
                 let start = DispatchTime.now().uptimeNanoseconds
-                light = IndoorLight(mesh: model.mesh, lamps: model.lamps.map(IndoorLight.Lamp.init))
+                light = IndoorLight(mesh: model.meshWithoutDoors, lamps: model.lamps.map(IndoorLight.Lamp.init))
                 baked[name] = light
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
                 print("indoor light: \(name), \(light?.cellCount ?? 0) probes, \(model.lamps.count) lamps in \(String(format: "%.2f", seconds)) s")

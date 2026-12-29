@@ -14,6 +14,8 @@ final class WalkerScene {
     let walls: [WallSegment]
     let boxes: [ColliderBox]
     let ramps: [Ramp]
+    /// The buildings' hinged doors, pushed open by the body (in BuildingRenderer's order).
+    var doors: Doors
     private(set) var trunks: [Trunk] = []
     private var trunksAround: SIMD2<Double>?
     /// Trunks are fetched this far round the body, again once it has moved `refetch` from there.
@@ -22,7 +24,7 @@ final class WalkerScene {
 
     init(renderer: TerrainRenderer, structures: [Structure]) {
         self.renderer = renderer
-        var walls: [WallSegment] = [], boxes: [ColliderBox] = [], ramps: [Ramp] = []
+        var walls: [WallSegment] = [], boxes: [ColliderBox] = [], ramps: [Ramp] = [], doors: [SwingingDoor] = []
         for s in structures {
             if let hangar = Hangar(s), s.properties["model"] == nil {
                 let top = s.elevation + hangar.eaves + hangar.rise
@@ -34,11 +36,21 @@ final class WalkerScene {
                 let found = WalkerWorld.colliders(of: model, at: s)
                 boxes += found.boxes
                 ramps += found.ramps
+                if s.properties["model"] != nil { doors += WalkerWorld.doors(of: model, at: s) }
             }
         }
         self.walls = walls
         self.boxes = boxes
         self.ramps = ramps
+        self.doors = Doors(doors)
+    }
+
+    /// Lets the body push the doors it walks into (before it moves), and hands the renderer
+    /// where they now stand.
+    func pushDoors(_ body: Body, dt: Double) {
+        guard !doors.doors.isEmpty else { return }
+        doors.update(footprint: body.footprint(), feet: body.position.z, dt: dt)
+        renderer.doorAngles = doors.angles
     }
 
     func ground(_ x: Double, _ y: Double) -> Double { renderer.groundHeight(x: x, y: y) }
@@ -52,7 +64,7 @@ final class WalkerScene {
         }
         let renderer = self.renderer
         return WalkerWorld(terrain: { renderer.groundHeight(x: $0, y: $1) }, seaLevel: Double(renderer.seaLevel),
-                           walls: walls, boxes: boxes, ramps: ramps, trunks: trunks)
+                           walls: walls, boxes: boxes + doors.boxes, ramps: ramps, trunks: trunks)
     }
 
     /// The renderer's pose for the body, stood still as modelled, as the camera leaves it.

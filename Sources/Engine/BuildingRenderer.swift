@@ -35,6 +35,19 @@ final class BuildingRenderer {
         var tracedIndices: [UInt32]
         /// The models with an inside, their light baked (IndoorLight).
         var indoor = IndoorLights()
+        /// The hinged doors, in the order WalkerScene finds them: each one's hinge (world xy)
+        /// and its vertices, which stand at the door's first angle (`open`).
+        var doors: [Door] = []
+        /// Two float4 a door vertex as it stands shut (world position with its door's index;
+        /// normal), and where each goes in `vertices`.
+        var doorRest: [SIMD4<Float>] = []
+        var doorTargets: [UInt32] = []
+    }
+
+    struct Door {
+        var hinge: SIMD2<Double>
+        var vertices: Range<Int>
+        var open: Float
     }
 
     let vertices: MTLBuffer
@@ -58,6 +71,17 @@ final class BuildingRenderer {
     private let accelVertices: MTLBuffer?
     /// The traced triangles' indices (Mesh.tracedIndices).
     private let accelIndices: MTLBuffer?
+    /// The hinged doors: where each vertex stands shut and goes (Mesh.doorRest, doorTargets),
+    /// the kernel that turns them, and the angles they were last turned to. With doors the
+    /// acceleration structure is refit (in place) when one moves, with `refitScratch`.
+    private let doors: [Mesh.Door]
+    private let doorRest: MTLBuffer?
+    private let doorTargets: MTLBuffer?
+    private let doorCount: Int
+    private let posePipeline: MTLComputePipelineState?
+    private var doorAngles: [Float]
+    private let accelDescriptor: MTLPrimitiveAccelerationStructureDescriptor?
+    private let refitScratch: MTLBuffer?
 
     /// World-space triangles of every building among `structures`, or nil when there are none.
     static func mesh(_ structures: [Structure]) -> Mesh? {
@@ -66,6 +90,7 @@ final class BuildingRenderer {
         // Each model's sets join the library once, however many structures stand from it.
         var setBase: [String: Int] = [:]
         var models: [(structure: Structure, model: StructureModel)] = []
+        var doors: [Door] = []
         for s in structures {
             let m: BuildingMesh
             var setOffset = 0
@@ -93,6 +118,11 @@ final class BuildingRenderer {
             }
             let axis = s.axis
             let base = UInt32(vertices.count)
+            for d in models.last.flatMap({ $0.structure.id == s.id ? $0.model.doors : nil }) ?? [] {
+                let h = s.world(u: d.hinge.x, v: d.hinge.y)
+                doors.append(Door(hinge: SIMD2(h.x, h.y), vertices: (Int(base) + d.vertices.lowerBound)..<(Int(base) + d.vertices.upperBound),
+                                  open: Float(d.open)))
+            }
             for v in m.vertices {
                 let u = Double(v.position.x), w = Double(v.position.y)
                 let p = s.world(u: u, v: w)
@@ -114,10 +144,34 @@ final class BuildingRenderer {
                 if v.traced { traced += tri }
             }
         }
+        // Each door's vertices as they stand shut (to turn from), then turned to where it stands at first.
+        var rest: [SIMD4<Float>] = [], targets: [UInt32] = []
+        for (n, d) in doors.enumerated() {
+            for k in d.vertices {
+                rest += [SIMD4(vertices[k].position.x, vertices[k].position.y, vertices[k].position.z, Float(n)),
+                         vertices[k].normal]
+                targets.append(UInt32(k))
+            }
+        }
+        for d in doors where d.open != 0 {
+            let c = Float(cos(Double(d.open))), sn = Float(sin(Double(d.open)))
+            for k in d.vertices {
+                var v = vertices[k]
+                let q = SIMD2(v.position.x, v.position.y) - SIMD2<Float>(d.hinge)
+                let r = SIMD2(c * q.x - sn * q.y, sn * q.x + c * q.y) + SIMD2<Float>(d.hinge)
+                v.position.x = r.x
+                v.position.y = r.y
+                let n = SIMD2(v.normal.x, v.normal.y)
+                v.normal.x = c * n.x - sn * n.y
+                v.normal.y = sn * n.x + c * n.y
+                vertices[k] = v
+            }
+        }
         return vertices.isEmpty ? nil : Mesh(vertices: vertices, indices: indices + masked, textures: library,
                                              maskedFrom: indices.count, tracedIndices: traced,
                                              // ISLAND_INDOOR=off: outdoor light indoors (to compare).
-                                             indoor: ProcessInfo.processInfo.environment["ISLAND_INDOOR"] == "off" ? IndoorLights() : IndoorLights(models))
+                                             indoor: ProcessInfo.processInfo.environment["ISLAND_INDOOR"] == "off" ? IndoorLights() : IndoorLights(models),
+                                             doors: doors, doorRest: rest, doorTargets: targets)
     }
 
     /// A paint colour as one float, 8 bits a channel (whole numbers below 2²⁴ are exact).
@@ -144,6 +198,19 @@ final class BuildingRenderer {
         indexCount = mesh.indices.count
         maskedFrom = mesh.maskedFrom
         indoor = mesh.indoor
+        doors = mesh.doors
+        doorAngles = mesh.doors.map(\.open)
+        doorCount = mesh.doorTargets.count
+        if mesh.doorTargets.isEmpty {
+            doorRest = nil
+            doorTargets = nil
+            posePipeline = nil
+        } else {
+            doorRest = device.makeBuffer(bytes: mesh.doorRest, length: mesh.doorRest.count * 16, options: .storageModeShared)
+            doorTargets = device.makeBuffer(bytes: mesh.doorTargets, length: mesh.doorTargets.count * 4, options: .storageModeShared)
+            guard let f = library.makeFunction(name: "poseDoors") else { throw RendererError.setup("poseDoors") }
+            posePipeline = try device.makeComputePipelineState(function: f)
+        }
         textures = try ModelTextures(device: device, queue: queue, library: mesh.textures)
 
         let desc = MTLRenderPipelineDescriptor()
@@ -187,16 +254,81 @@ final class BuildingRenderer {
                 throw RendererError.setup("building ray indices")
             }
             accelIndices = tb
-            accel = try TerrainRenderer.buildAccelerationStructure(device: device, queue: queue, vertices: lb, stride: 12,
-                                                                   indices: tb, triangles: mesh.tracedIndices.count / 3)
+            if mesh.doors.isEmpty {
+                accel = try TerrainRenderer.buildAccelerationStructure(device: device, queue: queue, vertices: lb, stride: 12,
+                                                                       indices: tb, triangles: mesh.tracedIndices.count / 3)
+                accelDescriptor = nil
+                refitScratch = nil
+            } else {
+                // Refit when a door turns: built for that, and not compacted.
+                let geometry = MTLAccelerationStructureTriangleGeometryDescriptor()
+                geometry.vertexBuffer = lb
+                geometry.vertexStride = 12
+                geometry.vertexFormat = .float3
+                geometry.indexBuffer = tb
+                geometry.indexType = .uint32
+                geometry.triangleCount = mesh.tracedIndices.count / 3
+                geometry.opaque = true
+                let desc = MTLPrimitiveAccelerationStructureDescriptor()
+                desc.geometryDescriptors = [geometry]
+                desc.usage = .refit
+                let sizes = device.accelerationStructureSizes(descriptor: desc)
+                guard let a = device.makeAccelerationStructure(size: sizes.accelerationStructureSize),
+                      let scratch = device.makeBuffer(length: sizes.buildScratchBufferSize, options: .storageModePrivate),
+                      let refit = device.makeBuffer(length: Swift.max(sizes.refitScratchBufferSize, 16), options: .storageModePrivate),
+                      let cmd = queue.makeCommandBuffer(), let enc = cmd.makeAccelerationStructureCommandEncoder()
+                else { throw RendererError.setup("building acceleration structure") }
+                enc.build(accelerationStructure: a, descriptor: desc, scratchBuffer: scratch, scratchBufferOffset: 0)
+                enc.endEncoding()
+                cmd.commit()
+                cmd.waitUntilCompleted()
+                accel = a
+                accelDescriptor = desc
+                refitScratch = refit
+            }
         } else {
             accelVertices = nil
             accelIndices = nil
             accel = nil
+            accelDescriptor = nil
+            refitScratch = nil
         }
     }
 
     var triangleCount: Int { indexCount / 3 }
+
+    /// Turns the doors to `angles` (radians from shut, counter-clockwise, in Mesh.doors' order:
+    /// WalkerScene's Doors.angles) in this frame's command buffer, before the prepass, and refits
+    /// the sun rays' acceleration structure; nothing when none has moved.
+    func updateDoors(_ cmd: MTLCommandBuffer, angles: [Float]) {
+        guard let posePipeline, let doorRest, let doorTargets, angles.count == doors.count, angles != doorAngles
+        else { return }
+        doorAngles = angles
+        var turns = zip(doors, angles).flatMap { d, a -> [Float] in
+            [Float(d.hinge.x), Float(d.hinge.y), cos(a), sin(a)]
+        }
+        var origin = SIMD4<Float>(accelOrigin, accel == nil ? 0 : 1)
+        var count = UInt32(doorCount)
+        guard let enc = cmd.makeComputeCommandEncoder() else { return }
+        enc.label = "doors"
+        enc.setComputePipelineState(posePipeline)
+        enc.setBuffer(vertices, offset: 0, index: 0)
+        enc.setBuffer(doorRest, offset: 0, index: 1)
+        enc.setBuffer(doorTargets, offset: 0, index: 2)
+        enc.setBytes(&turns, length: turns.count * 4, index: 3)
+        enc.setBuffer(accelVertices ?? vertices, offset: 0, index: 4)
+        enc.setBytes(&origin, length: 16, index: 5)
+        enc.setBytes(&count, length: 4, index: 6)
+        enc.dispatchThreads(MTLSize(width: doorCount, height: 1, depth: 1),
+                            threadsPerThreadgroup: MTLSize(width: Swift.min(doorCount, 64), height: 1, depth: 1))
+        enc.endEncoding()
+        if let accel, let accelDescriptor, let refitScratch, let build = cmd.makeAccelerationStructureCommandEncoder() {
+            build.label = "doors refit"
+            build.refit(sourceAccelerationStructure: accel, descriptor: accelDescriptor, destinationAccelerationStructure: nil,
+                        scratchBuffer: refitScratch, scratchBufferOffset: 0)
+            build.endEncoding()
+        }
+    }
 
     /// Where the sun rays' copy of the triangles is centred: the first building's centre, to
     /// the metre (the buildings stand together on the airfield).

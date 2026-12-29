@@ -24,6 +24,10 @@ import simd
 ///  * Spot lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights.
 ///  * Nodes named SUN_... (and everything under them) turn about their own origin, so their
 ///    front faces the equator whichever way the structure is turned: solar panels.
+///  * Nodes named DOOR_... are hinged doors (`doors`): one mesh each (leaf, handle and all),
+///    its origin on the hinge line, modelled shut. Custom properties (glTF extras) "swing"
+///    [from, to] give how far it turns each way (degrees, counter-clockwise seen from above
+///    in Blender; ±90 if not given) and "open" where it stands when the island loads.
 public struct StructureModel: Sendable {
     public var mesh: BuildingMesh
     /// The colliders: boxes in the structure's (u, v, up) frame. The walker stands on a low
@@ -90,6 +94,8 @@ public struct StructureModel: Sendable {
     }
     /// The model's spot lights, in the structure's frame.
     public var lamps: [Lamp] = []
+    /// The hinged doors (DOOR_ nodes), in the order read.
+    public var doors: [Door] = []
     /// Vertices under SUN_ nodes, and where each such node's origin stands (u, v).
     var sunParts: [(vertices: Range<Int>, pivot: SIMD2<Double>)] = []
     /// Every drawn node with a mesh, in the order read: its vertices, its origin (the joint a
@@ -157,6 +163,32 @@ public struct StructureModel: Sendable {
         public var vertices: Range<Int>
         public var pivot: SIMD3<Double>
         public var parent: String?
+    }
+
+    /// A hinged door: its triangles (`vertices` index `mesh.vertices`, modelled shut), its hinge
+    /// (a vertical line through (u, v)), how far it swings each way and where it stands at
+    /// first (radians, counter-clockwise seen from above).
+    public struct Door: Sendable, Equatable {
+        public var name: String
+        public var vertices: Range<Int>
+        public var hinge: SIMD2<Double>
+        public var swing: ClosedRange<Double>
+        public var open: Double
+    }
+
+    /// Whether mesh vertex `i` belongs to a door (drawn and traced where it swings to, so
+    /// left out of what stands still: the indoor light's bake).
+    public func isDoor(vertex i: Int) -> Bool { doors.contains { $0.vertices.contains(i) } }
+
+    /// The mesh without its doors (the bake sees the doorways open).
+    public var meshWithoutDoors: BuildingMesh {
+        guard !doors.isEmpty else { return mesh }
+        var m = mesh
+        m.indices = []
+        for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) where !isDoor(vertex: Int(mesh.indices[t])) {
+            m.indices += mesh.indices[t..<(t + 3)]
+        }
+        return m
     }
 
     /// A spot light: where it is and where it points (unit length) in the structure's frame
@@ -496,6 +528,14 @@ public struct StructureModel: Sendable {
             var colliderPoints: [SIMD3<Double>] = []
             defer {
                 if let pivot, mesh.vertices.count > firstVertex { sunParts.append((firstVertex..<mesh.vertices.count, pivot)) }
+                if (node.name ?? "").hasPrefix("DOOR_"), mesh.vertices.count > firstVertex {
+                    let o = Self.toStructure(SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z))
+                    let swing = node.extras?.swing.flatMap { $0.count == 2 ? $0 : nil } ?? [-90, 90]
+                    let degrees = Double.pi / 180
+                    doors.append(Door(name: node.name!, vertices: firstVertex..<mesh.vertices.count, hinge: SIMD2(o.x, o.y),
+                                      swing: Swift.min(swing[0], swing[1]) * degrees...Swift.max(swing[0], swing[1]) * degrees,
+                                      open: (node.extras?.open ?? 0) * degrees))
+                }
                 if !collider, mesh.vertices.count > firstVertex {
                     let o = transform * SIMD4(0, 0, 0, 1)
                     parts.append(Part(name: node.name ?? "part \(n)", vertices: firstVertex..<mesh.vertices.count,
@@ -691,6 +731,9 @@ struct GLTF: Decodable {
         var children: [Int]?
         var matrix: [Double]?
         var extensions: NodeExtensions?
+        /// Blender's custom properties: a door's swing and where it stands open.
+        struct Extras: Decodable { var swing: [Double]?; var open: Double? }
+        var extras: Extras?
         var translation: [Double]?
         var rotation: [Double]?
         var scale: [Double]?

@@ -433,6 +433,8 @@ final class Coordinator: NSObject, MTKViewDelegate {
         }
         walker = w
         guard var b = body, let scene else { return }
+        // Doors give way to the body before it moves.
+        scene.pushDoors(b, dt: dt)
         let world = scene.world(near: b.position.x, b.position.y)
         // Keys move relative to the camera's heading (the one free look froze while it holds).
         let steer = camera.steeringYaw

@@ -331,3 +331,53 @@ def debris(kit, coll, x0, x1, y0, y1, z, count, seed, mat=None, largest=0.25):
             dx, dy = v.co.x - cx, v.co.y - cy
             v.co.x, v.co.y = cx + dx * ca - dy * sa, cy + dx * sa + dy * ca
             v.co.z += tip * dx
+
+
+def door(kit, coll, name, axis, at, hinge, far, z0, swing=(-90, 90), opened=0.0, mat=None):
+    """A hinged steel door (DOOR_name): a leaf in the plane of the wall at `at` (along x for
+    axis "x"), from `hinge` to `far` along the wall, standing on z0 + 1 cm under the frame's
+    head; its origin on the hinge line, so the engine turns it there (StructureModel.Door).
+    Custom properties: how far it swings each way and where it stands open (degrees,
+    counter-clockwise seen from above). One mesh: leaf, a kick plate, three hinge knuckles and
+    a lever handle each side."""
+    import bmesh
+    from avgas_tank import obj_from_bmesh
+    mat = mat or kit.M["door"]
+    length = abs(far - hinge)
+    s = 1.0 if far > hinge else -1.0
+    half_t = 0.0225
+    top = DOOR_H - 0.07
+    bm = bmesh.new()
+
+    def piece(a0, a1, c0, c1, h0, h1):
+        # a along the leaf from the hinge, c across the wall, h up from z0; to Blender axes
+        # about the origin (the hinge at z0).
+        r = bmesh.ops.create_cube(bm, size=1.0)
+        for v in r["verts"]:
+            a = a0 if v.co.x < 0 else a1
+            c = c0 if v.co.y < 0 else c1
+            h = h0 if v.co.z < 0 else h1
+            if axis == "x":
+                v.co.x, v.co.y = s * a, c
+            else:
+                v.co.x, v.co.y = c, s * a
+            v.co.z = h
+
+    piece(0.0, length, -half_t, half_t, 0.01, top)                       # the leaf
+    # Kick plates on both faces, sunk a millimetre into the leaf (no faces shared with it).
+    piece(0.05, length - 0.05, -half_t - 0.004, -half_t + 0.001, 0.04, 0.30)
+    piece(0.05, length - 0.05, half_t - 0.001, half_t + 0.004, 0.04, 0.30)
+    for h in (0.25, 1.05, top - 0.3):                                     # hinge knuckles
+        piece(-0.012, 0.012, -0.012, 0.012, h, h + 0.12)
+    for side in (-1, 1):                                                  # lever handles
+        # A stem out of the leaf and a grip back towards the hinge, overlapping without a
+        # shared face.
+        c0, c1 = (half_t - 0.002, half_t + 0.06) if side > 0 else (-half_t - 0.06, -half_t + 0.002)
+        piece(length - 0.09, length - 0.07, c0, c1, 1.0, 1.03)
+        e0, e1 = (half_t + 0.045, half_t + 0.065) if side > 0 else (-half_t - 0.065, -half_t - 0.045)
+        piece(length - 0.22, length - 0.075, e0, e1, 0.995, 1.035)
+    ob = obj_from_bmesh(f"DOOR_{name}", bm, [mat], coll)
+    ob.location = (hinge, at, z0) if axis == "x" else (at, hinge, z0)
+    ob["swing"] = [float(swing[0]), float(swing[1])]
+    ob["open"] = float(opened)
+    return ob

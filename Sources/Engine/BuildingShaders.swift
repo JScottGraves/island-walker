@@ -11,6 +11,33 @@ struct BuildingVertex {
     float4 surface;     // textured: glTF texture coordinates, texture set (−1: none); spare
 };
 
+// The doors swung to this frame's angles (BuildingRenderer.updateDoors): each door vertex
+// from where it stands shut (`rest`: world position and normal, its door's index in the
+// position's w), turned about its door's hinge, into the drawn vertices and the sun rays'
+// copy (relative to `origin`, refit after).
+struct DoorTurn { float2 hinge; float2 cosSin; };
+kernel void poseDoors(device BuildingVertex *vertices [[buffer(0)]],
+                      const device float4 *rest [[buffer(1)]],
+                      const device uint *target [[buffer(2)]],
+                      constant DoorTurn *doors [[buffer(3)]],
+                      device float *traced [[buffer(4)]],
+                      constant float4 &origin [[buffer(5)]],
+                      constant uint &count [[buffer(6)]],
+                      uint i [[thread_position_in_grid]]) {
+    if (i >= count) return;
+    float4 p = rest[2u * i], n = rest[2u * i + 1u];
+    DoorTurn d = doors[uint(p.w)];
+    float2x2 turn = float2x2(float2(d.cosSin.x, d.cosSin.y), float2(-d.cosSin.y, d.cosSin.x));
+    float2 xy = d.hinge + turn * (p.xy - d.hinge);
+    uint k = target[i];
+    vertices[k].position.xy = xy;
+    vertices[k].normal.xy = turn * n.xy;
+    if (origin.w > 0.0) {
+        traced[3u * k] = xy.x - origin.x;
+        traced[3u * k + 1u] = xy.y - origin.y;
+    }
+}
+
 struct BuildingOut {
     float4 position [[position]];
     float3 world;
