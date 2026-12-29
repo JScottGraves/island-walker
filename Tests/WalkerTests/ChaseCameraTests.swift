@@ -89,6 +89,39 @@ final class ChaseCameraTests: XCTestCase {
         }
     }
 
+    func testGoesFirstPersonWhereCrampedAndBackOut() {
+        // Indoors, a wall 0.8 m behind the body: no room to stand back, so first person on its own.
+        let wall = ColliderBox(centre: SIMD2(0, -0.9), axis: SIMD2(1, 0), half: SIMD2(4, 0.1), bottom: 0, top: 3, wall: true)
+        let ceiling = ColliderBox(centre: SIMD2(0, 0), axis: SIMD2(1, 0), half: SIMD2(4, 4), bottom: 2.8, top: 3.0)
+        let tight = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall, ceiling])
+        var camera = ChaseCamera(yaw: 0, pitch: -0.2)
+        let view = settle(&camera, Body(x: 0, y: 0, world: tight), tight)
+        XCTAssertTrue(camera.cramped)
+        XCTAssertEqual(view.bodyOpacity, 0)
+        // In the open again: back out behind the body, drawn solid.
+        let open = settle(&camera, Body(x: 0, y: 0, world: Self.flat), Self.flat)
+        XCTAssertFalse(camera.cramped)
+        XCTAssertEqual(open.bodyOpacity, 1)
+        XCTAssertGreaterThan(open.distance, 3)
+        // Outdoors by the same wall: third person, pulled in.
+        let outside = WalkerWorld(terrain: { _, _ in 0 }, boxes: [wall])
+        var c2 = ChaseCamera(yaw: 0, pitch: -0.2)
+        _ = settle(&c2, Body(x: 0, y: 0, world: outside), outside)
+        XCTAssertFalse(c2.cramped)
+        // V's first person isn't left by the room coming back.
+        camera.firstPerson = true
+        XCTAssertEqual(settle(&camera, Body(x: 0, y: 0, world: Self.flat), Self.flat).bodyOpacity, 0)
+    }
+
+    func testStandsCloserUnderACeiling() {
+        let ceiling = ColliderBox(centre: SIMD2(0, 0), axis: SIMD2(1, 0), half: SIMD2(20, 20), bottom: 2.8, top: 3.0)
+        let hall = WalkerWorld(terrain: { _, _ in 0 }, boxes: [ceiling])
+        var camera = ChaseCamera(yaw: 0, pitch: 0)
+        let view = settle(&camera, Body(x: 0, y: 0, world: hall), hall)
+        XCTAssertEqual(view.distance, ChaseCamera.indoorDistance, accuracy: 0.05)
+        XCTAssertFalse(camera.cramped)
+    }
+
     /// Whether the sight line from a to b passes through box.
     static func hidden(by box: ColliderBox, from a: SIMD3<Double>, to b: SIMD3<Double>) -> Bool {
         (0...200).contains { k in

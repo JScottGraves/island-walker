@@ -28,14 +28,25 @@ enum ThirdPerson {
 
     /// The body on the ground at the view's camera facing its yaw, and the camera behind it
     /// after it has settled: the eye, where it looks and the body's pose.
-    static func shot(_ c: GroundView.Camera, scene: WalkerScene)
+    /// Views that start the body on an upper floor of a building: its height over the ground (m).
+    static var floors: [String: Double] = [:]
+
+    static func shot(_ c: GroundView.Camera, scene: WalkerScene, floor: Double? = nil)
         -> (eye: SIMD3<Double>, forward: SIMD3<Float>, pose: WalkerBodyPose, body: Body, camera: ChaseCamera) {
         let world = scene.world(near: c.x, c.y)
         var body = Body(x: c.x, y: c.y, world: world)
+        // On the floor nearest that height (a catwalk, a building's upper floor).
+        if let floor {
+            let want = world.terrain(c.x, c.y) + floor
+            if let top = world.boxes.filter({ !$0.wall && $0.contains(c.x, c.y) && abs($0.top - want) < 1.5 })
+                .min(by: { abs($0.top - want) < abs($1.top - want) })?.top {
+                body.position.z = top
+            }
+        }
         // On top of a collider when the view stands inside one standing on the ground
         // (`tp-climb-down`): not on a building's walls or its upper floors over the ground floor.
         let feet = body.position.z
-        if let top = world.boxes.filter({ !$0.wall && $0.bottom <= feet + 0.3 && $0.contains(c.x, c.y) }).map(\.top).max(),
+        if floor == nil, let top = world.boxes.filter({ !$0.wall && $0.bottom <= feet + 0.3 && $0.contains(c.x, c.y) }).map(\.top).max(),
            top > body.position.z {
             body.position.z = top
         }
@@ -306,12 +317,20 @@ enum ThirdPerson {
                     cam("tp-climb-across", crate.centre.x, crate.centre.y, yaw: atan2(toward.x, toward.y), pitch: -0.1)
                 }
             }
-            // The control tower: `tp-tower` 4 m out from its front door, walking in at it;
+            // The control tower (u, v: Blender's x and -y): `tp-tower` 4 m out from its front door, walking in at it;
             // `tp-tower-stairs` at the foot of the first flight, up it.
             if let s = structures.first(where: { $0.kind == "control-tower" }) {
                 for (name, from, at) in [("tp-tower", (-1.6, 8.0), (-1.6, 0.0)), ("tp-tower-stairs", (3.1, 3.2), (3.1, 0.0))] {
                     let a = s.world(u: from.0, v: from.1), b = s.world(u: at.0, v: at.1)
                     cam(name, a.x, a.y, yaw: atan2(b.x - a.x, b.y - a.y), pitch: 0)
+                }
+                // Up top: `tp-tower-catwalk` on the catwalk's west side walking along it under
+                // the roof's eaves; `tp-tower-cab` in the cab walking to its catwalk door.
+                for (name, from, at, floor) in [("tp-tower-catwalk", (-4.6, -3.0), (-4.6, 3.0), 10.0),
+                                                ("tp-tower-cab", (1.5, 0.0), (-3.0, 0.0), 10.0)] {
+                    let a = s.world(u: from.0, v: from.1), b = s.world(u: at.0, v: at.1)
+                    cam(name, a.x, a.y, yaw: atan2(b.x - a.x, b.y - a.y), pitch: 0)
+                    floors[name] = floor
                 }
             }
             // The pilot shack's roof: `tp-climb-shack` 2.5 m out from its back wall (the low

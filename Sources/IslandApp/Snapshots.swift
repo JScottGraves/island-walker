@@ -405,7 +405,7 @@ enum Snapshots {
                 renderer.rig = nil
                 if let scene {
                     // The body on the ground at the camera, the chase camera behind it.
-                    let shot = ThirdPerson.shot(c, scene: scene)
+                    let shot = ThirdPerson.shot(c, scene: scene, floor: ThirdPerson.floors[view.name])
                     c.x = shot.eye.x
                     c.y = shot.eye.y
                     c.z = shot.eye.z

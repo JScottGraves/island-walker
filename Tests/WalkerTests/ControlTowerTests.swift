@@ -84,7 +84,8 @@ final class ControlTowerTests: XCTestCase {
         b.heading = 0
         var camera = ChaseCamera(yaw: 0, pitch: -0.25)
         var last: SIMD3<Double>?
-        var frame = 0, jumps = 0, worst = 0.0, inside = 0
+        var frame = 0, jumps = 0, worst = 0.0, inside = 0, ghost = 0, cramped = 0, switches = 0
+        var wasCramped = false
         for p in route {
             var t = 0
             while hypot(p.0 - b.position.x, p.1 - b.position.y) > 0.25 && t < 60 * 20 {
@@ -95,7 +96,12 @@ final class ControlTowerTests: XCTestCase {
                 let behind = ChaseCamera.wrapped(b.heading - camera.yaw)
                 camera.look(yaw: Swift.max(-0.03, Swift.min(0.03, behind * 0.05)), pitch: 0)
                 let view = camera.update(body: b, world: w, running: false, dt: 1 / 60)
-                if !camera.clear(view.eye, world: w, clearance: 0.46) { inside += 1 }
+                // (In first person the eye is in the head, as with V.)
+                if !camera.cramped && !camera.clear(view.eye, world: w, clearance: 0.46) { inside += 1 }
+                // The body see-through: neither drawn nor gone (first person).
+                if view.bodyOpacity > 0.02 && view.bodyOpacity < 0.95 { ghost += 1 }
+                if camera.cramped { cramped += 1 }
+                if camera.cramped != wasCramped { switches += 1; wasCramped = camera.cramped }
                 if let l = last {
                     // How far the eye moved beyond the body's own step.
                     let jump = simd_length((view.eye - l) - (b.position - before))
@@ -107,12 +113,54 @@ final class ControlTowerTests: XCTestCase {
                 t += 1
             }
         }
-        print(String(format: "camera up the tower: %d frames, %d jumps over 25 cm, worst %.3f m, %d inside", frame, jumps, worst, inside))
+        print(String(format: "camera up the tower: %d frames, %d jumps over 25 cm, worst %.3f m, %d inside, %d see-through, %d first person, %d switches",
+                     frame, jumps, worst, inside, ghost, cramped, switches))
         XCTAssertEqual(inside, 0)
-        // A few small snaps are left where a flight's foot turns in the narrow stairwell (the
-        // camera then right at the pivot); everywhere else it eases (76 before, 5 now).
-        XCTAssertLessThanOrEqual(jumps, 8)
-        XCTAssertLessThan(worst, 0.6)
+        // Never 25 cm in a frame beyond the body's own step (76 such frames before this
+        // camera, worst 3 m).
+        XCTAssertLessThanOrEqual(jumps, 2)
+        XCTAssertLessThan(worst, 0.3)
+        // See-through only while it blends into or out of first person.
+        XCTAssertLessThan(ghost, frame / 8)
+        XCTAssertGreaterThan(cramped, 0)
+        // Into and out of first person only where the way changes (doorways, flights), not
+        // flickering back and forth.
+        XCTAssertLessThan(switches, 24)
+    }
+
+    /// Round the catwalk (1.1 m between the cab and the railing, under the roof's eaves): third
+    /// person all the way, out over the railing, never flicking into first person.
+    func testTheCameraStaysThirdPersonOnTheCatwalk() throws {
+        let w = try Self.world()
+        let loop: [(Double, Double)] = [(-4.6, 4.6), (4.6, 4.6), (4.6, -4.6), (-4.6, -4.6), (-4.6, 4.6)]
+        var b = Body(x: -4.6, y: -4.6, world: w)
+        b.position.z = 9.15
+        var camera = ChaseCamera(yaw: 0, pitch: -0.25)
+        var frames = 0, firstPerson = 0, ghost = 0, inside = 0
+        for p in loop {
+            var t = 0
+            while hypot(p.0 - b.position.x, p.1 - b.position.y) > 0.25 && t < 60 * 20 {
+                // As a player does: the mouse turns the view towards where it's going (up to
+                // 3 rad/s) and W walks the way the view faces.
+                let d = SIMD2(p.0 - b.position.x, p.1 - b.position.y)
+                let towards = ChaseCamera.wrapped(atan2(d.x, d.y) - camera.yaw)
+                camera.look(yaw: Swift.max(-0.05, Swift.min(0.05, towards)), pitch: 0)
+                let move = abs(towards) < 0.3 ? SIMD2(sin(camera.yaw), cos(camera.yaw)) : SIMD2<Double>(0, 0)
+                b.update(move: move, running: false, faceTravel: true, yaw: camera.yaw, dt: 1 / 60, world: w)
+                let view = camera.update(body: b, world: w, running: false, dt: 1 / 60)
+                if camera.cramped { firstPerson += 1 }
+                if view.bodyOpacity > 0.02 && view.bodyOpacity < 0.95 { ghost += 1 }
+                if !camera.cramped && !camera.clear(view.eye, world: w, clearance: 0.46) { inside += 1 }
+                frames += 1
+                t += 1
+            }
+            XCTAssertEqual(b.position.z, 9.15, accuracy: 0.05)
+        }
+        print("catwalk: \(frames) frames, \(firstPerson) first person, \(ghost) see-through, \(inside) inside")
+        XCTAssertEqual(inside, 0)
+        // Outdoors: never first person on its own; see-through only where a corner pulls it in.
+        XCTAssertEqual(firstPerson, 0)
+        XCTAssertLessThan(ghost, frames / 8)
     }
 
     /// Pushed at the railings, the cab's windows and the stairwell's holes from every floor:
