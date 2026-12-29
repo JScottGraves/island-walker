@@ -37,6 +37,9 @@ import Walker
 // `--parallax off` draws the ground textures, the near trunks' bark and the block walls' joints flat; P toggles that live (ISLAND_PARALLAX
 // and ISLAND_BARK_PARALLAX tune them). `--bark-parallax off` flattens only the bark.
 // R puts the body on the airstrip, on the centreline short of the runway looking down it (on foot).
+// L opens the landmark selector: every structure the site planner placed (the airstrip, apron,
+// hangar, control tower, cargo yard, shipwreck…, read from the bundle's structures.json), each
+// a teleport on foot; arrows and Return or 1–9 pick one, Esc or L closes it.
 // `--view airstrip` (or `--camera airstrip`) starts at the runway's threshold looking down it; `--structures off`
 // draws the island as if it had none (its heights stay graded), `--models off` without the Blender models they name; `--lamps off|hps|lps` keeps the
 // apron floodlight dark or swaps its sodium lamps (high or low pressure); `--upkeep 1` keeps structures whose bundle doesn't say
@@ -61,14 +64,28 @@ struct IslandApp: App {
 
     var body: some Scene {
         WindowGroup("Island Walker") {
-            TerrainView()
+            GameView()
                 .frame(minWidth: 960, minHeight: 600)
         }
     }
 }
 
+/// The island with the landmark selector (L) over it.
+struct GameView: View {
+    @StateObject private var picker = LandmarkPicker()
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            TerrainView(picker: picker)
+            LandmarkMenu(picker: picker)
+        }
+    }
+}
+
 struct TerrainView: NSViewRepresentable {
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    let picker: LandmarkPicker
+
+    func makeCoordinator() -> Coordinator { Coordinator(picker: picker) }
 
     func makeNSView(context: Context) -> InputMTKView {
         let view = InputMTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
@@ -95,6 +112,9 @@ final class InputMTKView: MTKView {
     private(set) var captured = false
     /// The left button held while captured: free look (the first click after Esc only captures).
     private(set) var leftDown = false
+    /// Sees key and mouse-down events first (the landmark selector while it is open); true
+    /// takes the event.
+    var intercept: ((NSEvent) -> Bool)?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -130,12 +150,14 @@ final class InputMTKView: MTKView {
         }
     }
     override func keyDown(with event: NSEvent) {
+        if intercept?(event) == true { return }
         if event.keyCode == 53 { release(); return }  // Esc
         keys.insert(event.keyCode)
     }
     override func keyUp(with event: NSEvent) { keys.remove(event.keyCode) }
     override func flagsChanged(with event: NSEvent) { shift = event.modifierFlags.contains(.shift) }
     override func mouseDown(with event: NSEvent) {
+        if intercept?(event) == true { return }
         if captured { leftDown = true } else { capture() }
     }
     override func mouseUp(with event: NSEvent) { leftDown = false }
@@ -177,6 +199,10 @@ final class Coordinator: NSObject, MTKViewDelegate {
     var rWasDown = false
     /// Where R puts the walker: the `airstrip` snapshot view, read from the bundle once.
     lazy var airstripView = Snapshots.structureViews().first { $0.name == "airstrip" }
+    /// The landmark selector (L) and the island's landmarks, read from the bundle once.
+    let picker: LandmarkPicker
+    lazy var landmarks = Landmarks.list(IslandSource.structures())
+    weak var inputView: InputMTKView?
     var savedParallax: Float = 1
     /// Local solar time of day and day of year; the sun follows them.
     var hour = 9.5
@@ -195,6 +221,18 @@ final class Coordinator: NSObject, MTKViewDelegate {
     let kF: UInt16 = 3, kSpace: UInt16 = 49, kC: UInt16 = 8
     let kP: UInt16 = 35, kR: UInt16 = 15, kV: UInt16 = 9, kG: UInt16 = 5
     let kT: UInt16 = 17, kLeftBracket: UInt16 = 33, kRightBracket: UInt16 = 30, kQ: UInt16 = 12
+    let kL: UInt16 = 37
+
+    init(picker: LandmarkPicker) {
+        self.picker = picker
+        super.init()
+        picker.onPick = { [weak self] i in self?.go(toLandmark: i) }
+        picker.onClose = { [weak self] in
+            guard let view = self?.inputView else { return }
+            view.window?.makeFirstResponder(view)
+            view.capture()
+        }
+    }
 
     /// The stance for the debug overlay.
     static func describe(_ s: Body.Stance) -> String {
@@ -208,6 +246,25 @@ final class Coordinator: NSObject, MTKViewDelegate {
 
     func attach(_ view: InputMTKView) {
         view.delegate = self
+        inputView = view
+        view.intercept = { [weak self, weak view] event in
+            guard let self, let view else { return false }
+            if self.picker.open {
+                if event.type == .keyDown {
+                    self.picker.handle(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers)
+                } else {
+                    // A click beside the menu closes it.
+                    self.picker.close()
+                }
+                return true
+            }
+            guard event.type == .keyDown, event.keyCode == self.kL, !event.isARepeat else { return false }
+            // L: the selector; the walker stops and the mouse is let go to click in it.
+            view.keys.removeAll()
+            view.release()
+            self.picker.show(self.landmarks.map(\.name))
+            return true
+        }
         guard let device = view.device else { return }
         let (tiles, clouds) = IslandSource.terrain()
         let requested: TerrainRenderer.Shadows = Snapshots.option("--shadows") == "horizon" ? .horizonMap : .rayTraced
@@ -284,6 +341,42 @@ final class Coordinator: NSObject, MTKViewDelegate {
         renderer?.groundHeight(x: x, y: y) ?? 0
     }
 
+    /// Puts the walker on foot at (x, y) facing yaw, wherever it was (flying included).
+    func teleport(x: Double, y: Double, yaw: Double, pitch: Double) {
+        renderer?.prepareGround(x: x, y: y)
+        var moved = Walker(x: x, y: y, ground: ground)
+        moved.yaw = yaw
+        moved.pitch = pitch
+        walker = moved
+        flying = false
+        place(x: x, y: y, yaw: yaw, pitch: pitch)
+    }
+
+    /// Snapshot views made by hand for a kind of structure, where the selector lands rather
+    /// than the generic approach (the kind's own name unless listed here).
+    static let landmarkViews = ["apron": "airstrip-apron"]
+
+    /// Teleports to the selector's row `i`: the kind's hand-made snapshot view at ground level
+    /// when there is one (for the first of the kind, the one it was made for), otherwise
+    /// a few metres outside it facing it (or in the middle of open ground).
+    func go(toLandmark i: Int) {
+        guard landmarks.indices.contains(i) else { return }
+        let landmark = landmarks[i]
+        let structures = IslandSource.structures()
+        let first = structures.first { $0.kind == landmark.kind }?.id
+        let viewName = Self.landmarkViews[landmark.kind] ?? landmark.kind
+        if landmark.members.first == first,
+           let view = Snapshots.structureViews().first(where: { $0.name == viewName && $0.eye == nil }) {
+            teleport(x: view.camera.x, y: view.camera.y, yaw: view.camera.yaw, pitch: view.camera.pitch)
+        } else {
+            let spot = Landmarks.approach(to: landmark, among: structures, ground: { [weak self] x, y in
+                self?.renderer?.groundHeight(x: x, y: y) ?? 0
+            })
+            teleport(x: spot.x, y: spot.y, yaw: spot.yaw, pitch: 0.05)
+        }
+        print("teleported to \(landmark.name)")
+    }
+
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         guard frameLog else { return }
@@ -351,13 +444,8 @@ final class Coordinator: NSObject, MTKViewDelegate {
         let rDown = view.keys.contains(kR)
         if rDown && !rWasDown {
             if let spot = airstripView {
-                renderer.prepareGround(x: spot.camera.x, y: spot.camera.y)
-                var moved = Walker(x: spot.camera.x, y: spot.camera.y, ground: ground)
-                moved.yaw = spot.camera.yaw
-                moved.pitch = spot.camera.pitch
-                w = moved
-                flying = false
-                place(x: spot.camera.x, y: spot.camera.y, yaw: spot.camera.yaw, pitch: spot.camera.pitch)
+                teleport(x: spot.camera.x, y: spot.camera.y, yaw: spot.camera.yaw, pitch: spot.camera.pitch)
+                if let moved = walker { w = moved }
             } else {
                 print("this island has no airstrip")
             }
