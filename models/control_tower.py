@@ -273,48 +273,44 @@ DOORS = [
 ]
 
 
-def doors(kit, coll):
-    """The doors still on their hinges (kit.door): stiff, left where the walker pushes them."""
+def doors(kit, coll, lib):
+    """The doors still on their hinges (kit.door, Meshy's leaf): stiff, left where the walker
+    pushes them."""
     for name, axis, at, hinge, far, z0, swing, opened in DOORS:
-        K.door(kit, coll, name, axis, at, hinge, far, z0, swing=swing, opened=opened)
+        K.door(kit, coll, name, axis, at, hinge, far, z0, swing=swing, opened=opened, model=lib["door"])
 
 
-def furniture(kit, coll):
-    """What's left: a steel desk in the front office, a workbench in the back room, the radio
-    bench on the first floor, filing cabinets, the cab's console along its front. Low enough
-    to hop onto (COL_ boxes); scattered rubble."""
-    M = kit.M
+def furniture(kit, coll, lib):
+    """What's left (Meshy props, models/tower_props.py): a steel desk and chair in the front
+    office, a workbench and a drum in the back room, the radio bench on the first floor,
+    filing cabinets (one toppled), the cab's console along its front. Low enough to hop onto
+    (COL_ boxes round them); heaps of rubble and scattered chunks."""
     t0, t1, t2, t3 = TOPS
-
-    def piece(name, x0, x1, y0, y1, z0, z1, mat, collide=True):
-        box(name, x0, x1, y0, y1, z0, z1, mat, coll)
-        if collide:
-            kit.collider("COL", x0, x1, y0, y1, z0, z1)
-
-    # Front office: a steel desk against the west wall, its top on legs.
-    piece("desk_top", -3.7, -2.9, -2.6, -1.2, t0 + 0.72, t0 + 0.76, M["grey"])
-    for x in (-3.65, -2.95):
-        for y in (-2.55, -1.25):
-            box(kit.unique("desk_leg"), x - 0.02, x + 0.02, y - 0.02, y + 0.02, t0, t0 + 0.72, M["grey"], coll)
-    # Back room: a workbench along the back wall and a drum.
-    piece("workbench", -3.4, -0.6, 3.0, 3.7, t0, t0 + 0.85, M["steel"])
-    piece("drum", 0.2, 0.75, 2.9, 3.45, t0, t0 + 0.88, M["steel"])
+    P = lambda *a, **k: K.place(kit, coll, lib, *a, **k)  # noqa: E731
+    # Front office: the desk against the west wall, its chair towards the room.
+    P("desk", -3.0, -1.9, t0, yaw=90)
+    # Back room: the workbench along the back wall, a drum beside it, set askew.
+    P("bench", -2.2, IN - 0.37, t0)
+    P("drum", 0.45, 3.15, t0, yaw=35)
     # First floor: the radio bench under the back windows, a cabinet by the stairwell door.
-    piece("radio_bench", -3.6, -0.2, 3.0, 3.7, t1, t1 + 0.78, M["grey"])
-    piece("radio_rack", -3.3, -2.5, 3.2, 3.7, t1 + 0.78, t1 + 1.45, M["grey"], collide=False)
-    piece("cabinet1", 0.3, 0.95, 1.4, 2.0, t1, t1 + 1.3, M["grey"])
-    # Second floor: filing cabinets, one toppled.
-    piece("cabinet2", -3.7, -3.2, -1.0, -0.4, t2, t2 + 1.3, M["grey"])
-    piece("cabinet3", -2.6, -1.3, 2.3, 2.8, t2, t2 + 0.5, M["grey"])
-    # The cab: a console along the front and round the corners.
-    piece("console_front", -IN, IN, -IN, -IN + 0.7, t3, t3 + 0.9, M["grey"])
-    piece("console_west", -IN, -IN + 0.7, -IN + 0.7, -1.2, t3, t3 + 0.9, M["grey"])
-    piece("console_east", IN - 0.7, IN, -IN + 0.7, -2.6, t3, t3 + 0.9, M["grey"])
-    # Rubble.
+    P("radio", -1.9, IN - 0.34, t1)
+    P("cabinet", 0.7, 1.7, t1, yaw=-90)
+    # Second floor: a cabinet against the west wall, another toppled on its back.
+    P("cabinet", -IN + 0.36, -0.7, t2, yaw=90)
+    P("cabinet", -1.95, 2.45, t2, yaw=80, tip=-90)
+    # The cab: console sections along the front, facing the room, and one on the west side.
+    for x in (-3.0, -1.5, 0.0, 1.5, 3.0):
+        P("console", x, -IN + 0.35, t3, yaw=180, size=(1.5, 0.7, 0.95))
+    P("console", -IN + 0.35, -2.2, t3, yaw=90, size=(1.4, 0.7, 0.95))
+    # Rubble: a heap or two on each floor, each turned and sized its own way, and chunks.
+    for k, (x, y, z, yaw, w, h) in enumerate([(-0.4, -2.9, t0, 20, 1.3, 0.2), (-0.8, 1.4, t0, 130, 1.0, 0.16),
+                                              (-2.6, 0.4, t1, 250, 1.5, 0.24), (0.1, -2.4, t2, 75, 1.2, 0.2),
+                                              (-2.8, -2.6, t2, 310, 0.9, 0.15), (1.8, 1.6, t3, 190, 1.1, 0.18)]):
+        P("rubble", x, y, z, yaw=yaw, size=(w, w * 0.9, h), collide=False)
     for k, (x0, x1, y0, y1, z) in enumerate([(-3.6, 0.9, -3.6, 0.4, t0), (-3.6, 0.9, 0.6, 3.6, t0),
                                             (-3.6, 0.9, -3.6, 3.6, t1), (-3.6, 0.9, -3.6, 3.6, t2),
                                             (-3.0, 3.0, -2.5, 3.5, t3), (EAST[0], EAST[1], -3.6, -2.5, t0)]):
-        K.debris(kit, coll, x0, x1, y0, y1, z, 14, seed=k)
+        K.debris(kit, coll, x0, x1, y0, y1, z, 6, seed=k)
 
 
 # The bulbs still working (on the solar supply, like the apron's floodlight; switched by the
@@ -331,27 +327,28 @@ PENDANTS = [
 ]
 
 
-def lamps(kit, coll):
-    """Bare bulbs on short cords under enamel shades, each with its light (a wide spot,
-    pointing down, 4 cm under the bulb so rays to it clear the glass)."""
+def lamps(kit, coll, lib):
+    """Enamel pendants on drop rods (Meshy's, models/tower_props.py), each with a bulb that
+    glows and its light (a wide spot, pointing down, 4 cm under the bulb so rays to it clear
+    the glass)."""
+    import bmesh
+    from avgas_tank import obj_from_bmesh
     glass = K.material("lamp_bulb", (1.0, 0.85, 0.6), 0.1)
-    shade = K.material("paint_enamel", (0.7, 0.72, 0.68), 0.4)
+    height = lib["lamp"]["size"][2]
     for name, x, y, ceiling in PENDANTS:
-        drop = 0.45
-        box(kit.unique("lamp_rose"), x - 0.05, x + 0.05, y - 0.05, y + 0.05, ceiling - 0.03, ceiling, shade, coll)
-        box(kit.unique("lamp_cord"), x - 0.005, x + 0.005, y - 0.005, y + 0.005, ceiling - drop + 0.08, ceiling - 0.03,
-            kit.M["rubber"], coll)
-        box(kit.unique("lamp_shade"), x - 0.16, x + 0.16, y - 0.16, y + 0.16, ceiling - drop + 0.06, ceiling - drop + 0.08,
-            shade, coll)
-        box(kit.unique("lamp_bulb"), x - 0.03, x + 0.03, y - 0.03, y + 0.03, ceiling - drop, ceiling - drop + 0.06, glass,
-            coll)
+        bottom = ceiling - height
+        K.place(kit, coll, lib, "lamp", x, y, bottom, yaw=17 * len(name), collide=False)
+        bm = bmesh.new()
+        bmesh.ops.create_uvsphere(bm, u_segments=10, v_segments=6, radius=0.03)
+        bmesh.ops.translate(bm, vec=(x, y, bottom + 0.035), verts=bm.verts)
+        obj_from_bmesh(kit.unique("lamp_bulb"), bm, [glass], coll)
         light = bpy.data.lights.new(f"LAMP_{name}", "SPOT")
         light.spot_size = math.radians(170)
         light.spot_blend = 0.4
         light.color = (1.0, 0.8, 0.55)
         light.energy = 40
         ob = bpy.data.objects.new(f"LAMP_{name}", light)
-        ob.location = (x, y, ceiling - drop - 0.04)   # a spot's beam is its -Z: straight down
+        ob.location = (x, y, bottom - 0.04)   # a spot's beam is its -Z: straight down
         coll.objects.link(ob)
 
 
@@ -364,9 +361,12 @@ def build():
     stairwell(kit, kit.coll("stairwell"))
     partitions(kit, kit.coll("partitions"))
     cab(kit, kit.coll("cab"))
-    furniture(kit, kit.coll("furniture"))
-    lamps(kit, kit.coll("lamps"))
-    doors(kit, kit.coll("doors"))
+    lib = K.props(os.path.join(HERE, "tower-props.blend"))
+    furniture(kit, kit.coll("furniture"), lib)
+    lamps(kit, kit.coll("lamps"), lib)
+    doors(kit, kit.coll("doors"), lib)
+    for ob in lib.values():      # the library's own copies: not part of the tower
+        bpy.data.objects.remove(ob)
     kit.finish()
 
 

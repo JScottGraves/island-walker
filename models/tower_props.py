@@ -1,0 +1,102 @@
+"""Builds the control tower's fixtures and furniture from Meshy models (text to 3D, Meshy 7.5,
+textured with Meshy 7 at 4K) into one library, models/tower-props.blend, which
+models/control_tower.py places (kit.place) at each spot it needs one, turned and sized there.
+
+    /opt/bpyenv/bin/python models/tower_props.py [SOURCES]
+
+SOURCES holds NAME-source.glb for each of PROPS (Meshy's downloads as they came; kept on
+Scott's Mac in ~/JScottGraves/meshy/tower/). Each goes through cargo_props' steps: seam-split
+vertices merged, scaled to the prop's canonical size (front towards -Y, as Meshy makes
+them), decimated to its triangle budget, unwrapped, and Meshy's maps baked onto it:
+models/textures/tower-NAME-{base,mr,normal}.jpg, material meshy_tower-NAME. The library
+object is meshy_tower-NAME, origin on the floor at the middle of its footprint.
+"""
+
+import os
+import sys
+
+import bpy
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import cargo_props as C  # noqa: E402
+
+# size: (width X, depth Y, height Z) in metres; None = kept in proportion with the given one.
+PROPS = {
+    "lamp": dict(size=(0.38, None, None), tris=1000, tex=512),      # enamel pendant on a rod
+    "door": dict(size=(0.86, 0.045, 2.03), tris=800, tex=1024),     # steel door leaf, hinges at +X
+    "cabinet": dict(size=(None, None, 1.32), tris=1800, tex=1024),  # four-drawer filing cabinet
+    "drum": dict(size=(None, None, 0.88), tris=1500, tex=1024),     # 55 gallon drum
+    "desk": dict(size=(1.5, None, None), tris=4000, tex=1024),      # steel desk and chair
+    "radio": dict(size=(1.8, None, None), tris=5000, tex=1024),     # radio bench with sets
+    "console": dict(size=(1.5, 0.8, 1.15), tris=2500, tex=1024),    # a cab console section
+    "rubble": dict(size=(1.2, 1.2, 0.22), tris=3000, tex=1024, cage=0.06),     # a heap of debris
+    "bench": dict(size=(2.0, None, None), tris=3000, tex=1024),     # workbench with a vice
+}
+
+
+def sizes(ob, size):
+    """The full (x, y, z) size: missing sides in proportion with the given ones."""
+    lo = [min((ob.matrix_world @ v.co)[i] for v in ob.data.vertices) for i in range(3)]
+    hi = [max((ob.matrix_world @ v.co)[i] for v in ob.data.vertices) for i in range(3)]
+    ext = [hi[i] - lo[i] for i in range(3)]
+    given = [i for i in range(3) if size[i] is not None]
+    k = size[given[0]] / ext[given[0]]
+    return tuple(size[i] if size[i] is not None else ext[i] * k for i in range(3))
+
+
+def low(hi_ob, name, target):
+    """Decimated in passes of at most 4:1 down to `target` triangles."""
+    ob = hi_ob.copy()
+    ob.data = hi_ob.data.copy()
+    ob.name = ob.data.name = f"meshy_{name}"
+    bpy.context.scene.collection.objects.link(ob)
+    while C.tris(ob) > target * 1.05:
+        n = C.tris(ob)
+        mod = ob.modifiers.new("dec", "DECIMATE")
+        mod.decimate_type = "COLLAPSE"
+        mod.ratio = max(0.25, target / n)
+        mod.use_collapse_triangulate = True
+        with bpy.context.temp_override(object=ob, active_object=ob):
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+        print(f"low: {n} -> {C.tris(ob)} triangles")
+        if C.tris(ob) > n * 0.95:
+            break
+    return ob
+
+
+def build_all(sources, only=None):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.unit_settings.system = "METRIC"
+    for name, p in PROPS.items():
+        if only and name not in only:
+            continue
+        bpy.ops.import_scene.gltf(filepath=os.path.join(sources, f"{name}-source.glb"))
+        hi_ob = next(o for o in bpy.context.selected_objects if o.type == "MESH")
+        hi_ob.name = "meshy_high"
+        size = sizes(hi_ob, p["size"])
+        C.high(hi_ob, size, 0.0)
+        lo_ob = low(hi_ob, f"tower-{name}", p["tris"])
+        C.unwrap(lo_ob)
+        paths = C.bake(hi_ob, lo_ob, f"tower-{name}", p["tex"], cage=p.get("cage", 0.02))
+        for poly in lo_ob.data.polygons:
+            poly.use_smooth = True
+        lo_ob.data.materials.append(C.material(f"tower-{name}", paths))
+        hm = hi_ob.data
+        for o in list(bpy.context.scene.objects):
+            if o.type != "MESH" and o.name != lo_ob.name:
+                bpy.data.objects.remove(o)
+        bpy.data.objects.remove(hi_ob)
+        bpy.data.meshes.remove(hm)
+        bpy.data.orphans_purge(do_recursive=True)
+        lo_ob["size"] = list(size)
+        print(f"{name}: {C.tris(lo_ob)} triangles, {size[0]:.2f} x {size[1]:.2f} x {size[2]:.2f} m")
+    for im in bpy.data.images:
+        im.filepath = bpy.path.relpath(im.filepath, start=HERE)
+
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    src = os.path.expanduser(argv[0] if argv else "~/JScottGraves/meshy/tower")
+    build_all(src)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE, "tower-props.blend"), relative_remap=True)

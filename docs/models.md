@@ -100,6 +100,13 @@ that come colour patches metres across, rain streaks and splashed dirt on outsid
 plaster flaked off in patches, and paint layers tinted with the material's base colour. Kit
 models (`models/kit.py`) use these for everything but galvanised steel and lamp glass.
 
+**Meshy fixtures.** `models/tower_props.py` turns Meshy text-to-3D models (sources kept on
+the Mac in `~/JScottGraves/meshy/tower/`) into a library, `models/tower-props.blend`: each
+prop scaled to its canonical size (front towards -Y), decimated, unwrapped and baked to
+`models/textures/tower-NAME-*.jpg`. Kit builds place them with `kit.place` (turned, tipped,
+sized per spot, with a COL_ box) and hang Meshy's leaf on `kit.door(..., model=)`. Rebuild the
+library before the tower when a prop changes.
+
 **Hinged doors.** An object named DOOR_... is a door: one mesh (leaf, handle, hinges), its
 origin on the hinge line (vertical), modelled shut (`kit.door` makes one). Custom properties
 (exported as glTF extras): "swing" [from, to] in degrees, counter-clockwise seen from above
