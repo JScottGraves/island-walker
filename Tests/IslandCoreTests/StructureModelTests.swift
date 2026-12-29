@@ -185,7 +185,7 @@ final class StructureModelTests: XCTestCase {
     /// A .glb with a spot light (KHR_lights_punctual, pointing along its node's −z) tilted
     /// 60° down towards glTF's −z, and a SUN_panel node 10 m up holding one triangle 1 m in
     /// front of it (glTF +z, the model's front).
-    func lampGLB() -> Data {
+    func lampGLB(pointLight: String = "fill") -> Data {
         var bin = Data()
         func floats(_ v: [Float]) { v.forEach { var f = $0; bin.append(Data(bytes: &f, count: 4)) } }
         floats([-0.1, 0, 1, 0.1, 0, 1, 0, 0.1, 1])              // positions (36 B), 1 m in front (+z)
@@ -197,14 +197,14 @@ final class StructureModelTests: XCTestCase {
             "extensions": ["KHR_lights_punctual": ["lights": [
                 ["type": "spot", "name": "LAMP_left", "color": [1, 0.5, 0.1], "intensity": 100,
                  "spot": ["innerConeAngle": 0.4, "outerConeAngle": 0.8]],
-                ["type": "point", "name": "fill"]]]],
+                ["type": "point", "name": pointLight]]]],
             "scene": 0,
             "scenes": [["nodes": [0, 1, 3]]],
             "nodes": [["name": "LAMP_left", "translation": [1, 9, 2], "rotation": [Double(s), 0, 0, Double(c)],
                        "extensions": ["KHR_lights_punctual": ["light": 0]]],
                       ["name": "SUN_panel", "translation": [0, 10, 0], "children": [2]],
                       ["name": "cells", "mesh": 0],
-                      ["name": "fill", "extensions": ["KHR_lights_punctual": ["light": 1]]]],
+                      ["name": pointLight, "extensions": ["KHR_lights_punctual": ["light": 1]]]],
             "meshes": [["primitives": [["attributes": ["POSITION": 0, "NORMAL": 1], "material": 0]]]],
             "materials": [["name": "solar", "pbrMetallicRoughness": ["baseColorFactor": [0.1, 0.1, 0.3, 1]]]],
             "buffers": [["byteLength": bin.count]],
@@ -241,6 +241,17 @@ final class StructureModelTests: XCTestCase {
         XCTAssertEqual(lamp.outerCone, 0.8, accuracy: 1e-9)
         XCTAssertEqual(StructureModel.material(named: "solar"), .solar)
         XCTAssertEqual(StructureModel.material(named: "lamp_glass"), .lamp)
+    }
+
+    /// A point light named LAMP_... is a bare bulb: a lamp lighting every way (pointing down,
+    /// its cone open all round). Point lights with other names (a modeller's fill) aren't.
+    func testNamedPointLightsAreBulbs() throws {
+        let model = try StructureModel(glb: lampGLB(pointLight: "LAMP_bulb"))
+        XCTAssertEqual(Set(model.lamps.map(\.name)), ["LAMP_left", "LAMP_bulb"])
+        let bulb = try XCTUnwrap(model.lamps.first { $0.name == "LAMP_bulb" })
+        XCTAssertEqual(bulb.direction.z, -1, accuracy: 1e-9)
+        XCTAssertEqual(bulb.outerCone, Double.pi, accuracy: 1e-9)
+        XCTAssertGreaterThan(bulb.innerCone, 0.9 * Double.pi)
     }
 
     /// Nodes named SUN_… turn about their own origin so their front faces the equator (south,

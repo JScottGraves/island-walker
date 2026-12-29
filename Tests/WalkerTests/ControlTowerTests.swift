@@ -34,13 +34,16 @@ final class ControlTowerTests: XCTestCase {
     }
 
     /// Drawn from the photo-scanned kit surfaces (KitSurfaces), not the old flat materials:
-    /// whitewash outside, plaster inside, concrete floors, rusty frames, painted doors.
+    /// whitewash outside, plaster inside, concrete floors, rusty frames.
     func testItsSurfacesArePhotoScanned() throws {
         let model = try StructureModel.named("control-tower")
-        let surface = model.mesh.vertices.filter { $0.material == .surface }
-        XCTAssertGreaterThan(Double(surface.count) / Double(model.mesh.vertices.count), 0.8)
+        // (The Meshy furniture, lamps and doors draw from their own maps.)
+        let kit = model.mesh.vertices.filter { $0.textureSet < 0 }
+        let surface = kit.filter { $0.material == .surface }
+        XCTAssertGreaterThan(Double(surface.count) / Double(kit.count), 0.8)
+        XCTAssertGreaterThan(model.mesh.vertices.count - kit.count, 0, "no Meshy props")
         let used = Set(surface.map(\.surfaceLayer))
-        for name in ["outside", "plaster", "concrete", "rust", "paint"] {
+        for name in ["outside", "plaster", "concrete", "rust"] {
             let layer = try XCTUnwrap(KitSurfaces.layers.firstIndex(of: name))
             XCTAssertTrue(used.contains(layer), "no \(name)")
             XCTAssertNotNil(KitSurfaces.urls(name), "\(name)'s images")

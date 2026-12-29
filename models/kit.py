@@ -79,13 +79,58 @@ class Kit:
             ob.display_type = "WIRE"
             ob.hide_render = True
         for ob in bpy.data.objects:
-            if ob.type != "MESH" or ob.hide_render or not any(k in ob.name for k in self.BEVELLED):
+            if ob.type != "MESH" or ob.hide_render or ob.name.startswith("prop_") or ob.get("meshy") \
+                    or not any(k in ob.name for k in self.BEVELLED):
                 continue
             mod = ob.modifiers.new("chamfer", "BEVEL")
             mod.width = 0.01
             mod.segments = 1
             mod.limit_method = "ANGLE"
             mod.use_clamp_overlap = True
+
+
+# ---- Meshy props (models/tower_props.py) ----
+
+def props(path):
+    """The library's objects by prop name (meshy_tower-NAME -> NAME), appended once."""
+    lib = {}
+    with bpy.data.libraries.load(path) as (src, dst):
+        dst.objects = [n for n in src.objects if n.startswith("meshy_")]
+    for ob in dst.objects:
+        lib[ob.name.split("-", 1)[1]] = ob
+    return lib
+
+
+def prop_mesh(lib_ob, size=None, yaw=0.0, tip=0.0):
+    """A copy of a library prop's mesh: tipped `tip` degrees about X (on its back: -90), turned
+    `yaw` degrees about Z (counter-clockwise: 90 puts its front, -Y, towards +X), scaled to
+    `size` (its own, untipped and unturned, sides) and stood on z = 0 about its footprint's
+    middle."""
+    from mathutils import Matrix
+    me = lib_ob.data.copy()
+    own = lib_ob["size"]
+    size = size or own
+    m = (Matrix.Rotation(math.radians(yaw), 4, "Z") @ Matrix.Rotation(math.radians(tip), 4, "X")
+         @ Matrix.Diagonal((size[0] / own[0], size[1] / own[1], size[2] / own[2], 1.0)))
+    me.transform(m)
+    lo = [min(v.co[i] for v in me.vertices) for i in range(3)]
+    hi = [max(v.co[i] for v in me.vertices) for i in range(3)]
+    me.transform(Matrix.Translation((-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2])))
+    me.validate(clean_customdata=False)
+    return me, [(hi[i] - lo[i]) for i in range(3)]
+
+
+def place(kit, coll, lib, name, x, y, z, yaw=0.0, size=None, tip=0.0, collide=True):
+    """A Meshy prop (prop_NAME...) on the floor at z, the middle of its footprint at (x, y);
+    with a COL_ box round it, as tall as it is, unless `collide` is off."""
+    me, ext = prop_mesh(lib[name], size, yaw, tip)
+    ob = bpy.data.objects.new(kit.unique(f"prop_{name}_"), me)
+    ob.location = (x, y, z)
+    ob["meshy"] = True
+    coll.objects.link(ob)
+    if collide:
+        kit.collider("COL", x - ext[0] / 2, x + ext[0] / 2, y - ext[1] / 2, y + ext[1] / 2, z, z + ext[2])
+    return ob
 
 
 # ---- Walls ----
@@ -351,7 +396,7 @@ def debris(kit, coll, x0, x1, y0, y1, z, count, seed, mat=None, largest=0.25):
             v.co.z += tip * dx
 
 
-def door(kit, coll, name, axis, at, hinge, far, z0, swing=(-90, 90), opened=0.0, mat=None):
+def door(kit, coll, name, axis, at, hinge, far, z0, swing=(-90, 90), opened=0.0, mat=None, model=None):
     """A hinged steel door (DOOR_name): a leaf in the plane of the wall at `at` (along x for
     axis "x"), from `hinge` to `far` along the wall, standing on z0 + 1 cm under the frame's
     head; its origin on the hinge line, so the engine turns it there (StructureModel.Door).
@@ -394,7 +439,23 @@ def door(kit, coll, name, axis, at, hinge, far, z0, swing=(-90, 90), opened=0.0,
         piece(length - 0.09, length - 0.07, c0, c1, 1.0, 1.03)
         e0, e1 = (half_t + 0.045, half_t + 0.065) if side > 0 else (-half_t - 0.065, -half_t - 0.045)
         piece(length - 0.22, length - 0.075, e0, e1, 0.995, 1.035)
-    ob = obj_from_bmesh(f"DOOR_{name}", bm, [mat], coll)
+    if model is None:
+        ob = obj_from_bmesh(f"DOOR_{name}", bm, [mat], coll)
+    else:
+        # The Meshy leaf (hinges on its +X edge) in place of the kit's: turned so they're at
+        # its -X edge, from the hinge (x = 0) to the far jamb, as tall as the kit's leaf,
+        # then turned (not mirrored, which would turn it inside out) along the wall.
+        bm.free()
+        me, _ = prop_mesh(model, (length, 0.045, top - 0.016), 180.0)
+        from mathutils import Matrix
+        lo_x = min(v.co.x for v in me.vertices)
+        me.transform(Matrix.Translation((-lo_x, 0, 0.01)))
+        turn = (0.0 if s > 0 else 180.0) if axis == "x" else (90.0 if s > 0 else -90.0)
+        me.transform(Matrix.Rotation(math.radians(turn), 4, "Z"))
+        me.name = f"DOOR_{name}"
+        ob = bpy.data.objects.new(f"DOOR_{name}", me)
+        ob["meshy"] = True
+        coll.objects.link(ob)
     ob.location = (hinge, at, z0) if axis == "x" else (at, hinge, z0)
     ob["swing"] = [float(swing[0]), float(swing[1])]
     ob["open"] = float(opened)

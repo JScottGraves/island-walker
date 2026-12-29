@@ -27,6 +27,10 @@ public struct IndoorLight: Sendable {
     /// axis), straight and bounced. Empty without lamps.
     public var lamps: [Lamp] = []
     public var lampValues: [Float] = []
+    /// Only what of it bounces (the same layout): what the renderer draws, lighting surfaces
+    /// straight from each bulb itself with ray-traced shadows (Floodlights), which this grid is
+    /// far too coarse for (a shade's shadow on the ceiling).
+    public var lampBounceValues: [Float] = []
 
     /// A lamp: a spot light in the building's frame.
     public struct Lamp: Sendable, Equatable {
@@ -245,6 +249,7 @@ public struct IndoorLight: Sendable {
             }
             Self.fillInside(&lampDirect, inside, sx, sy, sz)
             lampValues = bounce.run(lampDirect, limit: .infinity)
+            lampBounceValues = zip(lampValues, lampDirect).map { Swift.max($0 - $1, 0) }
         }
         // Drawn as the eye takes it in: a room's few percent of the daylight lifted (the eye
         // also adapts, EyeAdaptation), so a lit room reads dim, not black.
@@ -680,5 +685,33 @@ public struct IndoorLights: Sendable {
             if v.contains(l) { return Double(v.light.eye(at: l, looking: v.local(direction: forward))) }
         }
         return 1
+    }
+}
+
+/// Lines of sight through a building's traced triangles, in its frame (u, v, up): which of its
+/// bulbs the eye could see the light of (Floodlights.nearest).
+public struct BuildingSight: Sendable {
+    let scene: Triangles
+
+    public init?(mesh: BuildingMesh) {
+        var tris: [Triangles.Triangle] = []
+        tris.reserveCapacity(mesh.triangleCount)
+        for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+            let a = mesh.vertices[Int(mesh.indices[t])], b = mesh.vertices[Int(mesh.indices[t + 1])],
+                c = mesh.vertices[Int(mesh.indices[t + 2])]
+            guard a.traced else { continue }
+            tris.append(.init(a.position, b.position, c.position, normal: a.normal + b.normal + c.normal))
+        }
+        guard !tris.isEmpty else { return nil }
+        scene = Triangles(tris)
+    }
+
+    /// Whether nothing of the building stands between a and b (stopping `margin` short of b).
+    public func clear(_ a: SIMD3<Float>, _ b: SIMD3<Float>, margin: Float = 0.1) -> Bool {
+        let d = b - a
+        let length = simd_length(d)
+        guard length > margin else { return true }
+        var stack = [Int32](repeating: 0, count: 64)
+        return !scene.blocked(a, d / length, &stack, within: length - margin)
     }
 }

@@ -11,7 +11,8 @@ import simd
 /// models/zfight_check.py does the same in Blender, naming the objects.
 final class ZFightTests: XCTestCase {
     /// Buildings put together from solid parts (the kit's), kept free of it. (Meshy's scanned
-    /// meshes aren't closed solids, so the inside test can't judge them; zfight_check.py can.)
+    /// meshes aren't closed solids, so the inside test can't judge them and their textured
+    /// triangles are left out here; zfight_check.py judges them in Blender.)
     static let clean = ["control-tower"]
 
     func testBuildingsHaveNoZFighting() throws {
@@ -52,6 +53,7 @@ final class ZFightTests: XCTestCase {
     static func fights(in mesh: BuildingMesh, tolerance: Double = 0.0005, minArea: Double = 1e-4) -> [Fight] {
         var tris: [Triangle] = []
         for k in stride(from: 0, to: mesh.indices.count, by: 3) {
+            if mesh.vertices[Int(mesh.indices[k])].textureSet >= 0 { continue }
             var p = (0..<3).map { SIMD3<Double>(mesh.vertices[Int(mesh.indices[k + $0])].position) }
             var c = simd_cross(p[1] - p[0], p[2] - p[0])
             let l = simd_length(c)

@@ -6,8 +6,20 @@
 let floodlightShaderSource = """
 // ---- Floodlights (Floodlights.swift) ----
 // A lamp's light is faded out past its reach (lampReach: 220 m for a floodlight).
-// Shadow rays end this far (m) short of a lamp: clear of its own floodlight.
-constant float kLampClearance = 0.8;
+// Shadow rays end u.lampClearance short of a lamp (Floodlights.clearance): clear of a
+// floodlight's own head, a few centimetres short of a bulb.
+
+// A bulb's radius (m) for its shade's soft shadow.
+constant float kBulbRadius = 0.04;
+
+// Two numbers in [0, 1) for a pixel's point of a bulb's disc: interleaved gradient noise,
+// stepped on by the golden ratios each frame while there is history to average them.
+float2 bulbDither(constant Uniforms &u, uint2 g) {
+    float2 p = float2(g);
+    float step = u.frame.z * u.jitter.w;
+    return float2(fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715))) + 0.618034 * step),
+                  fract(52.9829189 * fract(dot(p + 17.0, float2(0.00583715, 0.06711056))) + 0.754878 * step));
+}
 
 // Which lamps the buildings hide from a pass 1 pixel, from the pass 0 pixels of the 2×2
 // blocks touching it (their masks, one per block: the lamps hidden + 16 × the lamps traced).
@@ -82,12 +94,26 @@ kernel void lampLight(constant Uniforms &u [[buffer(0)]],
                 intersector<triangle_data> isect;
                 isect.accept_any_intersection(true);
                 float3 origin = s.p - float3(buildingOrigin) + s.n * 0.03;
-                ray r(origin, toLamp, 0.01, max(dist - kLampClearance, 0.02));
+                float3 aim = toLamp;
+                float reach = dist;
+                if (u.lampClearance[i] < 0.1) {
+                    // A bulb is a few centimetres across, so its shade's shadow has a soft edge:
+                    // each pixel aims at a point of its disc, shifted with the pixel and frame
+                    // (history averages them; without it they hold still).
+                    float2 n = bulbDither(u, g);
+                    float3 side = normalize(cross(toLamp, abs(toLamp.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
+                    float3 up = cross(side, toLamp);
+                    float r = kBulbRadius * sqrt(n.x), a = 6.2831853 * n.y;
+                    float3 to = toLamp * dist + (side * cos(a) + up * sin(a)) * r;
+                    reach = length(to);
+                    aim = to / reach;
+                }
+                ray r(origin, aim, 0.01, max(reach - u.lampClearance[i], 0.02));
                 traced |= bit;
                 if (isect.intersect(r, buildings).type != intersection_type::none) { hidden |= bit; continue; }
             }
             // The walker's body, per pixel (not in the shared masks).
-            seen[i] = walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - kLampClearance, 0.02));
+            seen[i] = walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - u.lampClearance[i], 0.02));
         }
     }
     out.write(half4(seen), g);

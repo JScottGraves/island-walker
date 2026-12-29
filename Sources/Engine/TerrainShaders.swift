@@ -102,9 +102,11 @@ struct Uniforms {
     float4 lampPosition[4]; // floodlights (Floodlights): world position (m), cos of the inner cone
     float4 lampDirection[4];// their aim (unit), cos of the outer cone
     float4 lampLight;       // how many are lit (w; 0 by day)
-    float4 lampGlass;       // lit glass's radiance (x), a floodlight's intensity (y: lampReach), 1 for monochromatic light (w)
+    float4 lampGlass;       // lit glass's radiance (x), a floodlight's intensity (y), 1 for monochromatic light (w)
     float4 lampColour[4];   // each lamp's colour at its output (luminance), its intensity (w: irradiance at 1 m on axis)
     float4 walkerSpheres[3];  // the walker's body as spheres hiding the sky: centre (xyz), radius (w; 0 without one)
+    float4 lampClearance;   // how far (m) each lamp's shadow rays stop short of it (its own housing)
+    float4 lampReach;       // how far (m) each lamp's light reaches before it is faded out
 };
 
 // How much of the sky the walker's body leaves a point facing n: the analytic occlusion of
@@ -125,9 +127,9 @@ float walkerSkyOcclusion(constant Uniforms &u, float3 p, float3 n) {
 }
 
 // How far lamp i reaches (m): 220 for a floodlight, less as the square root of a
-// dimmer lamp's intensity (Floodlights.range).
+// dimmer lamp's intensity (Floodlights.range); a bulb's 8 (Floodlights.bulbReach).
 float lampReach(constant Uniforms &u, int i) {
-    return 220.0 * sqrt(u.lampColour[i].w / max(u.lampGlass.y, 1e-3));
+    return max(u.lampReach[i], 1e-3);
 }
 
 // Where a clip-space position from viewProjection falls on screen without this frame's

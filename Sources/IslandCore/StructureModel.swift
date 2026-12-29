@@ -21,7 +21,8 @@ import simd
 ///    lamp shadows): an inside skin the outside already shades.
 ///  * The engine materials' patterns (block courses, rust streaks) are laid in metres by box
 ///    projection, per triangle, so they need no UVs; textured ones use the model's own.
-///  * Spot lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights.
+///  * Spot lights (KHR_lights_punctual) are lamps (`lamps`), lit at night by Floodlights; so are
+///    point lights named LAMP_... (bare bulbs). Other point lights (a modeller's fill) aren't.
 ///  * Nodes named SUN_... (and everything under them) turn about their own origin, so their
 ///    front faces the equator whichever way the structure is turned: solar panels.
 ///  * Nodes named DOOR_... are hinged doors (`doors`): one mesh each (leaf, handle and all),
@@ -508,13 +509,18 @@ public struct StructureModel: Sendable {
             }
             for c in node.children ?? [] { stack.append((c, transform, pivot, node.name)) }
             if let index = node.extensions?.KHR_lights_punctual?.light,
-               let light = doc.extensions?.KHR_lights_punctual?.lights[safe: index], light.type == "spot" {
+               let light = doc.extensions?.KHR_lights_punctual?.lights[safe: index],
+               light.type == "spot" || (light.type == "point" && (light.name ?? node.name ?? "").hasPrefix("LAMP_")) {
                 let o = transform * SIMD4(0, 0, 0, 1)
                 let d = simd_normalize(Self.upperLeft(transform) * SIMD3(0, 0, -1))
+                // A point light (a bare bulb): every way, as a cone open all round (pointing
+                // down), fading only in the last few degrees straight up.
+                let point = light.type == "point"
                 lamps.append(Lamp(name: light.name ?? node.name ?? "lamp",
-                                  position: Self.toStructure(SIMD3(o.x, o.y, o.z)), direction: Self.toStructure(d),
-                                  innerCone: light.spot?.innerConeAngle ?? 0,
-                                  outerCone: light.spot?.outerConeAngle ?? Double.pi / 4))
+                                  position: Self.toStructure(SIMD3(o.x, o.y, o.z)),
+                                  direction: point ? SIMD3(0, 0, -1) : Self.toStructure(d),
+                                  innerCone: point ? 0.95 * Double.pi : light.spot?.innerConeAngle ?? 0,
+                                  outerCone: point ? Double.pi : light.spot?.outerConeAngle ?? Double.pi / 4))
             }
             if node.mesh == nil, node.extensions?.KHR_lights_punctual == nil, let name = node.name {
                 let o = transform * SIMD4(0, 0, 0, 1)
