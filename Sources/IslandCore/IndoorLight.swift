@@ -51,7 +51,7 @@ public struct IndoorLight: Sendable {
     }
 
     /// The probes for a building's mesh (its traced triangles: what the sun's rays see).
-    public init?(mesh: BuildingMesh, rays: Int = 64) {
+    public init?(mesh: BuildingMesh, rays: Int = 128) {
         var tris: [Triangles.Triangle] = []
         tris.reserveCapacity(mesh.triangleCount)
         for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {

@@ -115,7 +115,9 @@ final class BuildingRenderer {
             }
         }
         return vertices.isEmpty ? nil : Mesh(vertices: vertices, indices: indices + masked, textures: library,
-                                             maskedFrom: indices.count, tracedIndices: traced, indoor: IndoorLights(models))
+                                             maskedFrom: indices.count, tracedIndices: traced,
+                                             // ISLAND_INDOOR=off: outdoor light indoors (to compare).
+                                             indoor: ProcessInfo.processInfo.environment["ISLAND_INDOOR"] == "off" ? IndoorLights() : IndoorLights(models))
     }
 
     /// A paint colour as one float, 8 bits a channel (whole numbers below 2²⁴ are exact).
