@@ -13,6 +13,10 @@ import simd
 ///    textures (or is named pbr_...) is `textured`: drawn from its own glTF PBR maps and
 ///    factors (`textureSets`, `images`), like a Meshy export or any other glTF model.
 ///  * Nodes named COL_... are colliders: never drawn, their footprint fends the walker off.
+///    Buildings to walk through name theirs by what they are instead (`Collider.Kind`):
+///    FLOOR_... (a slab stood on, upper floors over lower ones), WALL_... (fends the walker
+///    off at any height, never climbed) and RAMP_... (a sloped walk, a flight of stairs).
+///    These keep the box they are modelled as; only COL_ boxes grow to what stands in them.
 ///  * A material named ..._untraced is drawn but its triangles aren't traced against (sun and
 ///    lamp shadows): an inside skin the outside already shades.
 ///  * The engine materials' patterns (block courses, rust streaks) are laid in metres by box
@@ -36,7 +40,53 @@ public struct StructureModel: Sendable {
         public var lo: SIMD3<Double>
         public var hi: SIMD3<Double>
         public var bottom: Double { lo.z }
+        /// The highest of its top (a ramp's top end).
         public var top: Double { hi.z }
+        public var kind: Kind = .solid
+        /// A ramp's slope: rise per metre along u and along v (one of them zero: it climbs
+        /// along one of the structure's axes). Zero for the rest.
+        public var rise = SIMD2<Double>(0, 0)
+
+        public init(lo: SIMD3<Double>, hi: SIMD3<Double>, kind: Kind = .solid, rise: SIMD2<Double> = .zero) {
+            self.lo = lo
+            self.hi = hi
+            self.kind = kind
+            self.rise = rise
+        }
+
+        /// What a collider is, from its node's name.
+        public enum Kind: String, Sendable, Equatable {
+            /// COL_: a prop's or a hut's box, as tall as what's drawn in it; stood on when low
+            /// (a crate, a roof), climbed when it can be, a wall when tall.
+            case solid
+            /// FLOOR_: a slab stood on (a storey's floor, a landing); its underside clears
+            /// the floor below.
+            case floor
+            /// WALL_: fends the walker off whatever its height, and is never climbed (a room's
+            /// walls, a railing, a parapet).
+            case wall
+            /// RAMP_: a solid wedge whose top slopes up along one axis (`rise`): walked up
+            /// like the ground (a flight of stairs is a ramp along its nosings).
+            case ramp
+
+            /// The kind a node's name gives, or nil when it isn't a collider.
+            public init?(node name: String) {
+                if name.hasPrefix("COL_") { self = .solid }
+                else if name.hasPrefix("FLOOR_") { self = .floor }
+                else if name.hasPrefix("WALL_") { self = .wall }
+                else if name.hasPrefix("RAMP_") { self = .ramp }
+                else { return nil }
+            }
+        }
+
+        /// The top's height at (u, v) in the structure's frame: flat but for a ramp, which
+        /// rises from its low end to `top` at its high end.
+        public func surface(_ u: Double, _ v: Double) -> Double {
+            guard rise != .zero else { return hi.z }
+            let q = SIMD2(Swift.min(Swift.max(u, lo.x), hi.x), Swift.min(Swift.max(v, lo.y), hi.y))
+            let high = SIMD2(rise.x > 0 ? hi.x : lo.x, rise.y > 0 ? hi.y : lo.y)
+            return hi.z - (abs(rise.x) * abs(high.x - q.x) + abs(rise.y) * abs(high.y - q.y))
+        }
     }
     /// The model's spot lights, in the structure's frame.
     public var lamps: [Lamp] = []
@@ -441,7 +491,9 @@ public struct StructureModel: Sendable {
             }
             guard let meshIndex = node.mesh, let gmesh = doc.meshes?[safe: meshIndex] else { continue }
             let firstVertex = mesh.vertices.count
-            let collider = (node.name ?? "").hasPrefix("COL_")
+            let colliderKind = Collider.Kind(node: node.name ?? "")
+            let collider = colliderKind != nil
+            var colliderPoints: [SIMD3<Double>] = []
             defer {
                 if let pivot, mesh.vertices.count > firstVertex { sunParts.append((firstVertex..<mesh.vertices.count, pivot)) }
                 if !collider, mesh.vertices.count > firstVertex {
@@ -464,6 +516,7 @@ public struct StructureModel: Sendable {
                         lo = pointwiseMin(lo, p)
                         hi = pointwiseMax(hi, p)
                     }
+                    colliderPoints += positions
                     continue
                 }
                 let normals = try prim.attributes["NORMAL"].map { try vec3s($0) }.map { ns in
@@ -508,7 +561,10 @@ public struct StructureModel: Sendable {
                     mesh.indices += [first, first + 1, first + 2]
                 }
             }
-            if collider, lo.x <= hi.x { boxes.append(Collider(lo: lo, hi: hi)) }
+            if let colliderKind, lo.x <= hi.x {
+                let rise = colliderKind == .ramp ? Self.rampRise(colliderPoints, lo: lo, hi: hi) : .zero
+                boxes.append(Collider(lo: lo, hi: hi, kind: colliderKind, rise: rise))
+            }
         }
         // Each collider as tall as the drawn parts standing in its footprint (a tank in its
         // dike's box), but for parts inside another collider (a roof's own colliders over the
@@ -522,7 +578,7 @@ public struct StructureModel: Sendable {
         func within(_ p: SIMD3<Double>, _ b: Collider) -> Bool {
             p.x >= b.lo.x - 1e-6 && p.x <= b.hi.x + 1e-6 && p.y >= b.lo.y - 1e-6 && p.y <= b.hi.y + 1e-6
         }
-        for k in boxes.indices {
+        for k in boxes.indices where boxes[k].kind == .solid {
             for part in parts {
                 let points = mesh.vertices[part.vertices].map { SIMD3<Double>($0.position) }
                 guard modelled[k].lo.z < 0.5 || points.allSatisfy({ within($0, modelled[k]) }) else { continue }
@@ -535,6 +591,24 @@ public struct StructureModel: Sendable {
                 }
             }
         }
+    }
+
+    /// A ramp's slope from its mesh's corners: the top's height at each end of the box along u
+    /// and along v; it rises along the axis whose ends differ most (rise per metre, signed).
+    static func rampRise(_ points: [SIMD3<Double>], lo: SIMD3<Double>, hi: SIMD3<Double>) -> SIMD2<Double> {
+        var rise = SIMD2<Double>(0, 0), steepest = 0.0
+        for axis in 0..<2 {
+            let length = hi[axis] - lo[axis]
+            guard length > 1e-6 else { continue }
+            let near = points.filter { abs($0[axis] - lo[axis]) < 0.01 }.map(\.z).max() ?? lo.z
+            let far = points.filter { abs($0[axis] - hi[axis]) < 0.01 }.map(\.z).max() ?? lo.z
+            if abs(far - near) > steepest + 1e-9 {
+                steepest = abs(far - near)
+                rise = .zero
+                rise[axis] = (far - near) / length
+            }
+        }
+        return rise
     }
 
     /// A URI's bytes and MIME type: a data: URI's own, or a file's relative to `folder`.

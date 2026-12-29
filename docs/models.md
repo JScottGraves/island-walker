@@ -57,7 +57,35 @@ structures.json: { kind, x, y, heading,         ▼
 | Lamps | Spot lights (exported as KHR_lights_punctual) are lamps: the engine lights the ground from them at night (below). Put each a few centimetres in front of its glass. Their colour and power in Blender are for the preview only. |
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. Each box is raised to the tallest drawn part inside its footprint, except parts inside another collider: a roof can have its own boxes, clear of the ground, over a walls' box (the pilot shack's eaves, climbed by the walker). |
+| Buildings to walk through | A building's colliders are named by what they are, and keep the box they are modelled as (they don't grow to what's drawn in them): `FLOOR_…` slabs stood on, so an upper floor is out of reach from the one under it and each storey stands on its own; `WALL_…` boxes fend the walker off at any height and are never stood on, hopped onto or climbed (walls, railings: keep a window's wall solid so it can't hop out); `RAMP_…` solid wedges whose top rises along one axis, walked like the ground (a flight of stairs through the middle of its treads). `models/kit.py` makes them with the drawn parts (below). |
 | Budget | A prop seen from the apron: a few thousand triangles. The Meshy avgas station is 12,164 (the procedural tank was 5,568); the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split), in six 2048² sheets. |
+
+## Buildings from the kit: the control tower
+
+`models/kit.py` is a kit of building pieces on a 5 cm grid, each drawing itself and adding the
+colliders the walker needs: `wall` (with door and window openings; doors are gaps in its
+WALL_ boxes, windows aren't), `slab` (a floor with stairwell holes, cut into FLOOR_
+rectangles), `stair` (a solid concrete flight and its RAMP_, plus a FLOOR_ for the half tread
+at its head), `railing` (pipe posts and rails over a WALL_), `window_frame`, `door_frame` and
+`debris`. Doors are 1.2 m wide and railings and sills 1.1 m high: over the walker's 1 m hop.
+
+`models/control_tower.py` builds the airfield's derelict control tower from it (7,200
+triangles, engine materials only): 8 m square, ground, first and second floors 3 m apart, a
+cab at 9.15 m with a catwalk round it, a dog-leg of three 17-step flights (32°) in a stairwell
+along its east side. `Airstrip.controlTower` stands it in the apron's back corner at the end
+away from the hangar, its door facing the runway. Views `control-tower`, `-door`, `-office`,
+`-stairs`, `-radio`, `-cab`, `-catwalk`; third person `tp-tower`, `tp-tower-stairs`.
+`ControlTowerTests` walks the real model's colliders from the front door to the catwalk.
+
+The build script runs in Blender 5.3, or headless from Python with the `bpy` module from PyPI
+(`pip install bpy==5.3.0`, Python 3.13), which is how it can be rebuilt without a Mac.
+
+**No z-fighting.** Two drawn surfaces in the same plane that overlap flicker (buildings are
+drawn from both sides, so faces either way round count), unless the overlap is buried in a
+solid. Kit pieces never share a face: a sill stands 1 cm proud of the wall, frame bars step in
+depth, rails are thinner than posts, slab and ceiling edges run halfway into the walls. Check a
+model with `models/zfight_check.py FILE.blend` (needs `shapely`; names the objects, exits 1 if
+any) and `ZFightTests` keeps the kit's buildings clean in the test suite.
 
 ## Textures
 

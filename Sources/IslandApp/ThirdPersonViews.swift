@@ -32,8 +32,11 @@ enum ThirdPerson {
         -> (eye: SIMD3<Double>, forward: SIMD3<Float>, pose: WalkerBodyPose, body: Body, camera: ChaseCamera) {
         let world = scene.world(near: c.x, c.y)
         var body = Body(x: c.x, y: c.y, world: world)
-        // On top of a collider when the view stands inside one (`tp-climb-down`).
-        if let top = world.boxes.filter({ $0.contains(c.x, c.y) }).map(\.top).max(), top > body.position.z {
+        // On top of a collider when the view stands inside one standing on the ground
+        // (`tp-climb-down`): not on a building's walls or its upper floors over the ground floor.
+        let feet = body.position.z
+        if let top = world.boxes.filter({ !$0.wall && $0.bottom <= feet + 0.3 && $0.contains(c.x, c.y) }).map(\.top).max(),
+           top > body.position.z {
             body.position.z = top
         }
         body.heading = c.yaw
@@ -301,6 +304,14 @@ enum ThirdPerson {
                     let side = SIMD2(b.axis.y, -b.axis.x)
                     let toward = ((b.centre - crate.centre) * side).sum() > 0 ? side : -side
                     cam("tp-climb-across", crate.centre.x, crate.centre.y, yaw: atan2(toward.x, toward.y), pitch: -0.1)
+                }
+            }
+            // The control tower: `tp-tower` 4 m out from its front door, walking in at it;
+            // `tp-tower-stairs` at the foot of the first flight, up it.
+            if let s = structures.first(where: { $0.kind == "control-tower" }) {
+                for (name, from, at) in [("tp-tower", (-1.6, 8.0), (-1.6, 0.0)), ("tp-tower-stairs", (3.1, 3.2), (3.1, 0.0))] {
+                    let a = s.world(u: from.0, v: from.1), b = s.world(u: at.0, v: at.1)
+                    cam(name, a.x, a.y, yaw: atan2(b.x - a.x, b.y - a.y), pitch: 0)
                 }
             }
             // The pilot shack's roof: `tp-climb-shack` 2.5 m out from its back wall (the low

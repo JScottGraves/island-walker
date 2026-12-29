@@ -230,6 +230,8 @@ extension Body {
             let rest = d - first.outward * (d * first.outward).sum()
             let second = (rest * rest).sum() > 1e-6 ? b.side(from: p, along: rest) : nil
             for (side, out, outward) in [first, second].compactMap({ $0 }) where (d * outward).sum() >= cos(Self.descentAngle) && out < 0.9 {
+                // Not over a wall or a railing standing at the edge (a floor's edge in a building).
+                if let wall = wallDistance(along: outward, world: world), wall < out + 0.5 { continue }
                 if let leap = leap(off: b, side: side, out: out, outward: outward, world: world) { return leap }
             }
         }

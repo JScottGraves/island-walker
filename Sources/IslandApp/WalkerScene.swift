@@ -13,6 +13,7 @@ final class WalkerScene {
     let renderer: TerrainRenderer
     let walls: [WallSegment]
     let boxes: [ColliderBox]
+    let ramps: [Ramp]
     private(set) var trunks: [Trunk] = []
     private var trunksAround: SIMD2<Double>?
     /// Trunks are fetched this far round the body, again once it has moved `refetch` from there.
@@ -21,7 +22,7 @@ final class WalkerScene {
 
     init(renderer: TerrainRenderer, structures: [Structure]) {
         self.renderer = renderer
-        var walls: [WallSegment] = [], boxes: [ColliderBox] = []
+        var walls: [WallSegment] = [], boxes: [ColliderBox] = [], ramps: [Ramp] = []
         for s in structures {
             if let hangar = Hangar(s), s.properties["model"] == nil {
                 let top = s.elevation + hangar.eaves + hangar.rise
@@ -30,18 +31,14 @@ final class WalkerScene {
                     walls.append(WallSegment(a: SIMD2(a.x, a.y), b: SIMD2(b.x, b.y), halfThickness: w.halfThickness, top: top))
                 }
             } else if let model = (try? Hangar.model(s)) ?? (try? StructureModel(s)) {
-                let axis = SIMD2(s.axis.x, s.axis.y)
-                for (c, relief) in zip(model.boxes, model.reliefs()) {
-                    let mid = (c.lo + c.hi) / 2
-                    let centre = s.world(u: mid.x, v: mid.y)
-                    boxes.append(ColliderBox(centre: SIMD2(centre.x, centre.y), axis: axis,
-                                             half: SIMD2((c.hi.x - c.lo.x) / 2, (c.hi.y - c.lo.y) / 2),
-                                             bottom: s.elevation + c.bottom, top: s.elevation + c.top, relief: relief))
-                }
+                let found = WalkerWorld.colliders(of: model, at: s)
+                boxes += found.boxes
+                ramps += found.ramps
             }
         }
         self.walls = walls
         self.boxes = boxes
+        self.ramps = ramps
     }
 
     func ground(_ x: Double, _ y: Double) -> Double { renderer.groundHeight(x: x, y: y) }
@@ -55,7 +52,7 @@ final class WalkerScene {
         }
         let renderer = self.renderer
         return WalkerWorld(terrain: { renderer.groundHeight(x: $0, y: $1) }, seaLevel: Double(renderer.seaLevel),
-                           walls: walls, boxes: boxes, trunks: trunks)
+                           walls: walls, boxes: boxes, ramps: ramps, trunks: trunks)
     }
 
     /// The renderer's pose for the body, stood still as modelled, as the camera leaves it.

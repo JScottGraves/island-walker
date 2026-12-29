@@ -1,0 +1,307 @@
+"""Builds the airfield's derelict control tower from the building kit (models/kit.py), saves
+it as models/control-tower.blend and exports it for the engine.
+
+    blender -b --factory-startup --python models/control_tower.py
+
+A wartime concrete-block tower by the apron, long abandoned: 8 m square, three storeys of
+rooms under a glass cab with a catwalk round it, about 12 m to the roof. The glass is gone,
+the doors are gone, plaster and concrete lie about the floors.
+
+  * Ground floor (0.15 m above the apron): the door at the front, a front office and a back
+    room through a partition.
+  * First floor (3.15 m): one room, the radio room.
+  * Second floor (6.15 m): two rooms either side of a partition.
+  * The cab (9.15 m): windows all round over a 1.1 m sill, a console along the front, and a
+    door on the west side out to the catwalk (1.2 m wide, railed) round the cab.
+
+The stairs: a dog-leg of solid concrete flights in a stairwell along the east side, behind a
+wall with a doorway onto each floor's landing. Each flight rises 3 m in 17 steps (176 mm by
+280 mm, 32°) over 4.76 m, between landings 1.37 m deep at the front and back. Flights one and
+three climb towards the back in the east strip, flight two towards the front in the strip
+beside it; a wall between the two strips runs up through the stairwell to the cab floor,
+railings close the stairwell's open ends.
+
+Frame (docs/models.md): metres, +Z up, origin on the floor at the tower's centre, +X along
+it, the front (its door) towards -Y. The walker's colliders come from the kit: FLOOR_ slabs,
+WALL_ walls and railings, RAMP_ flights, COL_ furniture.
+"""
+
+import os
+import sys
+
+import bpy
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import export  # noqa: E402
+import kit as K  # noqa: E402
+from avgas_tank import box, reset  # noqa: E402
+
+# ---- Sizes (m) ----
+HALF = 4.0                     # outside of the walls
+WALL = 0.25
+IN = HALF - WALL               # 3.75: inside of the walls
+SLAB = 0.25
+TOPS = [0.15, 3.15, 6.15, 9.15]  # each floor's top: ground, first, second, the cab
+ROOF = 12.0                    # the roof slab's top
+FOOTING = -0.4
+CATWALK = 5.2                  # the catwalk's outer edge (half extent)
+CAB_SILL = K.RAIL_H            # the cab's windows' sill over its floor
+CAB_HEAD = ROOF - SLAB - 0.3   # their head, under a band of block
+
+# The stairwell, along the east side: its wall at x = 1.15, the middle strip, the spine wall
+# between the flights, the east strip; the flights between y = ±2.38.
+STAIR_WALL = (1.05, 1.25)
+MID = (1.25, 2.40)
+SPINE = (2.40, 2.50)
+EAST = (2.50, IN)
+FLIGHT = 2.38
+RISERS = 17
+DOOR = K.DOOR_W
+FRONT_LANDING = (-IN + 0.1, -IN + 0.1 + DOOR)    # (-3.65, -2.45): doorways onto it
+BACK_LANDING = (IN - 0.1 - DOOR, IN - 0.1)
+
+# The way in: the front door, into the front office.
+ENTRANCE = (-2.2, -1.0)
+
+
+def storey_walls(kit, k, coll):
+    """The outside walls of storey k (0..2), from its floor to the slab over it, with their
+    windows; colliders over the slab edges too."""
+    # Up past the slab over it: the blockwork runs on over the floors' edges, which stay
+    # inside it (a concrete band there read as a smeared stripe across the front).
+    # The cab's slab runs out over the walls to carry the catwalk, so the top storey stops under it.
+    z0, z1 = TOPS[k], TOPS[k + 1] - (SLAB if k == 2 else 0.0)
+    cz = (FOOTING if k == 0 else TOPS[k] - SLAB, TOPS[k + 1])
+    sill, head = z0 + 1.0, z0 + 2.2
+    rooms = [(-3.2, -1.7), (-0.8, 0.7)]
+    well = [(2.75, 3.45)]
+    if k == 0:
+        front = [(ENTRANCE[0], ENTRANCE[1], z0, z0 + K.DOOR_H), (-0.3, 0.7, sill, head)] + \
+            [(a, b, sill + 0.2, head) for a, b in well]
+        back = [(a, b, sill, head) for a, b in rooms]
+        west = [(-1.0, 0.4, sill, head)]
+    else:
+        front = [(a, b, sill, head) for a, b in rooms + well]
+        back = [(a, b, sill, head) for a, b in rooms + well]
+        west = [(-2.4, -0.9, sill, head), (0.9, 2.4, sill, head)]
+    east = [(-0.35, 0.35, z0 + 1.3, z0 + 2.4)]
+    y_f, y_b, x_w, x_e = -HALF + WALL / 2, HALF - WALL / 2, -HALF + WALL / 2, HALF - WALL / 2
+    for axis, at, start, end, ops in (("x", y_f, -HALF, HALF, front), ("x", y_b, -HALF, HALF, back),
+                                      ("y", x_w, -IN, IN, west), ("y", x_e, -IN, IN, east)):
+        K.wall(kit, coll, axis, at, start, end, z0, z1, WALL, ops, collide_z=cz)
+        for (a, b, bot, top) in ops:
+            if bot > z0 + 0.3:
+                K.window_frame(kit, coll, axis, at, a, b, bot, top, WALL, mullions=1 if b - a > 1.0 else 0)
+            else:
+                K.door_frame(kit, coll, axis, at, a, b, bot, top, WALL)
+
+
+def stairwell(kit, coll):
+    """The flights, the spine wall between them, the stairwell's wall with a doorway onto each
+    landing, and railings across the stairwell's open ends."""
+    t0, t1, t2, t3 = TOPS
+    # Flight one: east strip, ground to first, climbing to the back.
+    K.stair(kit, coll, EAST[0], EAST[1], -FLIGHT, FLIGHT, t0, t1, RISERS)
+    # Flight two: middle strip, first to second, climbing to the front.
+    K.stair(kit, coll, MID[0], MID[1], FLIGHT, -FLIGHT, t1, t2, RISERS, base=t1)
+    # Flight three: east strip, second to the cab.
+    K.stair(kit, coll, EAST[0], EAST[1], -FLIGHT, FLIGHT, t2, t3, RISERS, base=t2)
+    # The spine wall between the strips, up to a parapet beside the cab's stair opening.
+    box("stair_spine", SPINE[0], SPINE[1], -FLIGHT, FLIGHT, t0, t3 + K.RAIL_H, kit.M["block"], coll)
+    kit.collider("WALL", SPINE[0], SPINE[1], -FLIGHT, FLIGHT, t0, t3 + K.RAIL_H)
+    # The stairwell's wall, with a doorway onto the landing where each flight starts.
+    at = (STAIR_WALL[0] + STAIR_WALL[1]) / 2
+    thick = STAIR_WALL[1] - STAIR_WALL[0]
+    for k, landing in enumerate([FRONT_LANDING, BACK_LANDING, FRONT_LANDING]):
+        # Up through the slab over it, which stops halfway into it, and 5 mm proud of the
+        # floor there (its top flush with the floor's would flicker), the storey over it
+        # standing on it.
+        z0, z1 = TOPS[k] + (0.005 if k else 0.0), TOPS[k + 1] + 0.005
+        door = (landing[0], landing[1], z0, z0 + K.DOOR_H)
+        K.wall(kit, coll, "y", at, -IN, IN, z0, z1, thick, [door], collide_z=(TOPS[k], TOPS[k + 1]))
+        K.door_frame(kit, coll, "y", at, landing[0], landing[1], z0, z0 + K.DOOR_H, thick)
+    # Railings across the open ends of the holes the flights come up through.
+    # On the floor just short of the edge, so no post hangs half over the hole.
+    e = FLIGHT + 0.03
+    K.railing(kit, coll, [(EAST[0], -e), (EAST[1], -e)], t1)   # first floor, over flight one's foot
+    K.railing(kit, coll, [(MID[0], e), (MID[1], e)], t2)       # second floor, behind flight two
+    K.railing(kit, coll, [(EAST[0], -e), (EAST[1], -e)], t3)   # the cab, over flight three's foot
+
+
+def floors(kit, coll):
+    # Every drawn edge of a slab or ceiling is buried in the wall it meets (halfway into the
+    # blockwork, or the spine's middle), never on its face: a slab edge on a wall's face
+    # fights it for the pixels (a flickering strip round every room). The walked floors
+    # stay on the rooms.
+    mid = (SPINE[0] + SPINE[1]) / 2
+    hole_e = (mid, IN + WALL / 2, -FLIGHT, FLIGHT)
+    hole_m = (STAIR_WALL[0] + (STAIR_WALL[1] - STAIR_WALL[0]) / 2, mid, -FLIGHT, FLIGHT)
+    outer = (-HALF, HALF, -HALF, HALF)
+    inner = (-IN, IN, -IN, IN)
+    drawn = (-IN - WALL / 2, IN + WALL / 2, -IN - WALL / 2, IN + WALL / 2)
+    # The ground floor: a slab on the apron, its top a step up.
+    K.slab(kit, coll, outer, TOPS[0], TOPS[0] - FOOTING, floor=inner)
+    K.slab(kit, coll, drawn, TOPS[1], SLAB, [hole_e], floor=inner)
+    K.slab(kit, coll, drawn, TOPS[2], SLAB, [hole_m], floor=inner)
+    # Plastered ceilings under the slabs (and the roof), the paint gone grey and flaking.
+    for top, holes in ((TOPS[1], [hole_e]), (TOPS[2], [hole_m]), (TOPS[3], [hole_e]), (ROOF, [])):
+        for r in K.rectangles_minus(drawn, holes):
+            box(kit.unique("ceiling"), r[0], r[1], r[2], r[3], top - SLAB - 0.015, top - SLAB, kit.M["plaster"], coll)
+    # The cab's floor reaches out as the catwalk round it.
+    cat = (-CATWALK, CATWALK, -CATWALK, CATWALK)
+    # Its hole stops at the walls' face: the top storey's walls stop under this slab.
+    K.slab(kit, coll, cat, TOPS[3], SLAB, [(hole_e[0], IN, hole_e[2], hole_e[3])], floor=cat)
+    # A concrete step at the front door.
+    box("front_step", ENTRANCE[0] - 0.3, ENTRANCE[1] + 0.3, -HALF - 0.45, -HALF, FOOTING, TOPS[0] - 0.02,
+        kit.M["concrete"], coll)
+
+
+def partitions(kit, coll):
+    # Ground floor: front office and back room.
+    z0, z1 = TOPS[0], TOPS[1] - SLAB
+    K.wall(kit, coll, "x", 0.5, -IN, STAIR_WALL[0], z0, z1, 0.15, [(-2.6, -1.4, z0, z0 + K.DOOR_H)],
+           collide_z=(z0, TOPS[1]))
+    K.door_frame(kit, coll, "x", 0.5, -2.6, -1.4, z0, z0 + K.DOOR_H, 0.15)
+    # Second floor: east and west rooms.
+    z0, z1 = TOPS[2], TOPS[3] - SLAB
+    K.wall(kit, coll, "y", -1.2, -IN, IN, z0, z1, 0.15, [(0.2, 1.4, z0, z0 + K.DOOR_H)], collide_z=(z0, TOPS[3]))
+    K.door_frame(kit, coll, "y", -1.2, 0.2, 1.4, z0, z0 + K.DOOR_H, 0.15)
+
+
+def cab(kit, coll):
+    """The glass cab: a block sill wall all round, steel mullions up to a block band under the
+    roof, the glass gone; a doorway out to the catwalk on the west side; the catwalk's
+    railing; the roof slab with a parapet and a beacon's stump."""
+    z0 = TOPS[3]
+    sill, head = z0 + CAB_SILL, CAB_HEAD
+    door = (-0.6, 0.6)
+    y_f, y_b, x_w, x_e = -HALF + WALL / 2, HALF - WALL / 2, -HALF + WALL / 2, HALF - WALL / 2
+    cz = (z0 - SLAB, ROOF - SLAB)
+    for axis, at, start, end, ops in (("x", y_f, -HALF, HALF, []), ("x", y_b, -HALF, HALF, []),
+                                      ("y", x_w, -IN, IN, [(door[0], door[1], z0, z0 + K.DOOR_H)]),
+                                      ("y", x_e, -IN, IN, [])):
+        # Sill wall (drawn), and walls to the walker over the whole height but for the door.
+        K.wall(kit, coll, axis, at, start, end, z0, sill, WALL, ops, collide=False)
+        K.wall(kit, coll, axis, at, start, end, head, ROOF - SLAB, WALL, [], collide=False)
+        a = start
+        for (o0, o1, _, _) in ops + [(end, end, 0, 0)]:
+            if o0 - a > 1e-4:
+                K._wall_collider(kit, axis, at, WALL / 2, a, o0, *cz)
+            a = o1
+        # Mullions every ~1.3 m (and either side of the door), the sash bars between.
+        n = 6
+        for i in range(n + 1):
+            m = start + (end - start) * i / n
+            if ops and ops[0][0] - 0.05 < m < ops[0][1] + 0.05:
+                continue
+            name = kit.unique("cab_mullion")
+            if axis == "x":
+                box(name, m - 0.05, m + 0.05, at - 0.06, at + 0.06, sill, head, kit.M["steel"], coll)
+            else:
+                box(name, at - 0.06, at + 0.06, m - 0.05, m + 0.05, sill, head, kit.M["steel"], coll)
+        for z in (sill, head - 0.04, sill + 0.55):
+            # Broken at the doorway below its head (they ran across it).
+            runs = [(start, end)]
+            if ops and z < ops[0][3]:
+                runs = [(start, ops[0][0] - 0.05), (ops[0][1] + 0.05, end)]
+            for r0, r1 in runs:
+                name = kit.unique("cab_sash")
+                if axis == "x":
+                    box(name, r0, r1, at - 0.04, at + 0.04, z, z + 0.04, kit.M["steel"], coll)
+                else:
+                    box(name, at - 0.04, at + 0.04, r0, r1, z, z + 0.04, kit.M["steel"], coll)
+    # The doorway's posts and head, up to the sash.
+    K.door_frame(kit, coll, "y", x_w, door[0], door[1], z0, z0 + K.DOOR_H, WALL)
+    box("cab_door_head", x_w - 0.06, x_w + 0.06, door[0], door[1], z0 + K.DOOR_H, head, kit.M["steel"], coll)
+    # The catwalk's railing round its outer edge.
+    c = CATWALK - 0.05
+    K.railing(kit, coll, [(-c, -c), (c, -c), (c, c), (-c, c), (-c, -c)], z0, mat=kit.M["galv"])
+    # Brackets under the catwalk, a pair to each side.
+    for s in (-1, 1):
+        for t in (-2.5, 2.5):
+            box(kit.unique("catwalk_bracket"), t - 0.08, t + 0.08, s * HALF if s > 0 else -CATWALK + 0.1,
+                CATWALK - 0.1 if s > 0 else -HALF, z0 - SLAB - 0.5, z0 - SLAB, kit.M["steel"], coll)
+            box(kit.unique("catwalk_bracket"), s * HALF if s > 0 else -CATWALK + 0.1,
+                CATWALK - 0.1 if s > 0 else -HALF, t - 0.08, t + 0.08, z0 - SLAB - 0.5, z0 - SLAB, kit.M["steel"], coll)
+    # The roof: a slab over the cab with a low parapet, and the stump of the beacon's mast.
+    box("roof", -HALF - 0.4, HALF + 0.4, -HALF - 0.4, HALF + 0.4, ROOF - SLAB, ROOF, kit.M["concrete"], coll)
+    # A collider for the roof too, so the chase camera stays under it.
+    kit.collider("FLOOR", -HALF - 0.4, HALF + 0.4, -HALF - 0.4, HALF + 0.4, ROOF - SLAB, ROOF)
+    p = HALF + 0.4
+    q = p - 0.15                # the east and west runs between the north and south ones
+    for (x0, x1, y0, y1) in ((-p, p, -p, -q), (-p, p, q, p), (-p, -q, -q, q), (q, p, -q, q)):
+        box(kit.unique("roof_parapet"), x0, x1, y0, y1, ROOF, ROOF + 0.3, kit.M["concrete"], coll)
+    box("beacon_mast", -0.08, 0.08, -0.08, 0.08, ROOF, ROOF + 1.6, kit.M["steel"], coll)
+    box("beacon_base", -0.25, 0.25, -0.25, 0.25, ROOF, ROOF + 0.15, kit.M["steel"], coll)
+
+
+def furniture(kit, coll):
+    """What's left: a steel desk in the front office, a workbench in the back room, the radio
+    bench on the first floor, filing cabinets, the cab's console along its front. Low enough
+    to hop onto (COL_ boxes); scattered rubble."""
+    M = kit.M
+    t0, t1, t2, t3 = TOPS
+
+    def piece(name, x0, x1, y0, y1, z0, z1, mat, collide=True):
+        box(name, x0, x1, y0, y1, z0, z1, mat, coll)
+        if collide:
+            kit.collider("COL", x0, x1, y0, y1, z0, z1)
+
+    # Front office: a steel desk against the west wall, its top on legs.
+    piece("desk_top", -3.7, -2.9, -2.6, -1.2, t0 + 0.72, t0 + 0.76, M["grey"])
+    for x in (-3.65, -2.95):
+        for y in (-2.55, -1.25):
+            box(kit.unique("desk_leg"), x - 0.02, x + 0.02, y - 0.02, y + 0.02, t0, t0 + 0.72, M["grey"], coll)
+    # Back room: a workbench along the back wall and a drum.
+    piece("workbench", -3.4, -0.6, 3.0, 3.7, t0, t0 + 0.85, M["steel"])
+    piece("drum", 0.2, 0.75, 2.9, 3.45, t0, t0 + 0.88, M["steel"])
+    # First floor: the radio bench under the back windows, a cabinet by the stairwell door.
+    piece("radio_bench", -3.6, -0.2, 3.0, 3.7, t1, t1 + 0.78, M["grey"])
+    piece("radio_rack", -3.3, -2.5, 3.2, 3.7, t1 + 0.78, t1 + 1.45, M["grey"], collide=False)
+    piece("cabinet1", 0.3, 0.95, 1.4, 2.0, t1, t1 + 1.3, M["grey"])
+    # Second floor: filing cabinets, one toppled.
+    piece("cabinet2", -3.7, -3.2, -1.0, -0.4, t2, t2 + 1.3, M["grey"])
+    piece("cabinet3", -2.6, -1.3, 2.3, 2.8, t2, t2 + 0.5, M["grey"])
+    # The cab: a console along the front and round the corners.
+    piece("console_front", -IN, IN, -IN, -IN + 0.7, t3, t3 + 0.9, M["grey"])
+    piece("console_west", -IN, -IN + 0.7, -IN + 0.7, -1.2, t3, t3 + 0.9, M["grey"])
+    piece("console_east", IN - 0.7, IN, -IN + 0.7, -2.6, t3, t3 + 0.9, M["grey"])
+    # Rubble.
+    for k, (x0, x1, y0, y1, z) in enumerate([(-3.6, 0.9, -3.6, 0.4, t0), (-3.6, 0.9, 0.6, 3.6, t0),
+                                            (-3.6, 0.9, -3.6, 3.6, t1), (-3.6, 0.9, -3.6, 3.6, t2),
+                                            (-3.0, 3.0, -2.5, 3.5, t3), (EAST[0], EAST[1], -3.6, -2.5, t0)]):
+        K.debris(kit, coll, x0, x1, y0, y1, z, 14, seed=k)
+
+
+def build():
+    reset()
+    kit = K.Kit("control tower")
+    floors(kit, kit.coll("floors"))
+    for k in range(3):
+        storey_walls(kit, k, kit.coll(f"storey{k}"))
+    stairwell(kit, kit.coll("stairwell"))
+    partitions(kit, kit.coll("partitions"))
+    cab(kit, kit.coll("cab"))
+    furniture(kit, kit.coll("furniture"))
+    kit.finish()
+
+
+def main():
+    build()
+    blend = os.path.join(HERE, "control-tower.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=blend, compress=True)
+    out = os.path.join(HERE, "..", "Sources", "IslandCore", "Models", "control-tower.glb")
+    export.export(os.path.normpath(out))
+    deps = bpy.context.evaluated_depsgraph_get()
+    tris = 0
+    for o in bpy.data.objects:
+        if o.type == "MESH" and not o.hide_render:
+            m = o.evaluated_get(deps).data
+            m.calc_loop_triangles()
+            tris += len(m.loop_triangles)
+    print(f"triangles: {tris}")
+
+
+if __name__ == "__main__":
+    main()
