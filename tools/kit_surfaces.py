@@ -57,7 +57,7 @@ def enrich(out):
     peel_d = tiled(load("peeling-detail.jpg"))
     lum = (peel ** 2.2) @ np.array([0.3, 0.59, 0.11])
     lum = lum / lum.mean()
-    for name, amount in (("plaster", 0.45), ("concrete", 0.35)):
+    for name, amount in (("plaster", 0.18), ("concrete", 0.35)):
         c = load(f"{name}.jpg") ** 2.2
         c = c * (1 + amount * (np.clip(lum, 0.5, 1.6) - 1))[..., None]
         Image.fromarray((np.clip(c, 0, 1) ** (1 / 2.2) * 255 + 0.5).astype(np.uint8)).save(
