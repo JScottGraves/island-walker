@@ -1,6 +1,5 @@
 #if canImport(MetalKit)
 import Metal
-import QuartzCore
 import MetalKit
 import MetalFX
 import os
@@ -75,23 +74,13 @@ public final class TerrainRenderer {
         var previousCamera: SIMD4<Float>
         var frame: SIMD4<Float>
         var jitter: SIMD4<Float>
-        /// The floodlights (Floodlights): position (xyz) and cos inner cone (w); aim (xyz) and
-        /// cos outer cone (w); how many are lit (lampLight.w, 0 by day); a lit glass's radiance,
-        /// a floodlight's intensity (the reach's reference) and how monochrome their light is
-        /// (lampGlass x, y, w); each lamp's colour at its output (luminance, rgb) and
-        /// intensity (w, renderer irradiance at 1 m).
-        var lampPosition: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
-        var lampDirection: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        /// The lamps (Floodlights): how many are in the frame's lamp buffer (lampLight.w, 0 by
+        /// day); a lit glass's radiance, a floodlight's intensity (the halo's reference) and how
+        /// monochrome their light is (lampGlass x, y, w).
         var lampLight: SIMD4<Float> = .zero
         var lampGlass: SIMD4<Float> = .zero
-        var lampColour: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
         /// The walker's body as three spheres hiding the sky (walkerSkyOcclusion).
         var walkerSpheres: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
-        /// How far (m) each lamp's shadow rays stop short of it: clear of a floodlight's head,
-        /// a few centimetres for a bulb (its shade must still cast its shadow).
-        var lampClearance: SIMD4<Float> = .zero
-        /// How far (m) each lamp's light reaches before it is faded out (Floodlights.Lamp.reach).
-        var lampReach: SIMD4<Float> = .zero
     }
 
     /// How terrain casts sun shadows.
@@ -185,10 +174,10 @@ public final class TerrainRenderer {
         let resolved: [MTLTexture]
         let depth: MTLTexture
         /// With ray tracing: each pixel's surface position and normal, and its sun visibility;
-        /// with lamps as well, which of them it sees past the buildings (lampLight, one channel
-        /// per lamp; shading lights it with its own normals), and which lamps the buildings hide
-        /// from every other pixel's 2×2 block (lampMasks, half size).
-        let surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
+        /// with lamps as well, the light grid (lampTiles: each 16 px tile's lamps), the shadow
+        /// ratio as sampled (lampRaw) and denoised (lamp, which shading reads), and its history.
+        let surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampRaw: MTLTexture?
+        let lampHistory: [MTLTexture], lampTiles: MTLBuffer?
         let clouds: MTLTexture, cloudDistance: MTLTexture
         let history: [MTLTexture], historyDistance: [MTLTexture]
     }
@@ -358,13 +347,22 @@ public final class TerrainRenderer {
     /// Overrides every lamp's type (a structure's "lamp" property), or `lampsOff` keeps them dark.
     public var lampType: SodiumLamp?
     public var lampsOff = false
-    /// The buildings' shadows from each lamp on every pixel's surface (lampLight) and the halo
-    /// pass; with ray tracing and lamps.
+    /// The light grid (lampTiles), the shadow rays (lampSample) and their denoising
+    /// (lampDenoise), with ray tracing and lamps; and the halo pass.
+    let lampTilesPipeline: MTLComputePipelineState?
     let lampLightPipeline: MTLComputePipelineState?
+    let lampDenoisePipeline: MTLComputePipelineState?
     let lampGlowPipeline: MTLRenderPipelineState?
     let lampGlowDepthState: MTLDepthStencilState
     /// Bound in place of the lamp texture when there is none (the shaders don't read it then).
     let noLampTexture: MTLTexture
+    /// Stand-ins for the lamp buffer and light grid when no lamps are lit (the shading passes
+    /// declare them).
+    let noLampBuffer: MTLBuffer
+    /// Where each building bulb's light can reach (Floodlights.volumes): the grids' headers and
+    /// their cells' bits.
+    let lampVolumeHeaders: MTLBuffer
+    let lampVolumeCells: MTLBuffer
     /// Bound for the far stands' views where there is no flora (never read then).
     let noFarViews: MTLBuffer
     /// Seconds of wind so far: how far the trade wind has carried the cloud texture.
@@ -542,10 +540,14 @@ public final class TerrainRenderer {
         floodlights = Floodlights(structures: structures)
         if !floodlights.lamps.isEmpty {
             if shadows == .rayTraced {
-                let f = try library.makeFunction(name: "lampLight", constantValues: constants)
+                let f = try library.makeFunction(name: "lampSample", constantValues: constants)
                 lampLightPipeline = try device.makeComputePipelineState(function: f)
+                lampTilesPipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "lampTiles", constantValues: constants))
+                lampDenoisePipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "lampDenoise", constantValues: constants))
             } else {
                 lampLightPipeline = nil
+                lampTilesPipeline = nil
+                lampDenoisePipeline = nil
             }
             let glow = MTLRenderPipelineDescriptor()
             glow.vertexFunction = library.makeFunction(name: "lampGlowVertex")
@@ -560,6 +562,8 @@ public final class TerrainRenderer {
             lampGlowPipeline = try device.makeRenderPipelineState(descriptor: glow)
         } else {
             lampLightPipeline = nil
+            lampTilesPipeline = nil
+            lampDenoisePipeline = nil
             lampGlowPipeline = nil
         }
         let glowDepth = MTLDepthStencilDescriptor()
@@ -571,6 +575,16 @@ public final class TerrainRenderer {
         none.usage = [.shaderRead]
         guard let noLamp = device.makeTexture(descriptor: none) else { throw RendererError.setup("lamp placeholder") }
         noLampTexture = noLamp
+        guard let nb = device.makeBuffer(length: 256, options: .storageModePrivate) else { throw RendererError.setup("lamp placeholder") }
+        noLampBuffer = nb
+        let headers = floodlights.volumes.headers, cells = floodlights.volumes.words
+        guard let vh = headers.isEmpty ? device.makeBuffer(length: 64, options: .storageModeShared)
+                : device.makeBuffer(bytes: headers, length: headers.count * 16, options: .storageModeShared),
+              let vc = cells.isEmpty ? device.makeBuffer(length: 16, options: .storageModeShared)
+                : device.makeBuffer(bytes: cells, length: cells.count * 4, options: .storageModeShared)
+        else { throw RendererError.setup("lamp volumes") }
+        lampVolumeHeaders = vh
+        lampVolumeCells = vc
         guard let nf = device.makeBuffer(length: 32, options: .storageModeShared) else { throw RendererError.setup("far views placeholder") }
         noFarViews = nf
         flora = floraMaps != nil || floraSpecimens
@@ -948,8 +962,6 @@ public final class TerrainRenderer {
     /// frame's setup (fine detail, tree scatter and shadow maps, the sea's waves) with the depth
     /// prepass, the clouds, the sun's shadow rays, the lamps' rays, the shading of every surface,
     /// and the antialiasing resolve with the present.
-    /// How near a lamp (m) the camera must be for its shadow rays to be shared over 2×2 blocks.
-    static let lampShareRange = 30.0
     public static let timedPasses = ["depth", "clouds", "rays", "lamps", "surfaces", "post"]
 
     /// Renders a view offscreen and returns it as 8-bit RGB, top row first: `snapshotFrames`
@@ -1170,19 +1182,22 @@ public final class TerrainRenderer {
             d.storageMode = .private
             return device.makeTexture(descriptor: d)
         }
-        var surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampMasks: MTLTexture?
+        var surface: MTLTexture?, sun: MTLTexture?, nearSun: MTLTexture?, lamp: MTLTexture?, lampRaw: MTLTexture?
+        var lampHistory: [MTLTexture] = [], lampTiles: MTLBuffer?
         if lampLightPipeline != nil {
-            let m = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Uint, width: (width + 1) / 2,
-                                                             height: (height + 1) / 2, mipmapped: false)
-            m.usage = [.shaderRead, .shaderWrite]
-            m.storageMode = .private
-            lampMasks = device.makeTexture(descriptor: m)
-            if lampMasks == nil { return nil }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
             d.usage = [.shaderRead, .shaderWrite]
             d.storageMode = .private
             lamp = device.makeTexture(descriptor: d)
-            if lamp == nil { return nil }
+            let half = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Uint, width: (width + 1) / 2,
+                                                                height: (height + 1) / 2, mipmapped: false)
+            half.usage = [.shaderRead, .shaderWrite]
+            half.storageMode = .private
+            lampRaw = device.makeTexture(descriptor: half)
+            lampHistory = (0..<2).compactMap { _ in device.makeTexture(descriptor: d) }
+            let tiles = ((width + 15) / 16) * ((height + 15) / 16)
+            lampTiles = device.makeBuffer(length: tiles * 16 * 4, options: .storageModePrivate)
+            if lamp == nil || lampRaw == nil || lampHistory.count < 2 || lampTiles == nil { return nil }
         }
         if sunShadowPipeline != nil {
             let surfaceDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Uint, width: width, height: height, mipmapped: false)
@@ -1208,7 +1223,7 @@ public final class TerrainRenderer {
         return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
                        drawableWidth: drawableWidth, drawableHeight: drawableHeight,
                        color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, nearSun: nearSun, lamp: lamp,
-                       lampMasks: lampMasks,
+                       lampRaw: lampRaw, lampHistory: lampHistory, lampTiles: lampTiles,
                        clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
     }
 
@@ -1284,64 +1299,37 @@ public final class TerrainRenderer {
         enc.setVertexTexture(detail.texture, index: 3)
     }
 
-    /// Each lamp's light for this frame's uniforms: nothing by day (count 0), otherwise its
-    /// pose, cone, colour and intensity at the photocell's warm-up for `hour` and `day`.
+    /// Each lamp's light for this frame: nothing by day (count 0), otherwise every lamp whose
+    /// light reaches the view (Floodlights.visible) in the frame's lamp buffer, nearest first,
+    /// with its pose, cone, colour and intensity at the photocell's warm-up for `hour` and `day`.
     func setLamps(_ u: inout Uniforms) {
         u.lampLight = .zero
         u.lampGlass = .zero
-        u.lampColour = (.zero, .zero, .zero, .zero)
-        guard !lampsOff else { litLamps = []; slotLamps = []; lampSlots = LampSlots(); return }
+        frameLamps = nil
+        visibleLamps = []
+        guard !lampsOff else { return }
         let light = floodlights.light(hour: hour, day: day, override: lampType)
-        guard !light.isEmpty else { litLamps = []; slotLamps = []; lampSlots = LampSlots(); return }
-        // The lamps nearest the eye this frame (Floodlights.nearest), floodlights first.
+        guard !light.isEmpty else { return }
         let eye = SIMD3<Double>(u.cameraPosition)
-        lampFrame += 1
-        litLamps = floodlights.nearest(eye, previous: litLamps, sees: { k in
-            // A bulb whose light the eye can't see is dropped, but only after it has stayed out
-            // of sight a moment (`lampSightHold` frames): no flicker at a door's edge.
-            if floodlights.seesLight(k, from: eye) { lampSeen[k] = lampFrame }
-            return lampFrame - (lampSeen[k] ?? Int.min / 2) <= Self.lampSightHold
-        })
-        // Lamps fade in and out of the slots over LampSlots.fade, not switch; at once with no
-        // history (a snapshot, a jump).
-        let now = CACurrentMediaTime()
-        let dt = lampClock.map { Swift.min(now - $0, 0.1) } ?? 0
-        lampClock = now
-        // Floodlights first in the uniforms (the halos draw the first few).
-        let slots = lampSlots.update(desired: litLamps, dt: dt, snap: !historyValid).sorted {
-            (floodlights.lamps[$0.lamp].indoor ? 1 : 0, $0.lamp) < (floodlights.lamps[$1.lamp].indoor ? 1 : 0, $1.lamp)
+        visibleLamps = Floodlights.visible(floodlights.lamps, viewProjection: u.viewProjection, eye: eye)
+        guard !visibleLamps.isEmpty else { return }
+        let data = visibleLamps.map { k -> Floodlights.GPULamp in
+            let lamp = floodlights.lamps[k]
+            return Floodlights.GPULamp(lamp, colour: SIMD3<Float>(light[k].colour) * Float(light[k].output),
+                                       volume: floodlights.volumes.slot(k))
         }
-        slotLamps = slots.map(\.lamp)
-        let lamps = slots.map { floodlights.lamps[$0.lamp] }
-        let lit = slots.map { light[$0.lamp] }
-        func position(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].position, lamps[k].cosInner) : .zero }
-        func direction(_ k: Int) -> SIMD4<Float> { k < lamps.count ? SIMD4(lamps[k].direction, lamps[k].cosOuter) : .zero }
-        func colour(_ k: Int) -> SIMD4<Float> {
-            k < lamps.count ? SIMD4(SIMD3<Float>(lit[k].colour) * Float(lit[k].output) * slots[k].weight, lamps[k].intensity) : .zero
-        }
-        func clearance(_ k: Int) -> Float { k < lamps.count ? lamps[k].clearance : 0 }
-        func reach(_ k: Int) -> Float { k < lamps.count ? lamps[k].reach : 1 }
-        u.lampPosition = (position(0), position(1), position(2), position(3))
-        u.lampDirection = (direction(0), direction(1), direction(2), direction(3))
-        u.lampColour = (colour(0), colour(1), colour(2), colour(3))
-        u.lampClearance = SIMD4(clearance(0), clearance(1), clearance(2), clearance(3))
-        u.lampReach = SIMD4(reach(0), reach(1), reach(2), reach(3))
-        u.lampLight = SIMD4(0, 0, 0, Float(lamps.count))
+        frameLamps = device.makeBuffer(bytes: data, length: data.count * MemoryLayout<Floodlights.GPULamp>.stride,
+                                       options: .storageModeShared)
+        u.lampLight = SIMD4(0, 0, 0, Float(data.count))
         u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0,
-                            Float(floodlights.monochrome(override: lampType, of: slots.map(\.lamp))))
+                            Float(floodlights.monochrome(override: lampType, of: visibleLamps)))
     }
 
-    /// The lamps lit straight this frame (indices into floodlights.lamps, as in the uniforms).
-    var litLamps: [Int] = []
-    /// The frame each bulb's light was last in sight (Floodlights.seesLight), and the count.
-    var lampSeen: [Int: Int] = [:]
-    var lampFrame = 0
-    /// The lit slots' lamps and fades, and when they were last updated.
-    var lampSlots = LampSlots()
-    /// The lamps in the uniforms' slots this frame, in order (litLamps and those fading out).
-    var slotLamps: [Int] = []
-    var lampClock: CFTimeInterval?
-    static let lampSightHold = 20
+    /// The lamps in this frame's lamp buffer (indices into floodlights.lamps), and the buffer.
+    var visibleLamps: [Int] = []
+    var frameLamps: MTLBuffer?
+    /// Which of the two lamp shadow histories is this frame's.
+    var lampHistoryIndex = 0
 
     /// Gives each of the frame's nodes its slot of the vertex pool and encodes the bake of
     /// those new to the pool or whose data has changed (within `bakeBudget`). After the fine
@@ -1637,33 +1625,35 @@ public final class TerrainRenderer {
             rays.endEncoding()
         }
 
-        // Which floodlights every pixel's surface sees past the buildings, at night.
+        // The lamps' shadows at night: the light grid, a couple of shadow rays per pixel, and
+        // their denoising.
         let lampsLit = u.lampLight.w > 0.5
-        if lampsLit, let lampLightPipeline, let surface = targets.surface, let lamp = targets.lamp, let masks = targets.lampMasks,
+        if lampsLit, let lampLightPipeline, let lampTilesPipeline, let lampDenoisePipeline, let frameLamps,
+           let surface = targets.surface, let lamp = targets.lamp, let raw = targets.lampRaw, let tiles = targets.lampTiles,
            let enc = lampsCmd.makeComputeCommandEncoder() {
             enc.label = "lamps"
-            enc.setComputePipelineState(lampLightPipeline)
+            enc.setComputePipelineState(lampTilesPipeline)
             enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-            enc.setTextures([surface, targets.depth, lamp, masks], range: 0..<4)
+            enc.setBuffer(frameLamps, offset: 0, index: 1)
+            enc.setBuffer(tiles, offset: 0, index: 2)
+            enc.setBuffer(lampVolumeHeaders, offset: 0, index: 3)
+            enc.setBuffer(lampVolumeCells, offset: 0, index: 6)
+            enc.setTextures([surface, targets.depth], range: 0..<2)
+            enc.dispatchThreadgroups(MTLSize(width: (width + 15) / 16, height: (height + 15) / 16, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+            enc.setComputePipelineState(lampLightPipeline)
+            enc.setTextures([surface, targets.depth, raw], range: 0..<3)
             walkerShadows?.bind(enc, raysIndex: 7, accelIndex: 8)
             if let buildings, let accel = buildings.accel {
                 enc.setAccelerationStructure(accel, bufferIndex: 4)
                 var origin = buildings.accelOrigin
                 enc.setBytes(&origin, length: 12, index: 5)
             }
-            // Within kLampShareRange of a lamp its shadow rays pass close to its building's
-            // triangles and cost the most (10 ms at the pilot shack's door at 1440p): trace them
-            // at one pixel per 2×2 block, then the rest, sharing them where they agree. Further
-            // off, one pass is cheaper than the two passes' reads (0.8 against 2.8 ms on the runway).
-            let nearest = slotLamps.map { simd_distance(SIMD3<Double>(floodlights.lamps[$0].position), eye) }.min() ?? .infinity
-            var pass: UInt32 = nearest < TerrainRenderer.lampShareRange ? 0 : 2
-            enc.setBytes(&pass, length: 4, index: 2)
-            if pass == 0 {
-                enc.dispatchThreads(MTLSize(width: (width + 1) / 2, height: (height + 1) / 2, depth: 1),
-                                    threadsPerThreadgroup: group)
-                pass = 1
-                enc.setBytes(&pass, length: 4, index: 2)
-            }
+            enc.dispatchThreads(MTLSize(width: raw.width, height: raw.height, depth: 1), threadsPerThreadgroup: group)
+            lampHistoryIndex ^= 1
+            enc.setComputePipelineState(lampDenoisePipeline)
+            enc.setTextures([raw, surface, targets.depth, targets.lampHistory[lampHistoryIndex ^ 1],
+                             targets.lampHistory[lampHistoryIndex], lamp], range: 0..<6)
             enc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
             enc.endEncoding()
         }
@@ -1698,6 +1688,8 @@ public final class TerrainRenderer {
         bindTerrain(shade, frame: frameTerrain)
         if let sun = targets.sun { shade.setFragmentTexture(sun, index: 5) }
         shade.setFragmentTexture(lampsLit ? targets.lamp ?? noLampTexture : noLampTexture, index: 21)
+        shade.setFragmentBuffer(lampsLit ? frameLamps ?? noLampBuffer : noLampBuffer, offset: 0, index: 28)
+        shade.setFragmentBuffer(lampsLit ? targets.lampTiles ?? noLampBuffer : noLampBuffer, offset: 0, index: 29)
         shade.setFragmentTexture(canopy, index: 6)
         shade.setFragmentTexture(canopyCover, index: 7)
         shade.setFragmentTextures([groundAlbedo, groundNormal] + groundWeights, range: 12..<17)
@@ -1733,12 +1725,13 @@ public final class TerrainRenderer {
         // Then the breakers' lips and spray over it.
         ocean.drawLip(shade, uniforms: &u)
         // Halos round the lit lamps.
-        if lampsLit, let lampGlowPipeline {
+        if lampsLit, frameLamps != nil, let lampGlowPipeline {
             shade.setRenderPipelineState(lampGlowPipeline)
             shade.setDepthStencilState(lampGlowDepthState)
             shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
             shade.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: slotLamps.filter { !floodlights.lamps[$0].indoor }.count)
+            shade.setVertexBuffer(frameLamps ?? noLampBuffer, offset: 0, index: 28)
+            shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: visibleLamps.count)
         }
         shade.endEncoding()
 

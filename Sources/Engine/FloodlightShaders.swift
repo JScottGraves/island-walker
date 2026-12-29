@@ -1,7 +1,8 @@
-/// The floodlights at night (Floodlights): `lampLight` traces the buildings' shadows on every
-/// pixel's surface from the prepass, one channel per lamp, which the shading passes light
-/// with their own final normals (TerrainShaders: lampsSeen, lampsOn), and `lampGlow` draws a
-/// halo round each lamp in the moist air.
+/// The lamps at night (Floodlights): `lampTiles` lists the lamps reaching each tile of the
+/// screen, `lampSample` traces a couple of shadow rays per pixel for a ratio of the light the
+/// buildings let through, `lampDenoise` smooths it over neighbours and frames, and the shading
+/// passes light with every lamp of their tile and their own final normals times that ratio
+/// (TerrainShaders: lampsSeen, lampsOn). `lampGlow` draws a halo round each lamp in the moist air.
 /// Spliced in after the terrain's shaders (Uniforms, SunSurface, the structure map).
 let floodlightShaderSource = """
 // ---- Floodlights (Floodlights.swift) ----
@@ -12,112 +13,292 @@ let floodlightShaderSource = """
 // A bulb's radius (m) for its shade's soft shadow.
 constant float kBulbRadius = 0.04;
 
-// Two numbers in [0, 1) for a pixel's point of a bulb's disc: interleaved gradient noise,
-// stepped on by the golden ratios each frame while there is history to average them.
-float2 bulbDither(constant Uniforms &u, uint2 g) {
-    float2 p = float2(g);
-    float step = u.frame.z * u.jitter.w;
-    return float2(fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715))) + 0.618034 * step),
-                  fract(52.9829189 * fract(dot(p + 17.0, float2(0.00583715, 0.06711056))) + 0.754878 * step));
-}
-
-// Which lamps the buildings hide from a pass 1 pixel, from the pass 0 pixels of the 2×2
-// blocks touching it (their masks, one per block: the lamps hidden + 16 × the lamps traced).
-// `known`: the lamps those four settle: all four traced them and agree, and stand at this
-// pixel's distance (within 2%: the same surface, not one behind or in front). Depth alone
-// keeps the look-up cheap: this runs on every pixel a lamp reaches.
-uint sharedLampShadows(depth2d<float, access::read> depth, texture2d<uint, access::read_write> masks,
-                       uint2 g, uint2 size, thread uint &known) {
-    uint2 base = g & ~1u;
-    uint2 off = (g & 1u) * 2u;
-    uint2 last = (size - 1u) & ~1u;
-    uint2 corners[4] = { min(base, last), min(base + uint2(off.x, 0u), last), min(base + uint2(0u, off.y), last),
-                         min(base + off, last) };
-    // 1 − depth goes as 1 / distance with this projection.
-    float near = 1.0 - depth.read(g);
-    known = 15u;
-    uint hidden = 0u, shown = 0u;
-    for (int k = 0; k < 4; k++) {
-        float other = 1.0 - depth.read(corners[k]);
-        if (abs(other - near) > 0.02 * near) { known = 0u; return 0u; }
-        uint m = masks.read(corners[k] / 2u).r;
-        known &= m >> 4u;
-        hidden |= m & 15u;
-        shown |= ~m & 15u;
-    }
-    // Lamps some of them see and others don't: a shadow's edge, traced here.
-    known &= ~(hidden & shown);
-    return hidden & known;
-}
-
-// Near a lamp, two passes like the sun's: pass 0 traces the lamps' shadow rays at one pixel per
-// 2×2 block, pass 1 shares their answers where they agree and traces at the shadows' edges.
-// Pass 2 is the one pass that traces every pixel, cheaper when the lamps are all far off.
-kernel void lampLight(constant Uniforms &u [[buffer(0)]],
-                      constant uint &pass [[buffer(2)]],
+// The light grid (TerrainShaders: kLampTile, kTileLamps): one 8 × 8 threadgroup per tile,
+// each thread a pixel's surface (from the prepass, sky left out), lists the lamps that can
+// light some surface of the tile: within reach and facing it (a little past its terminator,
+// as lampWeight traces), the nearest (lowest index: the buffer is nearest first) when more do
+// than the list holds. Surfaces seen through the cab's glass are in the prepass too, so lamps
+// lighting the apron beyond count; a floor doesn't list the bulbs of the floor below, nor a
+// room a bulb certainly can't reach (lampReaches).
+kernel void lampTiles(constant Uniforms &u [[buffer(0)]],
+                      const device LampData *lamps [[buffer(1)]],
+                      device uint *tiles [[buffer(2)]],
+                      const device float4 *volumes [[buffer(3)]],
+                      const device uint *cells [[buffer(6)]],
                       texture2d<uint, access::read> surface [[texture(0)]],
                       depth2d<float, access::read> depth [[texture(1)]],
-                      texture2d<half, access::write> out [[texture(2)]],
-                      texture2d<uint, access::read_write> masks [[texture(3)]],
-                      primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
-                      constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
-                      constant WalkerRays &walker [[buffer(7)]],
-                      instance_acceleration_structure walkerBody [[buffer(8)]],
-                      uint2 gid [[thread_position_in_grid]]) {
-    uint2 g = pass == 0u ? gid * 2u : gid;   // (1: every pixel not traced in pass 0; 2: every one)
+                      uint2 local [[thread_position_in_threadgroup]],
+                      uint2 tile [[threadgroup_position_in_grid]],
+                      uint2 tiles2 [[threadgroups_per_grid]],
+                      uint t [[thread_index_in_threadgroup]],
+                      uint lane [[thread_index_in_simdgroup]],
+                      uint group [[simdgroup_index_in_threadgroup]],
+                      uint groups [[simdgroups_per_threadgroup]]) {
+    threadgroup atomic_uint hit[8];   // a bit per lamp (Floodlights.maxVisibleLamps = 256)
+    uint2 size = uint2(surface.get_width(), surface.get_height());
+    // An 8×8 group per tile, one pixel of each 2×2 block (the light falls off smoothly, so no lamp
+    // reaches a tile only between them).
+    uint2 g = tile * kLampTile + local * 2u;
+    uint2 q = min(g, size - 1u);
+    bool valid = all(g < size) && depth.read(q) < 1.0;
+    SunSurface s = sunSurface(surface, depth, q);
+    if (t < 8u) atomic_store_explicit(&hit[t], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint n = min(uint(u.lampLight.w), 256u);
+    for (uint w = 0u; w * 32u < n; w++) {
+        uint bits = 0u;
+        if (valid) {
+            for (uint b = 0u; b < 32u && w * 32u + b < n; b++) {
+                LampData L = lamps[w * 32u + b];
+                float3 l = L.position.xyz - s.p;
+                float d = length(l);
+                if (d < L.extra.y && (s.tree || dot(s.n, l) > -0.1 * d) && lampReaches(L, s.p, volumes, cells))
+                    bits |= 1u << b;
+            }
+        }
+        bits = simd_or(bits);
+        if (lane == 0u && bits != 0u) atomic_fetch_or_explicit(&hit[w], bits, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t == 0u) {
+        device uint *list = tiles + (tile.y * tiles2.x + tile.x) * (kTileLamps + 1u);
+        uint m = 0u;
+        for (uint w = 0u; w < 8u && m < kTileLamps; w++) {
+            uint bits = atomic_load_explicit(&hit[w], memory_order_relaxed);
+            while (bits != 0u && m < kTileLamps) {
+                uint b0 = ctz(bits);
+                bits &= bits - 1u;
+                list[1u + m++] = w * 32u + b0;
+            }
+        }
+        list[0] = m;
+    }
+}
+
+// Which pixel of each 2×2 block lampSample traces this frame: all four in turn, while there is
+// history to gather them (otherwise the first).
+uint2 lampBlockPixel(constant Uniforms &u) {
+    uint k = u.jitter.w > 0.5 ? uint(u.frame.z) % 4u : 0u;
+    const uint2 order[4] = { uint2(0, 0), uint2(1, 1), uint2(1, 0), uint2(0, 1) };
+    return order[k];
+}
+
+// A pixel's random number in [0, 1) this frame (a PCG hash of the pixel and frame).
+float lampRandom(constant Uniforms &u, uint2 g, uint salt) {
+    uint v = g.x * 1664525u + g.y * 1013904223u + uint(u.frame.z) * 2654435761u + salt * 374761393u;
+    v = v * 747796405u + 2891336453u;
+    v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
+    v = (v >> 22u) ^ v;
+    return float(v & 0xffffffu) / 16777216.0;
+}
+
+// The weight a lamp's light gets on the prepass's surface for picking which to trace and
+// for the shadow ratio: its light with the facing, traced a little past the surface's own
+// terminator (lampSide fades the light out there), where relief turned towards the lamp may
+// still catch it.
+float3 lampWeight(LampData L, SunSurface s, thread float3 &toLamp, thread float &dist) {
+    float3 beam = lampBeam(L, s.p, toLamp, dist);
+    if (s.tree) return beam;
+    float d = dot(s.n, toLamp);
+    return beam * (smoothstep(-0.1, 0.05, d) * (0.1 + 0.9 * saturate(d)));
+}
+
+float lampLuminance(float3 c) { return dot(c, float3(0.3, 0.6, 0.1)); }
+
+// What the buildings and the walker let through of lamp L to the surface.
+float lampVisibility(constant Uniforms &u, LampData L, SunSurface s, float3 toLamp, float dist, uint2 g,
+                     primitive_acceleration_structure buildings, float3 buildingOrigin,
+                     constant WalkerRays &walker, instance_acceleration_structure walkerBody) {
+    float clearance = L.extra.x;
+    if (kBuildingShadows) {
+        // Towards the lamp, against the buildings, relative to their origin where floats keep
+        // their millimetres. The ray stops short of the lamp's own head, yoke and arm (nothing
+        // else stands that close to it): entering their dense little cluster of triangles was
+        // most of the cost.
+        intersector<triangle_data> isect;
+        isect.accept_any_intersection(true);
+        float3 origin = s.p - buildingOrigin + s.n * 0.03;
+        float3 aim = toLamp;
+        float reach = dist;
+        if (clearance < 0.1) {
+            // A bulb is a few centimetres across, so its shade's shadow has a soft edge: each
+            // pixel aims at a point of its disc, a new one each frame (denoised over time).
+            float2 n = float2(lampRandom(u, g, 7u), lampRandom(u, g, 11u));
+            float3 side = normalize(cross(toLamp, abs(toLamp.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
+            float3 up = cross(side, toLamp);
+            float r = kBulbRadius * sqrt(n.x), a = 6.2831853 * n.y;
+            float3 to = toLamp * dist + (side * cos(a) + up * sin(a)) * r;
+            reach = length(to);
+            aim = to / reach;
+        }
+        ray r(origin, aim, 0.01, max(reach - clearance, 0.02));
+        if (isect.intersect(r, buildings).type != intersection_type::none) return 0.0;
+    }
+    // The walker's body.
+    return walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - clearance, 0.02));
+}
+
+// lampSample's answer packed: the ratio (rgb, as halves), 1 − depth, and the strongest lamp's
+// index + 1 (0 for none).
+uint4 lampSampleWord(float3 ratio, float near, int strongest) {
+    return uint4(as_type<uint>(half2(ratio.rg)), as_type<uint>(half2(half(ratio.b), 0.0h)), as_type<uint>(near),
+                 uint(strongest + 1));
+}
+
+// The shadow ratio (rgb) at one pixel of each 2×2 block, a different one each frame (the
+// denoiser fills in the rest and averages them over frames): the light of its tile's lamps
+// the buildings and the walker let through over their whole light. The strongest lamp there
+// is traced, and one other picked in proportion to its light (an unbiased estimate of the
+// rest): two rays however many lamps there are. With it, 1 − depth at that pixel (as 1 /
+// distance; 0 for sky) and the strongest lamp (lampSampleWord).
+kernel void lampSample(constant Uniforms &u [[buffer(0)]],
+                       const device LampData *lamps [[buffer(1)]],
+                       const device uint *tiles [[buffer(2)]],
+                       const device float4 *volumes [[buffer(3)]],
+                       const device uint *cells [[buffer(6)]],
+                       texture2d<uint, access::read> surface [[texture(0)]],
+                       depth2d<float, access::read> depth [[texture(1)]],
+                       texture2d<uint, access::write> out [[texture(2)]],
+                       primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
+                       constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
+                       constant WalkerRays &walker [[buffer(7)]],
+                       instance_acceleration_structure walkerBody [[buffer(8)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    if (any(gid >= uint2(out.get_width(), out.get_height()))) return;
+    uint2 size = uint2(depth.get_width(), depth.get_height());
+    uint2 g = min(gid * 2u + lampBlockPixel(u), size - 1u);
+    float z = depth.read(g);
+    if (z >= 1.0) { out.write(lampSampleWord(float3(1.0), 0.0, -1), gid); return; }
+    SunSurface s = sunSurface(surface, depth, g);
+    const device uint *tile = tiles + lampTileIndex(u, float2(g)) * (kTileLamps + 1u);
+    uint count = min(tile[0], kTileLamps);
+    float3 origin = kBuildingShadows ? float3(buildingOrigin) : float3(0.0);
+    // The whole light, the strongest lamp, and the rest's total.
+    float3 whole = float3(0.0);
+    float total = 0.0, top = 0.0;
+    int strongest = -1, others = 0;
+    uint hidden = 0u;
+    float lum[kTileLamps];
+    for (uint k = 0; k < count; k++) {
+        float3 toLamp;
+        float dist;
+        LampData L = lamps[tile[1 + k]];
+        float3 f = lampWeight(L, s, toLamp, dist);
+        float l = lampLuminance(f);
+        lum[k] = l;
+        if (l < 1e-6) continue;
+        whole += f;
+        // A lamp certainly hidden here (lampReaches) lets none through, with no ray.
+        if (!lampReaches(L, s.p, volumes, cells)) { hidden |= 1u << k; continue; }
+        total += l;
+        others++;
+        if (l > top) { top = l; strongest = int(k); }
+    }
+    if (strongest < 0) {
+        out.write(lampSampleWord(hidden != 0u ? float3(0.0) : float3(1.0), 1.0 - z, -1), gid);
+        return;
+    }
+    // One ray, however many lamps: to the strongest where it gives nearly all the light (as in a
+    // room with its own bulb), otherwise to a lamp picked in proportion to its light, its
+    // estimate scaled by the inverse of that chance (unbiased; the denoiser evens it out).
+    float3 through = float3(0.0);
+    int picked = strongest;
+    float scale = 1.0;
+    if (others > 1 && top < 0.9 * total) {
+        float pick = lampRandom(u, g, 3u) * total;
+        for (uint k = 0; k < count; k++) {
+            float l = lum[k];
+            if ((hidden & (1u << k)) != 0u || l < 1e-6) continue;
+            picked = int(k);
+            pick -= l;
+            if (pick <= 0.0) break;
+        }
+        scale = total / lum[picked];
+    } else {
+        // The others' light, so little, goes through as unshadowed as the strongest's does.
+        scale = total / top;
+    }
+    {
+        float3 toLamp;
+        float dist;
+        LampData L = lamps[tile[1 + picked]];
+        float3 f = lampWeight(L, s, toLamp, dist);
+        through = f * scale * lampVisibility(u, L, s, toLamp, dist, g, buildings, origin, walker, walkerBody);
+    }
+    float3 ratio = clamp(through / max(whole, float3(1e-9)), 0.0, 8.0);
+    out.write(lampSampleWord(ratio, 1.0 - z, int(tile[1 + strongest])), gid);
+}
+
+// The shadow ratio for every pixel: from the traced pixels of its own and the eight blocks
+// round it in its tile of the light grid, on the same surface (by depth), weighted by how near they are, then blended with
+// last frame's at the same point (reprojected; rejected where that point was something else,
+// at another distance, and clamped to the samples' range so a swinging door or the walker
+// leaves no trail). With it (a) the strongest lamp's index + 1 from the nearest of those
+// samples, for the shading's relief. The history keeps the ratio and the distance from that
+// frame's camera.
+kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
+                        texture2d<uint, access::read> raw [[texture(0)]],
+                        texture2d<uint, access::read> surface [[texture(1)]],
+                        depth2d<float, access::read> depth [[texture(2)]],
+                        texture2d<half, access::read> history [[texture(3)]],
+                        texture2d<half, access::write> nextHistory [[texture(4)]],
+                        texture2d<half, access::write> out [[texture(5)]],
+                        uint2 g [[thread_position_in_grid]]) {
     uint2 size = uint2(out.get_width(), out.get_height());
     if (any(g >= size)) return;
-    if (pass == 1u && all((g & 1u) == 0u)) return;
+    float z = depth.read(g);
+    if (z >= 1.0) { out.write(half4(1.0, 1.0, 1.0, 0.0), g); nextHistory.write(half4(1.0, 1.0, 1.0, 0.0), g); return; }
     SunSurface s = sunSurface(surface, depth, g);
-    // 1 for each lamp the buildings don't hide; 0 where it is hidden or doesn't reach.
-    float4 seen = float4(0.0);
-    int count = int(u.lampLight.w);
-    uint hidden = 0u, traced = 0u, known = 0u, shared = 0u;
-    if (!s.sky) {
-        if (kBuildingShadows && pass == 1u) shared = sharedLampShadows(depth, masks, g, size, known);
-        for (int i = 0; i < count; i++) {
-            float3 toLamp;
-            float dist;
-            float3 beam = lampBeam(u, i, s.p, toLamp, dist);
-            // Traced a little past the surface's own terminator (lampSide fades the light
-            // out there), where relief turned towards the lamp may still catch it.
-            float facing = s.tree ? 1.0 : smoothstep(-0.1, 0.05, dot(s.n, toLamp));
-            if (max(beam.r, max(beam.g, beam.b)) * facing < 1e-5) continue;
-            uint bit = 1u << uint(i);
-            if (kBuildingShadows && (known & bit) != 0u) {
-                if ((shared & bit) != 0u) continue;
-            } else if (kBuildingShadows) {
-                // Towards the lamp, against the buildings, relative to their origin where
-                // floats keep their millimetres. The ray stops short of the lamp's own head,
-                // yoke and arm (nothing else stands that close to it): entering their dense
-                // little cluster of triangles was most of the cost.
-                intersector<triangle_data> isect;
-                isect.accept_any_intersection(true);
-                float3 origin = s.p - float3(buildingOrigin) + s.n * 0.03;
-                float3 aim = toLamp;
-                float reach = dist;
-                if (u.lampClearance[i] < 0.1) {
-                    // A bulb is a few centimetres across, so its shade's shadow has a soft edge:
-                    // each pixel aims at a point of its disc, shifted with the pixel and frame
-                    // (history averages them; without it they hold still).
-                    float2 n = bulbDither(u, g);
-                    float3 side = normalize(cross(toLamp, abs(toLamp.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
-                    float3 up = cross(side, toLamp);
-                    float r = kBulbRadius * sqrt(n.x), a = 6.2831853 * n.y;
-                    float3 to = toLamp * dist + (side * cos(a) + up * sin(a)) * r;
-                    reach = length(to);
-                    aim = to / reach;
-                }
-                ray r(origin, aim, 0.01, max(reach - u.lampClearance[i], 0.02));
-                traced |= bit;
-                if (isect.intersect(r, buildings).type != intersection_type::none) { hidden |= bit; continue; }
-            }
-            // The walker's body, per pixel (not in the shared masks).
-            seen[i] = walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - u.lampClearance[i], 0.02));
+    // 1 − depth goes as 1 / distance with this projection.
+    float near = 1.0 - z;
+    int2 block = int2(g / 2u);
+    int2 blocks = int2(raw.get_width(), raw.get_height());
+    float2 offset = float2(lampBlockPixel(u));
+    float3 sum = float3(0.0), lo = float3(8.0), hi = float3(0.0);
+    float weight = 0.0;
+    float3 closest = float3(1.0);
+    float closestGap = 1e30;
+    uint strongest = 0u;
+    // Only blocks of the same light grid tile: their ratios are over the same lamps.
+    int2 tile = int2(g) / int(kLampTile);
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int2 b = clamp(block + int2(dx, dy), int2(0), blocks - 1);
+            if (any((b * 2) / int(kLampTile) != tile)) continue;
+            uint4 v = raw.read(uint2(b));
+            float gap = abs(as_type<float>(v.z) - near) / max(near, 1e-9);
+            float3 r = float3(float2(as_type<half2>(v.x)), float(as_type<half2>(v.y).x));
+            if (gap < closestGap) { closestGap = gap; closest = r; strongest = v.w; }
+            if (gap > 0.03) continue;
+            float2 at = float2(b * 2) + offset;
+            float2 d = at - float2(g);
+            float w = exp(-0.3 * dot(d, d));
+            sum += r * w;
+            weight += w;
+            lo = min(lo, r);
+            hi = max(hi, r);
         }
     }
-    out.write(half4(seen), g);
-    if (pass == 0u) masks.write(uint4(hidden + 16u * traced), gid);
+    float3 r = weight > 0.0 ? sum / weight : closest;
+    if (weight <= 0.0) { lo = r; hi = r; }
+    float3 result = r;
+    if (u.frame.w > 0.5) {
+        float4 clip = u.previousViewProjection * float4(s.p - u.previousCamera.xyz, 1.0);
+        if (clip.w > 0.0) {
+            float2 uv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+            float2 at = uv * float2(size);
+            if (all(at >= 0.0) && all(at < float2(size))) {
+                half4 h = history.read(uint2(at));
+                float before = length(s.p - u.previousCamera.xyz);
+                if (abs(float(h.a) - before) < 0.03 * before + 0.05) {
+                    float3 past = clamp(float3(h.rgb), lo - 0.03, hi + 0.03);
+                    result = mix(past, r, 0.25);
+                }
+            }
+        }
+    }
+    out.write(half4(half3(result), half(strongest)), g);
+    nextHistory.write(half4(half3(result), half(length(s.p - u.cameraPosition))), g);
 }
 
 // A halo round each lit lamp: light scattered by the haze near it, brightest looking into
@@ -133,12 +314,15 @@ struct GlowOut {
 constant float kGlowRadius = 1.8;
 
 vertex GlowOut lampGlowVertex(uint vid [[vertex_id]], uint lamp [[instance_id]],
-                              constant Uniforms &u [[buffer(1)]]) {
+                              constant Uniforms &u [[buffer(1)]],
+                              const device LampData *lamps [[buffer(28)]]) {
+    LampData L = lamps[lamp];
     float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
     float2 c = corners[vid];
-    float3 p = u.lampPosition[lamp].xyz;
-    // A dimmer lamp's halo is smaller (a door bulb's against a floodlight's).
-    float scale = clamp(sqrt(u.lampColour[lamp].w / max(u.lampGlass.y, 1e-3)), 0.3, 1.0);
+    float3 p = L.position.xyz;
+    // A dimmer lamp's halo is smaller (a door bulb's against a floodlight's); a building's
+    // bulbs' smallest of all.
+    float scale = clamp(sqrt(L.colour.w / max(u.lampGlass.y, 1e-3)), L.extra.z > 0.5 ? 0.15 : 0.3, 1.0);
     float radius = kGlowRadius * scale;
     float3 toEye = u.cameraPosition - p;
     float dist = length(toEye);
@@ -152,10 +336,10 @@ vertex GlowOut lampGlowVertex(uint vid [[vertex_id]], uint lamp [[instance_id]],
     o.position = u.viewProjection * float4(world - u.cameraPosition, 1.0);
     o.corner = c;
     // Looking into the beam the glare is strong; from behind or aside only the haze glows.
-    float facing = dot(-f, u.lampDirection[lamp].xyz);
-    float beam = smoothstep(u.lampDirection[lamp].w - 0.25, u.lampPosition[lamp].w, -facing);
+    float facing = dot(-f, L.direction.xyz);
+    float beam = smoothstep(L.direction.w - 0.25, L.position.w, -facing);
     o.strength = 0.12 + beam;
-    o.colour = u.lampColour[lamp].rgb * u.lampGlass.x;
+    o.colour = L.colour.rgb * u.lampGlass.x;
     o.radius = radius;
     return o;
 }

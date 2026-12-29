@@ -268,6 +268,8 @@ fragment float4 clusterFragment(ClusterOut in [[stage_in]], bool front [[front_f
                                 texture2d<float> skyVisibility [[texture(8)]],
                                 texture2d_array<float, access::read> horizons [[texture(9)]],
                                 texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                const device LampData *lampData [[buffer(28), function_constant(kRayTraced)]],
+                                const device uint *lampTiles [[buffer(29), function_constant(kRayTraced)]],
                                 texture2d_array<float> atlas [[texture(22)]],
                                 texture2d_array<float> heights [[texture(23)]]) {
     constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
@@ -280,7 +282,7 @@ fragment float4 clusterFragment(ClusterOut in [[stage_in]], bool front [[front_f
     // face it more squarely than the blades' own sides (kClusterSunlit; the far layer's
     // kCoverFarSunlit the same way), while the sky lights them a little less (kClusterSky).
     albedo *= kClusterSky;
-    float3 color = coverShade(u, albedo, n, t, in.world, in.position.xy, cloudShadows, tracedSun, skyVisibility, horizons, lampLit,
+    float3 color = coverShade(u, albedo, n, t, in.world, in.position.xy, cloudShadows, tracedSun, skyVisibility, horizons, lampLit, lampData, lampTiles,
                               kClusterSunlit / kClusterSky);
     return finishSurface(u, skyView, clouds, cloudDistance, color, in.world, in.position.xy);
 }

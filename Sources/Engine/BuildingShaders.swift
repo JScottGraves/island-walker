@@ -822,6 +822,8 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
                                  constant ParallaxParams &relief [[buffer(4)]],
                                  const device uchar *structures [[buffer(20)]],
                                  texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                const device LampData *lampData [[buffer(28), function_constant(kRayTraced)]],
+                                const device uint *lampTiles [[buffer(29), function_constant(kRayTraced)]],
                                  texture2d_array<float> modelBase [[texture(24)]],
                                  texture2d_array<float> modelNormal [[texture(25)]],
                                  texture2d_array<float> modelMetalRough [[texture(26)]],
@@ -854,8 +856,8 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
     }
     float3 l = normalize(u.sunDirection);
     // The lamps that light this pixel, and the strongest's direction for the relief's shadow.
-    LampsSeen lamps = { float4(0.0), -1, float3(0.0) };
-    if (kRayTraced) lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, false);
+    LampsSeen lamps = noLamps();
+    if (kRayTraced) lamps = lampsSeen(u, lampLit, lampData, lampTiles, in.position.xy, in.world, n, false);
     float3 lampL = kRayTraced ? lamps.toStrongest : float3(0.0);
     bool lampRelief = kRayTraced && lamps.strongest >= 0;
     // Block walls close up: the view ray followed into the joints (the ground's
@@ -997,17 +999,18 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         // A building's own bulb.
         float3 v = normalize(-in.relative);
         color += inside.glow.rgb * (0.35 + 0.65 * saturate(dot(n, v)));
-    } else if (in.material == kLamp && u.lampLight.w > 0.5) {
+    } else if (kRayTraced && in.material == kLamp && lamps.count > 0) {
         float3 v = normalize(-in.relative);
         float3 world = in.relative + u.cameraPosition;
-        int nearest = 0;
+        uint nearest = lamps.tile[1];
         float best = 1e30;
-        for (int i = 0; i < int(u.lampLight.w); i++) {
-            float3 d = u.lampPosition[i].xyz - world;
+        for (uint k = 0; k < lamps.count; k++) {
+            uint i = lamps.tile[1 + k];
+            float3 d = lamps.lamps[i].position.xyz - world;
             float d2 = dot(d, d);
             if (d2 < best) { best = d2; nearest = i; }
         }
-        color += u.lampColour[nearest].rgb * u.lampGlass.x * (0.35 + 0.65 * saturate(dot(n, v)));
+        color += lamps.lamps[nearest].colour.rgb * u.lampGlass.x * (0.35 + 0.65 * saturate(dot(n, v)));
     }
     // The walker's LEDs, always lit (their colour times their radiance is the tint).
     if (in.material == kWalkerLight) {

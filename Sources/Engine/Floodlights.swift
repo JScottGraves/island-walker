@@ -4,8 +4,12 @@ import IslandCore
 
 /// The island's floodlights (docs/models.md §lamps): the spot lights of every structure whose
 /// Blender model has them, in world space, switched on by a photocell at dusk. The renderer
-/// lights the surfaces near them (`lampLight` in TerrainShaders, ray-traced shadows against
-/// the buildings), makes their glass glow and draws a halo round each.
+/// lights the surfaces near them, every lamp in view at once: a light grid lists each screen
+/// tile's lamps, one shadow ray a pixel (at a quarter rate) to a lamp picked in proportion to
+/// its light gives the share that gets through, denoised over space and time
+/// (FloodlightShaders: lampTiles, lampSample, lampDenoise), and the shading sums the tile's
+/// lamps times that share (`lampsSeen`/`lampsOn` in TerrainShaders). It also makes their glass
+/// glow and draws a halo round each.
 public struct Floodlights: Sendable {
     public struct Lamp: Sendable, Equatable {
         /// World position (m) and the unit direction it points.
@@ -17,8 +21,8 @@ public struct Floodlights: Sendable {
         public var type: LampType
         /// Luminous intensity on its axis at full output, renderer irradiance at 1 m.
         public var intensity: Float
-        /// A bulb inside a building (IndoorLight bakes only its bounced light): lit straight
-        /// only while among the lamps nearest the eye (`nearest`), and drawn without a halo.
+        /// A bulb inside a building (IndoorLight bakes only its bounced light), its light kept
+        /// to where it can reach (`LampVolumes`), with a smaller halo.
         public var indoor: Bool = false
         /// How far (m) its shadow rays stop short of it: clear of a floodlight's own head and
         /// arm; a few centimetres for a bulb, whose shade must still cast its shadow.
@@ -50,12 +54,50 @@ public struct Floodlights: Sendable {
         }
     }
 
+    /// A lamp as the GPU's lamp buffer holds it (TerrainShaders: LampData).
+    public struct GPULamp {
+        public var position: SIMD4<Float>   // world position (m), cos inner cone
+        public var direction: SIMD4<Float>  // aim, cos outer cone
+        public var colour: SIMD4<Float>     // colour at its output (rgb), intensity
+        public var extra: SIMD4<Float>      // shadow rays' clearance (m), reach (m), 1 for a building's bulb,
+                                            // 1 + its LampVolumes grid × 32 + bit (0 without)
+
+        public init(_ lamp: Lamp, colour: SIMD3<Float>, volume: (grid: Int, bit: Int)? = nil) {
+            position = SIMD4(lamp.position, lamp.cosInner)
+            direction = SIMD4(lamp.direction, lamp.cosOuter)
+            self.colour = SIMD4(colour, lamp.intensity)
+            extra = SIMD4(lamp.clearance, lamp.reach, lamp.indoor ? 1 : 0, volume.map { Float(1 + $0.grid * 32 + $0.bit) } ?? 0)
+        }
+    }
+
+    /// The most lamps handed to the GPU in a frame (`visible`), the nearest.
+    public static let maxVisibleLamps = 256
+
+    /// The lamps whose light can reach something in view, nearest `eye` first, at most
+    /// `maxVisibleLamps`: those whose reach (a sphere round each) isn't wholly outside one of the
+    /// view's planes. `viewProjection` is camera-relative (Metal clip space, z 0…1).
+    public static func visible(_ lamps: [Lamp], viewProjection m: simd_float4x4, eye: SIMD3<Double>) -> [Int] {
+        // The planes from the matrix's rows (Gribb & Hartmann): left, right, bottom, top, near.
+        let r0 = SIMD4(m.columns.0.x, m.columns.1.x, m.columns.2.x, m.columns.3.x)
+        let r1 = SIMD4(m.columns.0.y, m.columns.1.y, m.columns.2.y, m.columns.3.y)
+        let r2 = SIMD4(m.columns.0.z, m.columns.1.z, m.columns.2.z, m.columns.3.z)
+        let r3 = SIMD4(m.columns.0.w, m.columns.1.w, m.columns.2.w, m.columns.3.w)
+        let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2].map { p -> SIMD4<Float> in
+            p / simd_length(SIMD3(p.x, p.y, p.z))
+        }
+        let kept = lamps.indices.compactMap { k -> (Int, Double)? in
+            let c = SIMD3<Float>(SIMD3<Double>(lamps[k].position) - eye)
+            let r = lamps[k].reach
+            for p in planes where simd_dot(SIMD3(p.x, p.y, p.z), c) + p.w < -r { return nil }
+            return (k, Double(simd_length(c)))
+        }
+        return kept.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(maxVisibleLamps).map(\.0)
+    }
+
     /// A bulb's reach (m): its light (a quarter of a floodlight's at 1 m, falling with the
     /// square of the distance) is a few thousandths of it past here, under the bounced light.
     public static let bulbReach: Float = 8
 
-    /// At most this many lamps are lit at once (the shaders' fixed array): `nearest`.
-    public static let maxLamps = 4
     /// A floodlight's luminous intensity on its axis at full output, as renderer irradiance at
     /// 1 m (sunlight is about 1.2); a structure's "lampIntensity" property sets its own. Far brighter than a real 250 W floodlight against the
     /// sun: the renderer's eye adapts to the night only 8× (SunPath's exposure cap), where a
@@ -70,47 +112,12 @@ public struct Floodlights: Sendable {
 
     public let lamps: [Lamp]
     public let interiors: [Interior]
+    /// Where each building bulb's light can reach.
+    public let volumes: LampVolumes
 
     public init(structures: [Structure]) {
         (lamps, interiors) = Self.build(structures)
-    }
-
-    /// The lamps lit straight this frame, at most `maxLamps`. Outdoors the floodlights and
-    /// door lamps within reach keep their places and bulbs only fill what is left; inside a
-    /// building its own bulbs come first. Within each, those giving the most light near `eye`
-    /// (intensity over distance squared, within reach); lamps already in `previous` count half
-    /// as much again, so two about as near don't swap back and forth. `sees` drops bulbs whose
-    /// light the eye can't see (`seesLight`).
-    public func nearest(_ eye: SIMD3<Double>, previous: [Int] = [], sees: (Int) -> Bool = { _ in true }) -> [Int] {
-        let inside = interiors.indices.first { interiors[$0].contains(eye) }
-        let scored = lamps.indices.compactMap { k -> (Int, Int, Double)? in
-            let lamp = lamps[k]
-            let d = simd_distance(SIMD3<Double>(lamp.position), eye)
-            guard d < Double(lamp.reach), !lamp.indoor || sees(k) else { return nil }
-            var score = Double(lamp.intensity) / Swift.max(d * d, 1)
-            if previous.contains(k) { score *= 1.5 }
-            let first = inside == nil ? !lamp.indoor : lamp.interior == inside
-            return (k, first ? 0 : 1, score)
-        }
-        let picked = scored.sorted { ($0.1, -$0.2) < ($1.1, -$1.2) }.prefix(Self.maxLamps).map(\.0)
-        return picked.sorted { (lamps[$0].indoor ? 1 : 0, $0) < (lamps[$1].indoor ? 1 : 0, $1) }
-    }
-
-    /// Whether the eye could see bulb k's light: a clear line through its building from the
-    /// eye to the bulb or to a point a metre round it (beside it, under it), so a bulb just
-    /// round a door frame, lighting a wall in view, still counts. Other lamps always.
-    public func seesLight(_ k: Int, from eye: SIMD3<Double>) -> Bool {
-        let lamp = lamps[k]
-        guard lamp.indoor, let i = lamp.interior, let sight = interiors[i].sight else { return true }
-        let e = SIMD3<Float>(interiors[i].local(eye))
-        let b = lamp.local
-        let round: [SIMD3<Float>] = [.zero, SIMD3(1, 0, -0.3), SIMD3(-1, 0, -0.3), SIMD3(0, 1, -0.3),
-                                     SIMD3(0, -1, -0.3), SIMD3(0, 0, -1.2)]
-        return round.contains { o in
-            let p = b + o
-            // A point round the bulb it can't itself light (through a wall) doesn't count.
-            return (o == .zero || sight.clear(b, p, margin: 0)) && sight.clear(e, p, margin: o == .zero ? 0.1 : 0)
-        }
+        volumes = LampVolumes(lamps: lamps, interiors: interiors)
     }
 
     /// Every lamp among `structures`' models, in world space. A structure's "lamp" property
@@ -139,7 +146,17 @@ public struct Floodlights: Sendable {
                 interiors.append(Interior(structure: s, lo: lo, hi: hi + SIMD3(0, 0, 3),
                                           sight: BuildingSight(mesh: model.meshWithoutDoors)))
             }
-            for l in model.lamps {
+            // ISLAND_BULB_COPIES=n: each bulb n times, a little apart, sharing its light (to time
+            // many lamps against few; the look stays about the same).
+            let copies = indoor ? Swift.max(1, ProcessInfo.processInfo.environment["ISLAND_BULB_COPIES"].flatMap(Int.init) ?? 1) : 1
+            let spread = (0..<copies).map { k -> SIMD3<Double> in
+                k == 0 ? .zero : SIMD3(0.2 * cos(Double(k) * 2.4), 0.2 * sin(Double(k) * 2.4), 0)
+            }
+            for base in model.lamps {
+              for offset in spread {
+                var l = base
+                l.position += offset
+                let intensity = intensity / Float(copies)
                 let p = s.world(u: l.position.x, v: l.position.y)
                 // +u along the axis, +v to its right: (ay, −ax).
                 let dx = l.direction.x * a.x + l.direction.y * a.y
@@ -149,6 +166,7 @@ public struct Floodlights: Sendable {
                                 direction: SIMD3<Float>(d), cosInner: Float(cos(l.innerCone)),
                                 cosOuter: Float(cos(l.outerCone)), type: type, intensity: intensity, indoor: indoor,
                                 interior: interior, local: SIMD3<Float>(l.position)))
+              }
             }
         }
         return (out, interiors)
@@ -183,31 +201,112 @@ public struct Floodlights: Sendable {
     }
 }
 
-/// The few slots lamps are lit straight in (Floodlights.maxLamps), each lamp's light faded in
-/// and out over `fade` seconds as the choice (Floodlights.nearest) changes, rather than
-/// switched. A lamp leaving keeps its slot while it fades; one wanting in waits for a free slot.
-public struct LampSlots: Sendable {
-    public static let fade = 0.7
-    /// The lamps in the slots and how far each is faded up (0–1).
-    var slots: [(lamp: Int, weight: Float)] = []
+/// Where each building bulb's light can reach: per building with an inside, a grid of
+/// `cell`-metre cells over its floors and a bulb's reach round them, with a bit per bulb (up to
+/// 32 a building) set in every cell the bulb sees some point of (its centre or a corner, through
+/// the building with its doors open: BuildingSight), and in the cells next to those. Outside a
+/// set cell the bulb is certainly hidden, so the GPU skips its rays there (lampTiles, lampSample).
+public struct LampVolumes: Sendable {
+    public static let cell: Float = 1
+    public struct Grid: Sendable {
+        public var structure: Structure
+        /// The grid's low corner (building frame: u, v, up) and its cells along each axis.
+        public var lo: SIMD3<Float>
+        public var dims: SIMD3<Int32>
+        /// Where its cells start in `words`.
+        public var offset: Int
+    }
+    public private(set) var grids: [Grid] = []
+    public private(set) var words: [UInt32] = []
+    /// Each bulb's grid and bit, by lamp index.
+    private var slots: [Int: (grid: Int, bit: Int)] = [:]
 
     public init() {}
 
-    /// The frame's lamps and their weights, given the lamps wanted lit, `dt` seconds after the
-    /// last frame; `snap` lights the wanted lamps at once (no history: a snapshot, a jump).
-    public mutating func update(desired: [Int], dt: Double, snap: Bool) -> [(lamp: Int, weight: Float)] {
-        if snap {
-            slots = desired.prefix(Floodlights.maxLamps).map { ($0, 1) }
-            return slots
+    public init(lamps: [Floodlights.Lamp], interiors: [Floodlights.Interior]) {
+        for (i, interior) in interiors.enumerated() {
+            guard let sight = interior.sight else { continue }
+            let bulbs = lamps.indices.filter { lamps[$0].interior == i }.prefix(32)
+            guard !bulbs.isEmpty else { continue }
+            let reach = Floodlights.bulbReach
+            let lo = SIMD3<Float>(interior.lo) - reach
+            let hi = SIMD3<Float>(interior.hi) + reach
+            let dims = SIMD3<Int32>(((hi - lo) / Self.cell).rounded(.up))
+            let count = Int(dims.x * dims.y * dims.z)
+            func index(_ c: SIMD3<Int32>) -> Int { Int((c.z * dims.y + c.y) * dims.x + c.x) }
+            // Each bulb's seen cells, one z slice at a time on every core.
+            var seen = [UInt32](repeating: 0, count: count)
+            let slices = Int(dims.z)
+            var bySlice = [[UInt32]](repeating: [], count: slices)
+            let lock = NSLock()
+            DispatchQueue.concurrentPerform(iterations: slices) { z in
+                var slice = [UInt32](repeating: 0, count: Int(dims.x * dims.y))
+                for (bit, k) in bulbs.enumerated() {
+                    let b = lamps[k].local
+                    for y in 0..<dims.y {
+                        for x in 0..<dims.x {
+                            let centre = lo + (SIMD3<Float>(Float(x), Float(y), Float(z)) + 0.5) * Self.cell
+                            // Only cells its reach meets.
+                            let nearest = simd_clamp(b, centre - 0.5 * Self.cell, centre + 0.5 * Self.cell)
+                            guard simd_distance(nearest, b) < reach else { continue }
+                            var points = [centre]
+                            for c in 0..<8 {
+                                points.append(centre + 0.5 * Self.cell * SIMD3<Float>(c & 1 == 0 ? -1 : 1, c & 2 == 0 ? -1 : 1, c & 4 == 0 ? -1 : 1))
+                            }
+                            let visible = points.contains { p in
+                                let d = p - b
+                                let l = simd_length(d)
+                                // From just off the bulb, clear of its own glass.
+                                return l < 0.1 || sight.clear(b + d / l * 0.06, p, margin: 0.02)
+                            }
+                            if visible { slice[Int(y * dims.x + x)] |= 1 << UInt32(bit) }
+                        }
+                    }
+                }
+                lock.lock(); bySlice[z] = slice; lock.unlock()
+            }
+            for z in 0..<slices { for (j, w) in bySlice[z].enumerated() { seen[z * Int(dims.x * dims.y) + j] = w } }
+            // And the cells next to them.
+            var grown = seen
+            for z in 0..<dims.z { for y in 0..<dims.y { for x in 0..<dims.x {
+                let w = seen[index(SIMD3(x, y, z))]
+                guard w != 0 else { continue }
+                for dz in -1...1 { for dy in -1...1 { for dx in -1...1 {
+                    let c = SIMD3<Int32>(x + Int32(dx), y + Int32(dy), z + Int32(dz))
+                    guard all(c .>= 0) && all(c .< dims) else { continue }
+                    grown[index(c)] |= w
+                } } }
+            } } }
+            for (bit, k) in bulbs.enumerated() { slots[k] = (grids.count, bit) }
+            grids.append(Grid(structure: interior.structure, lo: lo, dims: dims, offset: words.count))
+            words += grown
         }
-        let step = Float(Swift.max(dt, 0) / Self.fade)
-        slots = slots.compactMap { s in
-            let w = desired.contains(s.lamp) ? Swift.min(s.weight + step, 1) : s.weight - step
-            return w > 0 ? (s.lamp, w) : nil
+    }
+
+    /// Lamp k's grid and bit, if it is a building's bulb.
+    public func slot(_ k: Int) -> (grid: Int, bit: Int)? { slots[k] }
+
+    /// Whether lamp k's light may reach a point (world): always for a lamp without a grid.
+    public func reaches(_ k: Int, _ p: SIMD3<Double>) -> Bool {
+        guard let (g, bit) = slots[k] else { return true }
+        let grid = grids[g]
+        let l = grid.structure.local(x: p.x, y: p.y)
+        let q = (SIMD3<Float>(Float(l.u), Float(l.v), Float(p.z - grid.structure.elevation)) - grid.lo) / Self.cell
+        let c = SIMD3<Int32>(q.rounded(.down))
+        guard all(q .>= 0) && all(c .< grid.dims) else { return false }
+        return words[grid.offset + Int((c.z * grid.dims.y + c.y) * grid.dims.x + c.x)] & (1 << UInt32(bit)) != 0
+    }
+
+    /// The grids for the GPU (TerrainShaders: LampVolume), four float4 each: the structure's
+    /// world x, y, elevation and the cell size; its axis and the grid's low corner u, v; the
+    /// corner's height and the cells along u, v, up; where its cells start.
+    public var headers: [SIMD4<Float>] {
+        grids.flatMap { g -> [SIMD4<Float>] in
+            let a = g.structure.axis
+            return [SIMD4(Float(g.structure.x), Float(g.structure.y), Float(g.structure.elevation), Self.cell),
+                    SIMD4(Float(a.x), Float(a.y), g.lo.x, g.lo.y),
+                    SIMD4(g.lo.z, Float(g.dims.x), Float(g.dims.y), Float(g.dims.z)),
+                    SIMD4(Float(g.offset), 0, 0, 0)]
         }
-        for k in desired where slots.count < Floodlights.maxLamps && !slots.contains(where: { $0.lamp == k }) {
-            slots.append((k, Swift.min(step, 1)))
-        }
-        return slots
     }
 }

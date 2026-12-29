@@ -99,14 +99,9 @@ struct Uniforms {
     float4 previousCamera;  // last frame's camera position (xyz)
     float4 frame;           // render target width, height (px), frame number, history valid (0/1)
     float4 jitter;          // this frame's sub-pixel jitter (px, y down) in viewProjection; render scale; 1 with temporal history
-    float4 lampPosition[4]; // floodlights (Floodlights): world position (m), cos of the inner cone
-    float4 lampDirection[4];// their aim (unit), cos of the outer cone
-    float4 lampLight;       // how many are lit (w; 0 by day)
+    float4 lampLight;       // how many lamps are in the lamp buffer (w; 0 by day)
     float4 lampGlass;       // lit glass's radiance (x), a floodlight's intensity (y), 1 for monochromatic light (w)
-    float4 lampColour[4];   // each lamp's colour at its output (luminance), its intensity (w: irradiance at 1 m on axis)
     float4 walkerSpheres[3];  // the walker's body as spheres hiding the sky: centre (xyz), radius (w; 0 without one)
-    float4 lampClearance;   // how far (m) each lamp's shadow rays stop short of it (its own housing)
-    float4 lampReach;       // how far (m) each lamp's light reaches before it is faded out
 };
 
 // How much of the sky the walker's body leaves a point facing n: the analytic occlusion of
@@ -126,10 +121,23 @@ float walkerSkyOcclusion(constant Uniforms &u, float3 p, float3 n) {
     return visible;
 }
 
-// How far lamp i reaches (m): 220 for a floodlight, less as the square root of a
-// dimmer lamp's intensity (Floodlights.range); a bulb's 8 (Floodlights.bulbReach).
-float lampReach(constant Uniforms &u, int i) {
-    return max(u.lampReach[i], 1e-3);
+// One lamp as the GPU sees it (Floodlights.GPULamp): every lamp whose light reaches the view
+// is in one buffer, nearest the eye first.
+struct LampData {
+    float4 position;    // world position (m), cos of the inner cone
+    float4 direction;   // aim (unit), cos of the outer cone
+    float4 colour;      // colour at its output (luminance, rgb), intensity (w: irradiance at 1 m on axis)
+    float4 extra;       // how far (m) its shadow rays stop short of it (x: its own housing), its reach (y)
+};
+
+// The light grid: the lamps reaching each kLampTile × kLampTile pixel tile of the view, as a
+// count and up to kTileLamps indices into the lamp buffer (lampTiles fills it).
+constant uint kLampTile = 16;
+constant uint kTileLamps = 15;
+
+uint lampTileIndex(constant Uniforms &u, float2 pixel) {
+    uint across = (uint(u.frame.x) + kLampTile - 1) / kLampTile;
+    return (uint(pixel.y) / kLampTile) * across + uint(pixel.x) / kLampTile;
 }
 
 // Where a clip-space position from viewProjection falls on screen without this frame's
@@ -467,27 +475,31 @@ float tracedSunAt(texture2d<float, access::read> traced, uint2 pixel) {
     return v.x * v.y * v.w;
 }
 
-// ---- The floodlights' light in shading (FloodlightShaders: lampLight) ----
-// The prepass leaves only which lamps the buildings hide from each pixel (one channel per
-// lamp, 1 where it is seen); every shading pass lights its surface itself with its own final
-// normal, so parallax relief (ground textures, the paving's cracks, bark, block joints)
-// shows under the lamps as it does in the sun, its self-shadow marched towards the strongest.
+// ---- The lamps' light in shading (FloodlightShaders: lampTiles, lampSample, lampDenoise) ----
+// Every lamp reaching the view is in one buffer, and a light grid lists those reaching each
+// tile of the screen. Each shading pass lights its surface with every lamp of its tile itself,
+// unshadowed, with its own final normal, so parallax relief (ground textures, the paving's
+// cracks, bark, block joints) shows under the lamps as it does in the sun, its self-shadow
+// marched towards the strongest. The shadows come from the lamp prepass as a ratio per pixel
+// (rgb): the light the buildings and the walker let through over the unshadowed light, which
+// a couple of shadow rays per pixel estimate however many lamps there are (Heitz et al. 2018,
+// "Combining analytic direct illumination and stochastic shadows"), denoised over time.
 
-// Lamp i's light on a point p before the surface's facing: its colour and intensity, the
+// Lamp L's light on a point p before the surface's facing: its colour and intensity, the
 // beam, the inverse square and the fade out past its reach; the unit direction to it and its
 // distance through `toLamp` and `dist`.
-float3 lampBeam(constant Uniforms &u, int i, float3 p, thread float3 &toLamp, thread float &dist) {
-    float3 l = u.lampPosition[i].xyz - p;
+float3 lampBeam(LampData L, float3 p, thread float3 &toLamp, thread float &dist) {
+    float3 l = L.position.xyz - p;
     float d2 = dot(l, l);
     dist = sqrt(d2);
     toLamp = l / max(dist, 1e-4);
     // The beam, and a little spill past its edge off the reflector's rim and the glass, so
     // the ground under the pole isn't cut off black.
-    float c = dot(-toLamp, u.lampDirection[i].xyz);
-    float cone = smoothstep(u.lampDirection[i].w, u.lampPosition[i].w, c);
-    cone = max(cone, 0.08 * smoothstep(-0.3, u.lampDirection[i].w, c));
-    float window = saturate(1.0 - pow(dist / lampReach(u, i), 4.0));
-    return u.lampColour[i].rgb * (u.lampColour[i].w * cone * window * window / max(d2, 1.0));
+    float c = dot(-toLamp, L.direction.xyz);
+    float cone = smoothstep(L.direction.w, L.position.w, c);
+    cone = max(cone, 0.08 * smoothstep(-0.3, L.direction.w, c));
+    float window = saturate(1.0 - pow(dist / max(L.extra.y, 1e-3), 4.0));
+    return L.colour.rgb * (L.colour.w * cone * window * window / max(d2, 1.0));
 }
 
 // How squarely a surface of normal n faces a lamp: Lambert, or wrapped like the sun's on
@@ -502,40 +514,84 @@ float lampSide(float3 nGeometric, float3 toLamp, bool card) {
     return card ? 1.0 : smoothstep(-0.1, 0.05, dot(nGeometric, toLamp));
 }
 
-// Which lamps light a pixel: the prepass's visibility per lamp (`seen`), and the strongest of
-// them there (-1 for none, and by day) with the direction to it, which the relief's
-// self-shadow marches towards.
+// Whether lamp L's light may reach p: where a building's bulb is certainly hidden (another
+// floor, a closed room) its grid's cell lacks its bit (LampVolumes: a header of four float4 per
+// grid in `volumes`, the cells' bits in `cells`). Lamps without a grid reach everywhere.
+bool lampReaches(LampData L, float3 p, const device float4 *volumes, const device uint *cells) {
+    if (L.extra.w < 0.5) return true;
+    uint slot = uint(L.extra.w) - 1u;
+    uint grid = slot / 32u, bit = slot % 32u;
+    float4 h0 = volumes[grid * 4u], h1 = volumes[grid * 4u + 1u], h2 = volumes[grid * 4u + 2u], h3 = volumes[grid * 4u + 3u];
+    float dx = p.x - h0.x, dy = p.y - h0.y;
+    float3 q = float3(dx * h1.x + dy * h1.y, dx * h1.y - dy * h1.x, p.z - h0.z);
+    float3 c = (q - float3(h1.z, h1.w, h2.x)) / h0.w;
+    if (any(c < 0.0) || any(c >= h2.yzw)) return false;
+    uint3 i = uint3(c);
+    return ((cells[uint(h3.x) + (i.z * uint(h2.z) + i.y) * uint(h2.y) + i.x] >> bit) & 1u) != 0u;
+}
+
+// The lamps lighting a pixel: its tile's lamps, the share of their light the shadows let
+// through (`ratio`, rgb), and the strongest of them there (-1 for none, and by day) with the
+// direction to it, which the relief's self-shadow marches towards.
 struct LampsSeen {
-    float4 seen;
+    float3 ratio;
     int strongest;
     float3 toStrongest;
+    uint count;
+    const device LampData *lamps;
+    const device uint *tile;
 };
 
-// From the visibility, the point p and its geometric normal n (before any relief).
-LampsSeen lampsSeen(constant Uniforms &u, float4 seen, float3 p, float3 n, bool card) {
+LampsSeen noLamps() {
     LampsSeen ls;
-    ls.seen = seen;
+    ls.ratio = float3(0.0);
     ls.strongest = -1;
     ls.toStrongest = float3(0.0);
-    if (u.lampLight.w < 0.5) return ls;
-    float best = 1e-6;
-    for (int i = 0; i < int(u.lampLight.w); i++) {
-        if (seen[i] <= 0.0) continue;
-        float3 toLamp;
-        float dist;
-        float3 beam = lampBeam(u, i, p, toLamp, dist);
-        float strength = max(beam.r, max(beam.g, beam.b)) * seen[i] * lampFacing(n, toLamp, card);
-        if (strength > best) { best = strength; ls.strongest = i; }
-    }
-    if (ls.strongest >= 0) ls.toStrongest = normalize(u.lampPosition[ls.strongest].xyz - p);
+    ls.count = 0;
+    ls.lamps = nullptr;
+    ls.tile = nullptr;
     return ls;
 }
 
-// The same from the prepass's texture at the pixel's position.
-LampsSeen lampsSeen(constant Uniforms &u, texture2d<half, access::read> lamps, float2 position, float3 p, float3 n,
-                    bool card) {
-    float4 seen = u.lampLight.w < 0.5 ? float4(0.0) : float4(lamps.read(uint2(position)));
-    return lampsSeen(u, seen, p, n, card);
+// From the shadow ratio, the tile's list, the point p and its geometric normal n (before any
+// relief), the strongest lamp found among the tile's.
+LampsSeen lampsSeen(constant Uniforms &u, float3 ratio, const device LampData *lamps, const device uint *tile,
+                    float3 p, float3 n, bool card) {
+    LampsSeen ls = noLamps();
+    if (u.lampLight.w < 0.5) return ls;
+    ls.ratio = ratio;
+    ls.lamps = lamps;
+    ls.tile = tile;
+    ls.count = min(tile[0], kTileLamps);
+    float best = 1e-6;
+    for (uint k = 0; k < ls.count; k++) {
+        uint i = tile[1 + k];
+        float3 toLamp;
+        float dist;
+        float3 beam = lampBeam(lamps[i], p, toLamp, dist);
+        float strength = max(beam.r, max(beam.g, beam.b)) * lampFacing(n, toLamp, card);
+        if (strength > best) { best = strength; ls.strongest = int(i); ls.toStrongest = toLamp; }
+    }
+    return ls;
+}
+
+// The same from the prepass's ratio texture and the light grid at the pixel's position: the
+// strongest lamp there is the prepass's (its index + 1 in a, 0 for none), with no loop.
+LampsSeen lampsSeen(constant Uniforms &u, texture2d<half, access::read> ratios, const device LampData *lamps,
+                    const device uint *tiles, float2 position, float3 p, float3 n, bool card) {
+    LampsSeen ls = noLamps();
+    if (u.lampLight.w < 0.5) return ls;
+    half4 r = ratios.read(uint2(position));
+    ls.ratio = float3(r.rgb);
+    ls.lamps = lamps;
+    ls.tile = tiles + lampTileIndex(u, position) * (kTileLamps + 1);
+    ls.count = min(ls.tile[0], kTileLamps);
+    int strongest = int(r.a + 0.5h) - 1;
+    if (strongest >= 0 && ls.count > 0) {
+        ls.strongest = strongest;
+        ls.toStrongest = normalize(lamps[strongest].position.xyz - p);
+    }
+    return ls;
 }
 
 // The lamps' irradiance on a surface at p: n the final shading normal (relief and all),
@@ -543,17 +599,17 @@ LampsSeen lampsSeen(constant Uniforms &u, texture2d<half, access::read> lamps, f
 // strongest lamp (its self-shadow), 1 without. Shading adds lampAlbedo times this.
 float3 lampsOn(constant Uniforms &u, LampsSeen ls, float3 p, float3 n, float3 nGeometric, bool card, float relief) {
     float3 e = float3(0.0);
-    if (u.lampLight.w < 0.5) return e;
-    for (int i = 0; i < int(u.lampLight.w); i++) {
-        if (ls.seen[i] <= 0.0) continue;
+    if (u.lampLight.w < 0.5 || ls.count == 0) return e;
+    for (uint k = 0; k < ls.count; k++) {
+        uint i = ls.tile[1 + k];
         float3 toLamp;
         float dist;
-        float3 beam = lampBeam(u, i, p, toLamp, dist);
-        float k = ls.seen[i] * lampFacing(n, toLamp, card) * lampSide(nGeometric, toLamp, card);
-        if (i == ls.strongest) k *= relief;
-        e += beam * k;
+        float3 beam = lampBeam(ls.lamps[i], p, toLamp, dist);
+        float w = lampFacing(n, toLamp, card) * lampSide(nGeometric, toLamp, card);
+        if (int(i) == ls.strongest) w *= relief;
+        e += beam * w;
     }
-    return min(e, float3(60000.0));
+    return min(e * ls.ratio, float3(60000.0));
 }
 
 // What a surface of this albedo reflects of the lamps' light: under low-pressure sodium's
@@ -1865,6 +1921,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                 texture2d<float> surfWaves [[texture(10)]],
                                 const device uchar *structures [[buffer(20)]],
                                 texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                const device LampData *lampData [[buffer(28), function_constant(kRayTraced)]],
+                                const device uint *lampTiles [[buffer(29), function_constant(kRayTraced)]],
                                 constant IndoorVolumes &indoor [[buffer(17)]],
                                 texture3d<half> indoorFaces [[texture(29)]],
                                 texture3d<half> indoorUpDown [[texture(30)]]) {
@@ -1881,8 +1939,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float3 l = normalize(u.sunDirection);
     // The lamps that light this pixel, from the mesh's normal; lit below with the final one.
     float3 nGeometric = n;
-    LampsSeen lamps = { float4(0.0), -1, float3(0.0) };
-    if (kRayTraced) lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, false);
+    LampsSeen lamps = noLamps();
+    if (kRayTraced) lamps = lampsSeen(u, lampLit, lampData, lampTiles, in.position.xy, in.world, n, false);
 
     float3 albedo;
     float3 surface = in.world;

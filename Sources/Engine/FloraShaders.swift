@@ -804,7 +804,9 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
                               texture2d_array<float> bark [[texture(7)]],
                               texture2d<float> skyVisibility [[texture(8)]],
                               texture2d_array<float, access::read> horizons [[texture(9)]],
-                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
+                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                const device LampData *lampData [[buffer(28), function_constant(kRayTraced)]],
+                                const device uint *lampTiles [[buffer(29), function_constant(kRayTraced)]]) {
     int2 layer = kFloraLayer[in.material];
     float4 tint = kFloraTint[in.material];
     bool card = layer.y != 0;
@@ -816,8 +818,8 @@ fragment float4 floraFragment(FloraOut in [[stage_in]], constant Uniforms &u [[b
     float2 uv = in.uv;
     float3 nGeometric = n;
     // The lamps that light this pixel, and the strongest's direction for the furrows' shadow.
-    LampsSeen lamps = { float4(0.0), -1, float3(0.0) };
-    if (kRayTraced) lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, card);
+    LampsSeen lamps = noLamps();
+    if (kRayTraced) lamps = lampsSeen(u, lampLit, lampData, lampTiles, in.position.xy, in.world, n, card);
     float ao = in.ao, furrowSun = 1.0, furrowLamp = 1.0;
     float3 shade = 1.0;
     float depth = kFloraRelief[in.material] * relief.depthScale;
@@ -1203,7 +1205,9 @@ fragment float4 floraImpostorFragment(FloraImpostorOut in [[stage_in]], constant
                                       texture2d_array<float, access::read> horizons [[texture(9)]],
                                       texture2d_array<float> albedoMap [[texture(10)]],
                                       texture2d_array<float> normalMap [[texture(11)]],
-                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
+                              texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                const device LampData *lampData [[buffer(28), function_constant(kRayTraced)]],
+                                const device uint *lampTiles [[buffer(29), function_constant(kRayTraced)]]) {
     // Weighted by coverage too, so a view that is clear at this point lends it no colour.
     FloraImpostorSample acc = {0.0, float3(0.0), float3(0.0), 0.0, 0.0};
     floraImpostorAccumulate(acc, in.weights.x, in.uv0, in.layer0, in.rotation, albedoMap, normalMap);
@@ -1239,7 +1243,7 @@ fragment float4 floraImpostorFragment(FloraImpostorOut in [[stage_in]], constant
     float sky = saturate(skyVisibility.sample(linear, in.world.xy / u.cloudLayer.w, level(0)).r);
     float3 color = litSurface(u, albedo, n, nDotL, sunVisibility, sky, ao, cloudSun);
     if (kRayTraced) {
-        LampsSeen lamps = lampsSeen(u, lampLit, in.position.xy, in.world, n, leaf);
+        LampsSeen lamps = lampsSeen(u, lampLit, lampData, lampTiles, in.position.xy, in.world, n, leaf);
         color += lampAlbedo(u, albedo) * (lampsOn(u, lamps, in.world, n, n, leaf, 1.0) * ao);
     }
     if (leaf) {
