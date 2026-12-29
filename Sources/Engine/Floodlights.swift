@@ -59,14 +59,16 @@ public struct Floodlights: Sendable {
         public var position: SIMD4<Float>   // world position (m), cos inner cone
         public var direction: SIMD4<Float>  // aim, cos outer cone
         public var colour: SIMD4<Float>     // colour at its output (rgb), intensity
-        public var extra: SIMD4<Float>      // shadow rays' clearance (m), reach (m), 1 for a building's bulb,
-                                            // 1 + its LampVolumes grid × 32 + bit (0 without)
+        public var extra: SIMD4<Float>      // shadow rays' clearance (m), reach (m), 1 for a building's bulb
+                                            // + 2 if it moved this frame, 1 + its LampVolumes grid × 32 + bit
+                                            // (0 without)
 
-        public init(_ lamp: Lamp, colour: SIMD3<Float>, volume: (grid: Int, bit: Int)? = nil) {
+        public init(_ lamp: Lamp, colour: SIMD3<Float>, volume: (grid: Int, bit: Int)? = nil, moving: Bool = false) {
             position = SIMD4(lamp.position, lamp.cosInner)
             direction = SIMD4(lamp.direction, lamp.cosOuter)
             self.colour = SIMD4(colour, lamp.intensity)
-            extra = SIMD4(lamp.clearance, lamp.reach, lamp.indoor ? 1 : 0, volume.map { Float(1 + $0.grid * 32 + $0.bit) } ?? 0)
+            extra = SIMD4(lamp.clearance, lamp.reach, (lamp.indoor ? 1 : 0) + (moving ? 2 : 0),
+                          volume.map { Float(1 + $0.grid * 32 + $0.bit) } ?? 0)
         }
     }
 
@@ -114,6 +116,34 @@ public struct Floodlights: Sendable {
     public let interiors: [Interior]
     /// Where each building bulb's light can reach.
     public let volumes: LampVolumes
+
+    /// The lamps moved by `offsets` (m, by lamp index) from where their models put them: lamps
+    /// can move (a swinging pendant, a carried lantern), and the lighting follows each frame.
+    public func posed(_ offsets: [Int: SIMD3<Float>]) -> [Lamp] {
+        guard !offsets.isEmpty else { return lamps }
+        var out = lamps
+        for (k, o) in offsets where out.indices.contains(k) {
+            out[k].position += o
+            out[k].local += o
+        }
+        return out
+    }
+
+    /// Lamp k as this frame's GPU lamp, `offset` from its place and `moving` if it moved since
+    /// the last frame. Off its place its reach grid (made for that place) no longer holds, so
+    /// it has none: its shadow rays go everywhere it reaches.
+    public func frameLamp(_ k: Int, colour: SIMD3<Float>, offset: SIMD3<Float>, moving: Bool) -> GPULamp {
+        var lamp = lamps[k]
+        lamp.position += offset
+        return GPULamp(lamp, colour: colour, volume: offset == .zero ? volumes.slot(k) : nil, moving: moving)
+    }
+
+    /// The test swing (ISLAND_SWING_LAMP=k): a pendulum 0.3 m to either side, 2 s a swing,
+    /// lifting a little at each end as on a cord.
+    public static func swing(clock: Double) -> SIMD3<Float> {
+        let a = 0.3 * sin(clock * Double.pi)
+        return SIMD3(Float(a), 0, Float(0.6 - (0.36 - a * a).squareRoot()))
+    }
 
     public init(structures: [Structure]) {
         (lamps, interiors) = Self.build(structures)
