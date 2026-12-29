@@ -116,7 +116,7 @@ float3 lampWeight(LampData L, SunSurface s, thread float3 &toLamp, thread float 
 float lampLuminance(float3 c) { return dot(c, float3(0.3, 0.6, 0.1)); }
 
 // What the buildings and the walker let through of lamp L to the surface.
-float lampVisibility(constant Uniforms &u, LampData L, SunSurface s, float3 toLamp, float dist, uint2 g,
+float lampVisibility(constant Uniforms &u, LampData L, SunSurface s, float3 toLamp, float dist, uint2 g, uint k,
                      primitive_acceleration_structure buildings, float3 buildingOrigin,
                      constant WalkerRays &walker, instance_acceleration_structure walkerBody) {
     float clearance = L.extra.x;
@@ -133,7 +133,9 @@ float lampVisibility(constant Uniforms &u, LampData L, SunSurface s, float3 toLa
         if (clearance < 0.1) {
             // A bulb is a few centimetres across, so its shade's shadow has a soft edge: each
             // pixel aims at a point of its disc, a new one each frame (denoised over time).
-            float2 n = lampRandom2(u, g, 7u);
+            // k picks one of four points spread evenly over the disc (a rank-1 lattice
+            // shifted by the pixel's own sequence).
+            float2 n = fract(lampRandom2(u, g, 7u) + float2(k, 3u * k) * 0.25);
             float3 side = normalize(cross(toLamp, abs(toLamp.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
             float3 up = cross(side, toLamp);
             float r = kBulbRadius * sqrt(n.x), a = 6.2831853 * n.y;
@@ -148,10 +150,10 @@ float lampVisibility(constant Uniforms &u, LampData L, SunSurface s, float3 toLa
     return walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - clearance, 0.02));
 }
 
-// lampSample's answer packed: the ratio (rgb, as halves), 1 − depth, and the strongest lamp's
-// index + 1 (0 for none).
-uint4 lampSampleWord(float3 ratio, float near, int strongest) {
-    return uint4(as_type<uint>(half2(ratio.rg)), as_type<uint>(half2(half(ratio.b), 0.0h)), as_type<uint>(near),
+// lampSample's answer packed: the ratio (rgb, as halves), the running mean of how much of the
+// strongest lamp the block sees, 1 − depth, and the strongest lamp's index + 1 (0 for none).
+uint4 lampSampleWord(float3 ratio, float near, int strongest, float visible = 1.0) {
+    return uint4(as_type<uint>(half2(ratio.rg)), as_type<uint>(half2(half(ratio.b), half(visible))), as_type<uint>(near),
                  uint(strongest + 1));
 }
 
@@ -168,7 +170,7 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
                        const device uint *cells [[buffer(6)]],
                        texture2d<uint, access::read> surface [[texture(0)]],
                        depth2d<float, access::read> depth [[texture(1)]],
-                       texture2d<uint, access::write> out [[texture(2)]],
+                       texture2d<uint, access::read_write> out [[texture(2)]],
                        primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
                        constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
                        constant WalkerRays &walker [[buffer(7)]],
@@ -214,12 +216,26 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
     // scaled by its inverse, to one of them picked in proportion to its light: unbiased, at
     // most two rays however many lamps.
     float3 through = float3(0.0);
+    float visible = 1.0;
     {
         float3 toLamp;
         float dist;
         LampData L = lamps[tile[1 + strongest]];
         float3 f = lampWeight(L, s, toLamp, dist);
-        through = f * lampVisibility(u, L, s, toLamp, dist, g, buildings, origin, walker, walkerBody);
+        // In a penumbra, four points of the bulb's disc rather than one: the soft edge of a
+        // shade's shadow stays calm. The block keeps a running mean of how much of the
+        // strongest lamp it sees (lampSampleWord): partly is a penumbra; all or nothing (where
+        // a ray either side would agree) gets one ray. A new strongest lamp starts it over.
+        uint4 last = out.read(gid);
+        float mean = float(as_type<half2>(last.y).y);
+        bool same = last.w == tile[1 + strongest] + 1u && u.frame.w > 0.5;
+        uint rays = (L.extra.x < 0.1 && (!same || (mean > 0.02 && mean < 0.98))) ? 4u : 1u;
+        float seen = 0.0;
+        for (uint k = 0; k < rays; k++)
+            seen += lampVisibility(u, L, s, toLamp, dist, g, k, buildings, origin, walker, walkerBody);
+        seen /= float(rays);
+        visible = same ? mix(mean, seen, 0.5) : seen;
+        through = f * seen;
     }
     float rest = total - top;
     float chance = saturate(rest / (0.33 * total));
@@ -239,11 +255,11 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
             LampData L = lamps[tile[1 + picked]];
             float3 f = lampWeight(L, s, toLamp, dist);
             through += f * (rest / (chance * lum[picked])) *
-                       lampVisibility(u, L, s, toLamp, dist, g, buildings, origin, walker, walkerBody);
+                       lampVisibility(u, L, s, toLamp, dist, g, 0u, buildings, origin, walker, walkerBody);
         }
     }
     float3 ratio = clamp(through / max(whole, float3(1e-9)), 0.0, 8.0);
-    out.write(lampSampleWord(ratio, 1.0 - z, int(tile[1 + strongest])), gid);
+    out.write(lampSampleWord(ratio, 1.0 - z, int(tile[1 + strongest]), visible), gid);
 }
 
 // The shadow ratio for every pixel: from the traced pixels of its own and the eight blocks
