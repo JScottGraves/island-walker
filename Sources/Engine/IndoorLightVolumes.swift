@@ -4,9 +4,11 @@ import simd
 import IslandCore
 
 /// The buildings' indoor light (IndoorLights) on the GPU: every building's probes in one 3D
-/// atlas, stacked along its depth, in two textures (the ±u, ±v faces of each cube; ±z),
-/// and a table placing each in the world (IndoorVolumes in BuildingShaders). Bound for the
-/// buildings and the walker's body, which shade with it (indoorLight).
+/// atlas, stacked along its depth, in two textures (the ±u, ±v faces of each cube, the
+/// daylight's in the first half of the width and the lamps' in the second; the ±z faces,
+/// daylight's then lamps'), and a table placing each in the world with its lamps' light
+/// this frame (IndoorVolumes in BuildingShaders). Bound for the buildings and the walker's
+/// body, which shade with it (indoorLight).
 final class IndoorLightVolumes {
     static let maxVolumes = 8
     static let bufferIndex = 17
@@ -18,14 +20,18 @@ final class IndoorLightVolumes {
         var place: SIMD4<Float>     // the structure's centre x, y, floor height (world m), cell size (m)
         var axis: SIMD4<Float>      // its axis (+u) x, y; first slice in the atlas; spare
         var origin: SIMD4<Float>    // the grid's corner in the building's frame (m)
-        var size: SIMD4<Float>      // cells along u, v, z
+        var size: SIMD4<Float>      // cells along u, v, z; the atlas's daylight width (texels)
+        var lamp: SIMD4<Float>      // the lamps' colour × output × intensity (0 while off)
+        var glow: SIMD4<Float>      // their glass's radiance (rgb), 1 while lit
     }
 
     let faces: MTLTexture
     let upDown: MTLTexture
-    let table: MTLBuffer
+    private var volumes: [Volume] = []
+    private let lights: IndoorLights
 
     init(device: MTLDevice, lights: IndoorLights) throws {
+        self.lights = lights
         let placed = Array(lights.placed.prefix(Self.maxVolumes))
         // The same baked probes for every structure from one model share their slices.
         var slices: [(light: IndoorLight, first: Int)] = []
@@ -44,7 +50,8 @@ final class IndoorLightVolumes {
             volumes.append(Volume(place: SIMD4(Float(p.x), Float(p.y), Float(p.elevation), p.light.cell),
                                   axis: SIMD4(Float(p.axis.x), Float(p.axis.y), Float(first), 0),
                                   origin: SIMD4(p.light.origin, 0),
-                                  size: SIMD4(Float(p.light.size.x), Float(p.light.size.y), Float(p.light.size.z), 0)))
+                                  size: SIMD4(Float(p.light.size.x), Float(p.light.size.y), Float(p.light.size.z), 0),
+                                  lamp: .zero, glow: .zero))
         }
         let width = Swift.max(1, slices.map { Int($0.light.size.x) }.max() ?? 1)
         let height = Swift.max(1, slices.map { Int($0.light.size.y) }.max() ?? 1)
@@ -52,7 +59,7 @@ final class IndoorLightVolumes {
         let desc = MTLTextureDescriptor()
         desc.textureType = .type3D
         desc.pixelFormat = .rgba16Float
-        desc.width = width
+        desc.width = 2 * width
         desc.height = height
         desc.depth = depth
         desc.usage = .shaderRead
@@ -62,43 +69,47 @@ final class IndoorLightVolumes {
         }
         faces.label = "indoor light ±u ±v"
         upDown.label = "indoor light ±z"
-        var a = [SIMD4<Float16>](repeating: SIMD4(repeating: 1), count: width * height * depth)
+        var a = [SIMD4<Float16>](repeating: SIMD4(repeating: 1), count: 2 * width * height * depth)
         var b = a
         for (light, first) in slices {
             let sx = Int(light.size.x), sy = Int(light.size.y), sz = Int(light.size.z)
             for k in 0..<sz { for j in 0..<sy { for i in 0..<sx {
                 let c = (i + sx * (j + sy * k)) * 6
-                let t = i + width * (j + height * (first + k))
+                let t = i + 2 * width * (j + height * (first + k))
                 let v = light.values
+                let l = light.lampValues.isEmpty ? [Float](repeating: 0, count: 6) : Array(light.lampValues[c..<(c + 6)])
                 a[t] = SIMD4(Float16(v[c]), Float16(v[c + 1]), Float16(v[c + 2]), Float16(v[c + 3]))
-                b[t] = SIMD4(Float16(v[c + 4]), Float16(v[c + 5]), 0, 0)
+                a[t + width] = SIMD4(Float16(l[0]), Float16(l[1]), Float16(l[2]), Float16(l[3]))
+                b[t] = SIMD4(Float16(v[c + 4]), Float16(v[c + 5]), Float16(l[4]), Float16(l[5]))
             }}}
         }
-        let region = MTLRegionMake3D(0, 0, 0, width, height, depth)
-        faces.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: a, bytesPerRow: width * 8,
-                      bytesPerImage: width * height * 8)
-        upDown.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: b, bytesPerRow: width * 8,
-                       bytesPerImage: width * height * 8)
+        let region = MTLRegionMake3D(0, 0, 0, 2 * width, height, depth)
+        faces.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: a, bytesPerRow: 2 * width * 8,
+                      bytesPerImage: 2 * width * height * 8)
+        upDown.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: b, bytesPerRow: 2 * width * 8,
+                       bytesPerImage: 2 * width * height * 8)
+        for k in volumes.indices { volumes[k].size.w = Float(width) }
         self.faces = faces
         self.upDown = upDown
-        // The count, then the volumes.
-        var bytes = [SIMD4<Float>](repeating: .zero, count: 1 + 4 * Self.maxVolumes)
-        bytes[0] = SIMD4(Float(volumes.count), 0, 0, 0)
-        for (k, v) in volumes.enumerated() {
-            bytes[1 + 4 * k] = v.place
-            bytes[2 + 4 * k] = v.axis
-            bytes[3 + 4 * k] = v.origin
-            bytes[4 + 4 * k] = v.size
-        }
-        guard let table = device.makeBuffer(bytes: bytes, length: bytes.count * 16, options: .storageModeShared) else {
-            throw RendererError.setup("indoor light table")
-        }
-        table.label = "indoor light volumes"
-        self.table = table
+        self.volumes = volumes
     }
 
-    func bind(_ enc: MTLRenderCommandEncoder) {
-        enc.setFragmentBuffer(table, offset: 0, index: Self.bufferIndex)
+    /// Binds them, with the lamps' light at `hour` on `day` (dark while the photocell holds
+    /// them off, or `off`).
+    func bind(_ enc: MTLRenderCommandEncoder, hour: Double, day: Int, off: Bool) {
+        let light = lights.lampLight(hour: hour, day: day, off: off)
+        var bytes = [SIMD4<Float>](repeating: .zero, count: 1 + 6 * Self.maxVolumes)
+        bytes[0] = SIMD4(Float(volumes.count), 0, 0, 0)
+        for (k, v) in volumes.enumerated() {
+            let lamp = k < light.count ? light[k] : .zero
+            let lit = lamp.max() > 0
+            // The glass as bright as a floodlight's for every unit of a lamp's intensity there.
+            let glow = lit ? lamp / Float(lights.placed[k].intensity) * Floodlights.glassRadiance : .zero
+            for (n, f) in [v.place, v.axis, v.origin, v.size, SIMD4(lamp, 0), SIMD4(glow, lit ? 1 : 0)].enumerated() {
+                bytes[1 + 6 * k + n] = f
+            }
+        }
+        enc.setFragmentBytes(bytes, length: bytes.count * 16, index: Self.bufferIndex)
         enc.setFragmentTexture(faces, index: Self.facesIndex)
         enc.setFragmentTexture(upDown, index: Self.upDownIndex)
     }

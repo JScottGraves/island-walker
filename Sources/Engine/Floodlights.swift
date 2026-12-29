@@ -46,6 +46,8 @@ public struct Floodlights: Sendable {
         var out: [Lamp] = []
         for s in structures {
             guard let model = try? StructureModel(s), !model.lamps.isEmpty else { continue }
+            // A building with an inside has its lamps' light baked (IndoorLight).
+            if IndoorLight.wanted(model) { continue }
             let type = s.properties["lamp"].flatMap(LampType.init(property:)) ?? .sodium(.highPressure)
             let intensity = s.properties["lampIntensity"].flatMap(Float.init) ?? Self.intensity
             let a = s.axis

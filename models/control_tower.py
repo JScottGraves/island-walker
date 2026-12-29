@@ -26,6 +26,7 @@ it, the front (its door) towards -Y. The walker's colliders come from the kit: F
 WALL_ walls and railings, RAMP_ flights, COL_ furniture.
 """
 
+import math
 import os
 import sys
 
@@ -274,6 +275,44 @@ def furniture(kit, coll):
         K.debris(kit, coll, x0, x1, y0, y1, z, 14, seed=k)
 
 
+# The bulbs still working (on the solar supply, like the apron's floodlight; switched by the
+# same photocell): pendants under the ceilings, (x, y, the ceiling's underside). The back
+# room's and the second floor's west room's are dead (no lamp).
+PENDANTS = [
+    ("office", -1.4, -1.6, TOPS[1] - SLAB),      # the front office
+    ("radio", -1.4, 0.0, TOPS[2] - SLAB),        # the radio room
+    ("east", -0.1, 0.0, TOPS[3] - SLAB),         # the second floor's east room
+    ("cab", -1.2, 0.8, ROOF - SLAB),             # the cab
+    ("stair0", 1.85, -3.1, TOPS[1] - SLAB),      # over the stairwell's landings
+    ("stair1", 1.85, 3.1, TOPS[2] - SLAB),
+    ("stair2", 1.85, -3.1, TOPS[3] - SLAB),
+]
+
+
+def lamps(kit, coll):
+    """Bare bulbs on short cords under enamel shades, each with its light (a wide spot,
+    pointing down, 4 cm under the bulb so rays to it clear the glass)."""
+    glass = K.material("lamp_bulb", (1.0, 0.85, 0.6), 0.1)
+    shade = K.material("paint_enamel", (0.7, 0.72, 0.68), 0.4)
+    for name, x, y, ceiling in PENDANTS:
+        drop = 0.45
+        box(kit.unique("lamp_rose"), x - 0.05, x + 0.05, y - 0.05, y + 0.05, ceiling - 0.03, ceiling, shade, coll)
+        box(kit.unique("lamp_cord"), x - 0.005, x + 0.005, y - 0.005, y + 0.005, ceiling - drop + 0.08, ceiling - 0.03,
+            kit.M["rubber"], coll)
+        box(kit.unique("lamp_shade"), x - 0.16, x + 0.16, y - 0.16, y + 0.16, ceiling - drop + 0.06, ceiling - drop + 0.08,
+            shade, coll)
+        box(kit.unique("lamp_bulb"), x - 0.03, x + 0.03, y - 0.03, y + 0.03, ceiling - drop, ceiling - drop + 0.06, glass,
+            coll)
+        light = bpy.data.lights.new(f"LAMP_{name}", "SPOT")
+        light.spot_size = math.radians(170)
+        light.spot_blend = 0.4
+        light.color = (1.0, 0.8, 0.55)
+        light.energy = 40
+        ob = bpy.data.objects.new(f"LAMP_{name}", light)
+        ob.location = (x, y, ceiling - drop - 0.04)   # a spot's beam is its -Z: straight down
+        coll.objects.link(ob)
+
+
 def build():
     reset()
     kit = K.Kit("control tower")
@@ -284,6 +323,7 @@ def build():
     partitions(kit, kit.coll("partitions"))
     cab(kit, kit.coll("cab"))
     furniture(kit, kit.coll("furniture"))
+    lamps(kit, kit.coll("lamps"))
     kit.finish()
 
 
