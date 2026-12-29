@@ -1667,8 +1667,8 @@ public final class TerrainRenderer {
         var parallaxParams = parallax
         shade.setFragmentBytes(&parallaxParams, length: 16, index: 4)
         shade.setFragmentBuffer(structureBuffer, offset: 0, index: StructureLookup.bufferIndex)
-        drawTerrain(shade, frame: frameTerrain)
         indoorVolumes.bind(shade, hour: hour, day: day, off: lampsOff)
+        drawTerrain(shade, frame: frameTerrain)
         buildings?.drawShading(shade, skyVisibility: skyVisibility, horizons: horizons)
         if let walkerDraw, walkerDraw.info.x > 0.001 {
             walkerBody.drawShading(shade, draw: walkerDraw, skyVisibility: skyVisibility, horizons: horizons)

@@ -56,7 +56,7 @@ final class IndoorLightTests: XCTestCase {
         let middle = l.surface(at: SIMD3(0, 0, 0), normal: up)
         let back = l.surface(at: SIMD3(2.4, 2.4, 0), normal: up)
         let outside = l.surface(at: SIMD3(-5, 0, 0), normal: up)
-        XCTAssertGreaterThan(outside, 0.9)
+        XCTAssertGreaterThan(outside, 0.85)
         XCTAssertGreaterThan(byDoor, middle)
         XCTAssertGreaterThan(middle, back)
         XCTAssertLessThan(back, 0.25)
@@ -115,8 +115,14 @@ final class IndoorLightTests: XCTestCase {
         print("lamp light: office \(office), back room \(back)")
         XCTAssertGreaterThan(office, 0.1)
         XCTAssertLessThan(back, office / 4)
-        // Outside the walls, none.
-        XCTAssertLessThan(l.surfaceLamp(at: SIMD3(-4, 0, 1.5), normal: SIMD3(-1, 0, 0)), 0.003)
+        // Out of the front door, a pool of it on the apron, fading away from the door.
+        let step = l.surfaceLamp(at: SIMD3(-1.6, 5.0, 0), normal: up)
+        let away = l.surfaceLamp(at: SIMD3(-1.6, 6.5, 0), normal: up)
+        print("spill: by the door \(step), 2.5 m out \(away)")
+        XCTAssertGreaterThan(step, 0.01)
+        XCTAssertLessThan(away, step)
+        // The outside of a windowless stretch of wall, none.
+        XCTAssertLessThan(l.surfaceLamp(at: SIMD3(-4, 0.25, 1.5), normal: SIMD3(-1, 0, 0)), 0.01)
         for n in [SIMD3<Float>(1, 0, 0), SIMD3(-1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, -1, 0)] {
             XCTAssertGreaterThan(l.surface(at: n * 4 + SIMD3(0, 0, 5), normal: n), 0.7, "outside facing \(n)")
         }

@@ -282,6 +282,66 @@ public struct StructureLookup: Sendable {
 /// The MSL twin of StructureLookup, spliced into terrainShaderSource ahead of the detail
 /// recipe. Every kernel and fragment that asks binds the buffer at `structureBufferIndex`.
 let structureShaderSource = """
+// The buildings' baked indoor light (IndoorLightVolumes, IndoorLight): each building's
+// probes, an ambient cube a cell, the daylight's share and the lamps' irradiance, in a 3D atlas.
+struct IndoorVolume {
+    float4 place;   // the structure's centre x, y, floor height (world m), cell size (m)
+    float4 axis;    // its axis (+u) x, y; first slice in the atlas
+    float4 origin;  // the grid's corner in the building's frame (m)
+    float4 size;    // cells along u, v, z; the atlas's daylight width (texels)
+    float4 lamp;    // its lamps' colour × output × intensity (0 while off)
+    float4 glow;    // their glass's radiance (rgb), 1 while lit
+};
+struct IndoorVolumes {
+    float4 count;
+    IndoorVolume v[8];
+};
+constant float kIndoorOffset = 0.35;   // IndoorLight.offset
+
+struct IndoorSample {
+    float sky;      // the share of the outdoor sky and bounce light
+    float3 lamp;    // the building's lamps' irradiance
+    float4 glow;    // their glass's radiance, 1 while lit (w)
+};
+
+// What reaches a surface facing n at p inside a building: read kIndoorOffset off it, so
+// the probes are all on its own side of its wall. Outside every building's probes the open
+// air (sky 1, no lamps), fading to it over their outermost metre. Mirrors IndoorLight.read.
+IndoorSample indoorLight(constant IndoorVolumes &iv, texture3d<half> faces, texture3d<half> upDown, float3 world, float3 n) {
+    IndoorSample out = { 1.0, float3(0.0), float4(0.0) };
+    float3 p = world + n * kIndoorOffset;
+    for (int i = 0; i < int(iv.count.x); i++) {
+        float3 d = p - iv.v[i].place.xyz;
+        float2 axis = iv.v[i].axis.xy;
+        float3 q = float3(d.x * axis.x + d.y * axis.y, d.x * axis.y - d.y * axis.x, d.z);
+        float3 g = (q - iv.v[i].origin.xyz) / iv.v[i].place.w;
+        float3 s = iv.v[i].size.xyz;
+        if (any(g < 0.0) || any(g > s)) continue;
+        float edge = min(min(min(g.x, s.x - g.x), min(g.y, s.y - g.y)), min(g.z, s.z - g.z)) * iv.v[i].place.w;
+        float fade = saturate((edge - 0.25) / 0.75);
+        float3 t = clamp(g, float3(0.5), s - 0.5);
+        t.z += iv.v[i].axis.z;
+        float3 extent = float3(faces.get_width(), faces.get_height(), faces.get_depth());
+        float3 uvw = t / extent;
+        constexpr sampler linear(filter::linear, address::clamp_to_edge);
+        float4 a = float4(faces.sample(linear, uvw));
+        float4 b = float4(upDown.sample(linear, uvw));
+        float3 nl = float3(n.x * axis.x + n.y * axis.y, n.x * axis.y - n.y * axis.x, n.z);
+        float3 n2 = nl * nl;
+        float sky = n2.x * (nl.x >= 0.0 ? a.x : a.y) + n2.y * (nl.y >= 0.0 ? a.z : a.w) + n2.z * (nl.z >= 0.0 ? b.x : b.y);
+        out.sky = mix(1.0, sky, fade);
+        if (iv.v[i].glow.w > 0.0) {
+            float4 la = float4(faces.sample(linear, uvw + float3(iv.v[i].size.w / extent.x, 0.0, 0.0)));
+            float lamp = n2.x * (nl.x >= 0.0 ? la.x : la.y) + n2.y * (nl.y >= 0.0 ? la.z : la.w)
+                + n2.z * (nl.z >= 0.0 ? b.z : b.w);
+            out.lamp = iv.v[i].lamp.rgb * (max(lamp, 0.0) * fade);
+            out.glow = iv.v[i].glow;
+        }
+        return out;
+    }
+    return out;
+}
+
 // ---- Structure map (StructureMap.swift) ----
 struct StructureMapHeader {
     uint zoneCount;

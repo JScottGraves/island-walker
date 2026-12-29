@@ -1862,7 +1862,10 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
                                 texture2d<float> shore [[texture(9)]],
                                 texture2d<float> surfWaves [[texture(10)]],
                                 const device uchar *structures [[buffer(20)]],
-                                texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]]) {
+                                texture2d<half, access::read> lampLit [[texture(21), function_constant(kRayTraced)]],
+                                constant IndoorVolumes &indoor [[buffer(17)]],
+                                texture3d<half> indoorFaces [[texture(29)]],
+                                texture3d<half> indoorUpDown [[texture(30)]]) {
     float3 n = normalize(in.normal);
     float slope = 1.0 - n.z;
     float h = in.world.z - u.seaLevel;
@@ -2218,6 +2221,8 @@ fragment float4 terrainFragment(VOut in [[stage_in]], constant Uniforms &u [[buf
     float3 lamp = float3(0.0);
     if (kRayTraced) lamp = lampsOn(u, lamps, in.world, n, nGeometric, false, groundLamp);
     color += lampAlbedo(u, albedo) * lamp;
+    // The light of a building's own lamps spilling out of its doors and windows (IndoorLight).
+    color += albedo * indoorLight(indoor, indoorFaces, indoorUpDown, in.world, n).lamp;
     if (coverShown > 0.0) {
         // Sun through the grass looking towards a low sun, as through the blades' tips
         // (coverFragment), over the share of the view they fill.

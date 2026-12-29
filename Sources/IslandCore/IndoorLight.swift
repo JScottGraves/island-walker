@@ -64,9 +64,10 @@ public struct IndoorLight: Sendable {
     /// for a surface lies behind it.
     public static let finest: Float = 0.3
     /// Cells the grid may have; bigger buildings get coarser cells.
-    public static let maxCells = 60_000
-    /// Room round the building's triangles (m): the light fades to the open air's 1 there.
-    public static let margin: Float = 1
+    public static let maxCells = 90_000
+    /// Room round the building's triangles (m), across and up: the light fades to the open
+    /// air's there. Wider across, for its lamps' light spilling out onto the ground.
+    public static let margin = SIMD3<Float>(3, 3, 1)
     public static let albedo: Float = 0.4
     public static let bounces = 3
     /// The baked share is raised to this power: 2% of the daylight is drawn as 10%, 10% as 25%.
