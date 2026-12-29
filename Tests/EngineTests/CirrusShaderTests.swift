@@ -17,7 +17,8 @@ final class CirrusShaderTests: XCTestCase {
         float4 along;       // a unit step in xy for the grid's rows
     };
 
-    // 0: distance to the sheet along dir. 1: optical depth over the grid. 2: the layer's
+    // 0: distance to the sheet along dir. 1: optical depth over the grid (along.z: how far
+    // the strands are blurred, as for the far sheet). 2: the layer's
     // light and transmittance along dir. 3: the shadow over the grid (at sea level).
     kernel void cirrusProbe(device float4 *out [[buffer(0)]], constant CirrusProbe &p [[buffer(1)]],
                             constant uint &which [[buffer(2)]],
@@ -29,7 +30,7 @@ final class CirrusShaderTests: XCTestCase {
         if (which == 0u) {
             out[i] = float4(cirrusDistance(p.camera.z, normalize(p.dir.xyz)));
         } else if (which == 1u) {
-            out[i] = float4(cirrusDepth(p.cirrus, noise, xy, float2(1.0, 0.0), 1.0, 1.0), xy, 0.0);
+            out[i] = float4(cirrusDepth(p.cirrus, noise, xy, float2(1.0, 0.0), 1.0, 1.0, p.along.z), xy, 0.0);
         } else if (which == 2u) {
             CirrusSample c = cirrusLayer(p.cirrus, noise, sunTable, p.camera.xyz, normalize(p.dir.xyz), p.camera.w,
                                          p.sun.xyz, float3(0.1, 0.12, 0.16) * p.sun.w);
@@ -57,8 +58,9 @@ final class CirrusShaderTests: XCTestCase {
         let library = try device.makeLibrary(source: terrainShaderSource + Self.probeSource, options: MTLCompileOptions())
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let probe = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "cirrusProbe")))
-        let bake = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "cirrusNoiseBake")))
-        let noise = try TerrainRenderer.bakeCirrusNoise(device: device, queue: queue, kernel: bake)
+        let field = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "cirrusFieldBake")))
+        let atlas = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "cirrusAtlasBake")))
+        let noise = try TerrainRenderer.bakeCirrusAtlas(device: device, queue: queue, field: field, atlas: atlas)
         let sun = try TerrainRenderer.cirrusSunTexture(device: device)
         Self.shared = (device, queue, probe, noise, sun)
         return Self.shared!
@@ -99,11 +101,11 @@ final class CirrusShaderTests: XCTestCase {
         XCTAssertLessThan(try distance([1, 0, -0.03], height: 1000), 0)
     }
 
-    func depths(coverage: Float, along: SIMD2<Float> = [1, 0], spacing: Float = 500) throws -> [Float] {
+    func depths(coverage: Float, along: SIMD2<Float> = [1, 0], spacing: Float = 500, soften: Float = 0) throws -> [Float] {
         var p = Probe()
         p.cirrus.z = coverage
         p.grid = SIMD4(-64_000, -64_000, spacing, 256)
-        p.along = SIMD4(along.x, along.y, 0, 0)
+        p.along = SIMD4(along.x, along.y, soften, 0)
         return try run(1, p, count: 256 * 256).map(\.x)
     }
 
@@ -140,11 +142,39 @@ final class CirrusShaderTests: XCTestCase {
 
     func testStreaksRunAlongTheUpperWind() throws {
         let wind = simd_normalize(SIMD2<Float>(18, 7))
-        let along = try depths(coverage: 0.6, along: wind, spacing: 150)
-        let across = try depths(coverage: 0.6, along: SIMD2(-wind.y, wind.x), spacing: 150)
-        // 1.5 km apart: still the same fibre along the wind, a different one across it.
-        let a = correlation(along, lag: 10), c = correlation(across, lag: 10)
-        XCTAssertGreaterThan(a, 1.3 * c, "along \(a), across \(c)")
+        let along = try depths(coverage: 0.6, along: wind, spacing: 100)
+        let across = try depths(coverage: 0.6, along: SIMD2(-wind.y, wind.x), spacing: 100)
+        // 1.6 km apart: still the same streak along the wind (its direction wanders a little),
+        // a different one across it.
+        let a = correlation(along, lag: 16), c = correlation(across, lag: 16)
+        XCTAssertGreaterThan(a, 1.5 * c, "along \(a), across \(c)")
+    }
+
+    func testSheetDoesNotRepeatAtItsTileSize() throws {
+        // The atlas tiles every 80 km; read twice at different angles and scales and
+        // masked by larger fields, the sheet should not line up with itself a tile on
+        // (the regular rows near the horizon came from such a repeat).
+        let d = try depths(coverage: 0.6, spacing: 500)
+        let r = correlation(d, lag: 160)
+        XCTAssertLessThan(r, 0.5, "correlation a tile apart \(r)")
+    }
+
+    func testFarSheetBlursItsStrands() throws {
+        // Far off, fibres foreshorten below a pixel: the sheet should turn to a soft band
+        // (much less change from point to point) rather than rows of dashes.
+        func roughness(_ d: [Float]) -> Float {
+            var sum: Float = 0
+            for i in 1..<d.count where i % 256 != 0 { sum += abs(d[i] - d[i - 1]) }
+            return sum / Float(d.count)
+        }
+        let wind = simd_normalize(SIMD2<Float>(18, 7))
+        let across = SIMD2(-wind.y, wind.x)
+        let near = try depths(coverage: 0.6, along: across, spacing: 100)
+        let far = try depths(coverage: 0.6, along: across, spacing: 100, soften: 1)
+        XCTAssertLessThan(roughness(far), 0.5 * roughness(near), "near \(roughness(near)), far \(roughness(far))")
+        // It keeps roughly the amount of cloud (a little more: the coverage curve lifts the
+        // blurred mean), so the band near the horizon doesn't vanish.
+        XCTAssertEqual(far.reduce(0, +) / near.reduce(0, +), 1.2, accuracy: 0.3)
     }
 
     func testSheetDriftsWithTheWind() throws {

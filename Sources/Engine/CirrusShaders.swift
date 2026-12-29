@@ -1,51 +1,119 @@
 import IslandCore
 
 /// Metal source for the high cirrus sheet (IslandCore.Cirrus): a flat layer of ice cloud
-/// ~10 km up, drawn per sky pixel rather than marched. Its optical depth comes from one
-/// tiling noise texture read three times in the upper wind's frame: kilometres-wide patches,
-/// fibres stretched along the wind and finer hairs, the fibres bent by a warp so they hook
-/// and curl. Lit by the sunlight that reaches its altitude (a table over the sun's local
-/// elevation, so it stays lit and reddens after sunset at the ground), with a strongly
-/// forward ice-crystal phase, and by the sky; hazed by the air below it. It also dims the
-/// sun on the ground a little. Inserted after `cloudShaderSource`.
+/// ~10 km up, drawn per sky pixel rather than marched, after the 2.5-D cirrus sub-layer of
+/// Guerrilla's Nubis (Schneider, SIGGRAPH 2022): three tiling cirrus textures (streaky,
+/// wispy, round) blended by a cloud-type field, shaped by a coverage field.
+///
+/// The textures are baked at start (cirrusFieldBake, then cirrusAtlasBake) from the way
+/// cirrus forms: dense generating cells (heads) drop ice that the wind shear drags into
+/// curved, fading trails (fallstreaks, the hooks of cirrus uncinus), with fine parallel
+/// fibres along the flow (line integral convolution of noise along a wavy wind field);
+/// softer streaked wisps; and cirrocumulus grains. Lit by the sunlight that reaches its
+/// altitude (a table over the sun's local elevation, so it stays lit and reddens after
+/// sunset at the ground), with a strongly forward ice-crystal phase, and by the sky; hazed
+/// by the air below it. It also dims the sun on the ground a little. Inserted after
+/// `cloudShaderSource`.
 let cirrusShaderSource = """
 
 constant float kCirrusAltitude = \(Float(Cirrus.altitude));
 constant float kCirrusSunLow = \(Float(Cirrus.sunTableLow));
-// The noise tile (metres at scale 1); each read scales it.
-constant float kCirrusPatchScale = 45000.0;   // patches and gaps, isotropic
-constant float2 kCirrusTuftScale = float2(24000.0, 9000.0);   // tufts of strands in a patch
-constant float2 kCirrusFibreScale = float2(40000.0, 5000.0);   // along, across the wind
-constant float2 kCirrusHairScale = float2(14000.0, 1600.0);
-constant float kCirrusWarpScale = 60000.0;
-// Vertical optical depth of the thickest parts: a thin veil, the sun shows through.
-constant float kCirrusDepth = 0.6;
+// The atlas tile (metres): ~80 m texels at 1024², streaks several kilometres long.
+constant float kCirrusTile = 80000.0;
+// Large fields read from the atlas's smooth channel: coverage, cloud type, which of two
+// streak directions.
+constant float kCirrusCoverScale = 200000.0;
+constant float kCirrusTypeScale = 160000.0;
+constant float kCirrusTurnScale = 120000.0;
+// Vertical optical depth at full density: thin, the blue shows through most of a sheet.
+constant float kCirrusDepth = 0.7;
+// Beyond these distances the strands blur into the soft band real cirrus makes at the
+// horizon (fibres foreshortened below a pixel), instead of rows of dashes.
+constant float kCirrusSoftNear = 40000.0;
+constant float kCirrusSoftFar = 140000.0;
 // Light reaches the views through the air below the sheet, which is mostly in the
 // lowest kilometres: the haze the sheet takes is that of this much low air at most.
 constant float kCirrusHazeAir = 4000.0;
 
-// Tiling noise for the sheet, baked once: R smooth fBm (patches), G ridged fBm (fibres:
-// thin bright ridges), B a warp field, A a second ridged fBm, offset (hairs).
-kernel void cirrusNoiseBake(texture2d<float, access::write> out [[texture(0)]],
+// Pass 1 of the atlas: per texel of the tile, the wind's local direction (R, radians from
+// the mean), the generating heads (G), fine noise ~3 texels across for fibres (B), smooth fBm (A).
+kernel void cirrusFieldBake(texture2d<float, access::write> out [[texture(0)]],
                             uint2 g [[thread_position_in_grid]]) {
     uint n = out.get_width();
     if (any(g >= n)) return;
     float2 p = (float2(g) + 0.5) / float(n);
-    float smooth = 0.0, ridged = 0.0, ridged2 = 0.0, warp = 0.0;
-    float amplitude = 1.0, norm = 0.0, frequency = 2.0;
+    float angle = 0.0, smooth = 0.0, amplitude = 1.0, norm = 0.0, frequency = 2.0;
     for (int k = 0; k < 5; k++) {
         smooth += amplitude * tileGradient(float3(p * frequency, 0.5), frequency);
-        warp += amplitude * tileGradient(float3(p * frequency * 2.0, 7.5), frequency * 2.0);
-        float r = 1.0 - abs(tileGradient(float3(p * frequency * 4.0, 3.5), frequency * 4.0));
-        float r2 = 1.0 - abs(tileGradient(float3(p * frequency * 4.0, 11.5), frequency * 4.0));
-        ridged += amplitude * r * r * r;
-        ridged2 += amplitude * r2 * r2 * r2;
+        if (k < 3) angle += amplitude * tileGradient(float3(p * frequency * 1.5, 7.5), frequency * 1.5);
         norm += amplitude;
         frequency *= 2.0;
         amplitude *= 0.5;
     }
-    out.write(float4(saturate(0.5 + 0.5 * smooth / norm), saturate(ridged / norm),
-                     saturate(0.5 + 0.5 * warp / norm), saturate(ridged2 / norm)), g);
+    // Heads: sparse tufts at Worley cell centres, each as strong as a smooth noise there
+    // (and many too weak to show), so some trails are bold and most are faint.
+    float heads = 0.0;
+    for (int octave = 0; octave < 2; octave++) {
+        float f = octave == 0 ? 12.0 : 24.0;
+        float w = tileWorley(float3(p * f, 2.5 + float(octave)), f);
+        float strength = saturate(0.5 + 1.4 * tileGradient(float3(p * 8.0, 9.5 + float(octave)), 8.0));
+        float size = mix(0.8, 0.55, strength);
+        heads = max(heads, smoothstep(size, size + 0.3, w) * smoothstep(0.35, 0.95, strength) * (octave == 0 ? 1.0 : 0.6));
+    }
+    // Generating cells cluster where the air is moist: none over wide stretches.
+    // (fBm sums spread narrowly about 0: stretch the smooth field to fill 0…1.)
+    float field = saturate(0.5 + 1.4 * smooth / norm);
+    heads *= smoothstep(0.45, 0.7, field);
+    float fine = saturate(0.5 + 0.9 * tileGradient(float3(p * float(n) / 3.0, 13.5), float(n) / 3.0));
+    out.write(float4(0.5 * angle, heads, fine, field), g);
+}
+
+// Pass 2: the three cirrus textures and the smooth field. R streaky: heads shedding trails
+// that the shear bends into hooks, threaded with fibres; G wispy: soft streaked bands;
+// B round: cirrocumulus grains in patches; A the smooth field, for the large-scale maps.
+kernel void cirrusAtlasBake(texture2d<float> field [[texture(0)]],
+                            texture2d<float, access::write> out [[texture(1)]],
+                            uint2 g [[thread_position_in_grid]]) {
+    uint n = out.get_width();
+    if (any(g >= n)) return;
+    constexpr sampler s(filter::linear, address::repeat);
+    float texel = 1.0 / float(n);
+    float2 p0 = (float2(g) + 0.5) * texel;
+    float4 here = field.sample(s, p0);
+    // Upstream: the ice in this texel fell from heads up the wind; the farther, the more
+    // it has sublimated, and the shear turns the trail a little more with each step (hooks).
+    float trail = 0.0, fibre = 0.0, wisp = 0.0;
+    float2 p = p0;
+    for (int k = 1; k <= 128; k++) {
+        float a = field.sample(s, p).r + 0.004 * float(k);
+        p -= float2(cos(a), sin(a)) * (2.0 * texel);
+        float4 f = field.sample(s, p);
+        // Overlapping trails add up (softly), so neighbouring streaks merge into bundles.
+        trail += f.g * exp(-float(k) / 60.0) * 0.05;
+        wisp += f.a;
+    }
+    // Fibres: the fine noise averaged along the flow both ways, in sub-texel steps so the
+    // fibres come out smooth rather than dashed.
+    for (int dir = -1; dir <= 1; dir += 2) {
+        p = p0;
+        for (int k = 1; k <= 24; k++) {
+            float a = field.sample(s, p).r;
+            p += float(dir) * float2(cos(a), sin(a)) * (0.7 * texel);
+            fibre += field.sample(s, p).b;
+        }
+    }
+    fibre /= 48.0;
+    wisp /= 128.0;
+    trail = 1.0 - exp(-trail);
+    // Averaging along the flow narrows the spread: stretch it back out into fibres.
+    float strands = saturate(0.5 + (fibre - 0.5) * 4.0);
+    // Trails from the heads, in a faint fibrous veil where the smooth field is high.
+    float veil = 0.2 * smoothstep(0.6, 0.85, wisp);
+    float streaky = saturate((trail * 1.4 + 0.5 * here.g + veil) * (0.5 + 0.5 * strands));
+    float wispy = smoothstep(0.55, 0.85, wisp) * (0.6 + 0.4 * strands);
+    float grains = tileWorley(float3(p0 * 160.0, 4.5), 160.0) * (0.6 + 0.4 * tileWorley(float3(p0 * 48.0, 5.5), 48.0));
+    float round = smoothstep(0.3, 0.8, grains) * smoothstep(0.6, 0.85, here.a);
+    out.write(float4(streaky, wispy, round, here.a), g);
 }
 
 // Distance along `dir` from a camera `height` metres up to the sheet, on the curved Earth;
@@ -62,37 +130,50 @@ float cirrusDistance(float height, float3 dir) {
 // Vertical optical depth of the sheet over world `xy`. `cirrus` is the uniform (upper wind
 // xy, coverage, clock); `alongFoot` and `acrossFoot` are the pixel's footprint on the sheet
 // (metres) along and across the view's heading `heading` (unit, xy): they pick the mips
-// (anisotropically), so distant fibres thin out instead of shimmering.
-float cirrusDepth(float4 cirrus, texture2d<float> noise, float2 xy, float2 heading, float alongFoot, float acrossFoot) {
+// (anisotropically), so distant fibres thin out instead of shimmering. `soften` (0…1)
+// blurs the strands into their mean, for the far sheet.
+float cirrusDepth(float4 cirrus, texture2d<float> atlas, float2 xy, float2 heading, float alongFoot, float acrossFoot,
+                  float soften) {
     float coverage = cirrus.z;
     if (coverage <= 0.0) return 0.0;
     float speed = length(cirrus.xy);
     float2 w = speed > 1e-3 ? cirrus.xy / speed : float2(1.0, 0.0);
     float2 drift = xy - cirrus.xy * cirrus.w;
     // Into the wind's frame: x along it, y across.
-    float2 q = float2(dot(drift, w), dot(drift, float2(-w.y, w.x)));
-    float2 fx = heading * alongFoot, fy = float2(-heading.y, heading.x) * acrossFoot;
-    fx = float2(dot(fx, w), dot(fx, float2(-w.y, w.x)));
-    fy = float2(dot(fy, w), dot(fy, float2(-w.y, w.x)));
+    float2x2 toWind = float2x2(float2(w.x, -w.y), float2(w.y, w.x));
+    float2 q = toWind * drift;
+    // Softening widens the footprint to a few kilometres (≈ 5 mips down): fibres merge.
+    float blur = 4000.0 * soften;
+    float2 fx = toWind * (heading * max(alongFoot, blur)), fy = toWind * (float2(-heading.y, heading.x) * max(acrossFoot, blur));
     constexpr sampler s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
-    float patch = noise.sample(s, q / kCirrusPatchScale + 0.37, gradient2d(fx / kCirrusPatchScale, fy / kCirrusPatchScale)).r;
-    // Smooth fBm sits near 0.5 with a spread of ~0.09: put the edge of the patches where
-    // about `coverage` of the sky lies inside them.
-    float edge = 0.5 + 0.11 * (1.0 - 2.0 * coverage);
-    float inside = smoothstep(edge - 0.04, edge + 0.06, patch);
-    if (inside <= 0.0) return 0.0;
-    float warp = noise.sample(s, q / kCirrusWarpScale, gradient2d(fx / kCirrusWarpScale, fy / kCirrusWarpScale)).b;
-    float2 bend = float2(0.1, 0.5) * (warp - 0.5);
-    // Strands come in tufts: a smooth field, stretched along the wind, thins and gaps them.
-    float tuft = noise.sample(s, q / kCirrusTuftScale + float2(0.61, 0.13) + bend, gradient2d(fx / kCirrusTuftScale, fy / kCirrusTuftScale)).r;
-    float clump = smoothstep(0.40, 0.62, tuft);
-    float fibre = noise.sample(s, q / kCirrusFibreScale + bend, gradient2d(fx / kCirrusFibreScale, fy / kCirrusFibreScale)).g;
-    float hair = noise.sample(s, q / kCirrusHairScale + 1.7 * bend, gradient2d(fx / kCirrusHairScale, fy / kCirrusHairScale)).a;
-    // Fibres carry the sheet; hairs fray its strands. Thin where the patch thins out.
-    float strands = saturate((fibre - 0.3) * 2.4) * mix(0.5, 1.0, hair) + 0.2 * saturate((hair - 0.4) * 2.0);
-    float body = inside * clump;
-    // A faint veil between the strands where they are thickest (cirrostratus).
-    return kCirrusDepth * (saturate(strands) * body * saturate(strands + body - 0.4) + 0.1 * body * body);
+    // Large fields (smooth channel): where the sheet is, what kind, which way it streams.
+    float cover = atlas.sample(s, q / kCirrusCoverScale + 0.37, level(0.0)).a;
+    float2 tq = float2(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8);
+    float type = smoothstep(0.38, 0.62, atlas.sample(s, tq / kCirrusTypeScale + 0.71, level(0.0)).a);
+    float turn = smoothstep(0.4, 0.6, atlas.sample(s, q / kCirrusTurnScale + float2(0.13, 0.52), level(0.0)).a);
+    // Local coverage: the global setting, swung by the field (Nubis' coverage NDF).
+    float c = saturate(coverage + (cover - 0.5) * 1.2);
+    if (c <= 0.02) return 0.0;
+    // The atlas, twice: streaks rotated +12° and −18° from the wind, at different offsets
+    // and scales, blended by the turn field, so the direction wanders over the sky and the
+    // tile never shows its repeat.
+    float4 m = 0.0;
+    for (int k = 0; k < 2; k++) {
+        float weight = k == 0 ? 1.0 - turn : turn;
+        if (weight < 0.01) continue;
+        float angle = k == 0 ? 0.21 : -0.31;
+        float scale = k == 0 ? kCirrusTile : kCirrusTile * 1.37;
+        float2 r = float2(cos(angle), sin(angle));
+        float2x2 rot = float2x2(float2(r.x, -r.y), float2(r.y, r.x));
+        float2 offset = k == 0 ? float2(0.0) : float2(0.43, 0.29);
+        m += weight * atlas.sample(s, rot * q / scale + offset,
+                                   gradient2d(rot * fx / scale, rot * fy / scale));
+    }
+    // Nubis' 2.5-D density: streaky → wispy → round over type, then coverage shapes it.
+    float d = type < 0.5 ? mix(m.r, m.g, type * 2.0) : mix(m.g, m.b, type * 2.0 - 1.0);
+    d = pow(saturate(d), 1.0 - (c * 1.8 - 0.9));
+    d *= smoothstep(0.1, 0.55, c);
+    return kCirrusDepth * d;
 }
 
 // Footprint of a pixel `pixelAngle` wide on the sheet seen `t` away along `dir` from a
@@ -126,7 +207,8 @@ CirrusSample cirrusLayer(float4 cirrus, texture2d<float> noise, texture2d<float>
     c.distance = t;
     float2 foot = cirrusFootprint(camera.z, dir, t, pixelAngle);
     float2 heading = length(dir.xy) > 1e-4 ? normalize(dir.xy) : float2(1.0, 0.0);
-    float tau = cirrusDepth(cirrus, noise, camera.xy + dir.xy * t, heading, foot.x, foot.y);
+    float soften = smoothstep(kCirrusSoftNear, kCirrusSoftFar, t);
+    float tau = cirrusDepth(cirrus, noise, camera.xy + dir.xy * t, heading, foot.x, foot.y, soften);
     // Beyond a few hundred kilometres the sheet is a sliver at the horizon: fade it out
     // there rather than draw its texture squashed into a line.
     tau *= 1.0 - smoothstep(180000.0, 320000.0, t);
@@ -165,7 +247,7 @@ float cirrusShadow(float4 cirrus, texture2d<float> noise, float3 p, float3 sunDi
     float t = (kCirrusAltitude - p.z) / l.z;
     float2 heading = length(l.xy) > 1e-4 ? normalize(l.xy) : float2(1.0, 0.0);
     // A blurred read: a ground point sees the sheet through the sun's half-degree disc.
-    float tau = cirrusDepth(cirrus, noise, p.xy + l.xy * t, heading, 600.0, 600.0);
+    float tau = cirrusDepth(cirrus, noise, p.xy + l.xy * t, heading, 600.0, 600.0, 0.0);
     return mix(1.0, exp(-tau / l.z), 0.5);
 }
 
