@@ -270,6 +270,7 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
 // samples, for the shading's relief. The history keeps the ratio and the distance from that
 // frame's camera.
 kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
+                        const device LampData *lamps [[buffer(1)]],
                         texture2d<uint, access::read> raw [[texture(0)]],
                         texture2d<uint, access::read> surface [[texture(1)]],
                         depth2d<float, access::read> depth [[texture(2)]],
@@ -328,7 +329,15 @@ kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
                     // Where the pixel holds still a longer history (about ten frames), so a
                     // penumbra settles; moving, a shorter one, so nothing trails.
                     float moved = length(at - (float2(g) + 0.5));
-                    result = mix(past, r, mix(0.1, 0.25, saturate(moved - 0.25)));
+                    float fresh = mix(0.1, 0.25, saturate(moved - 0.25));
+                    // Light from a lamp that moved this frame (extra.z ≥ 2): the history is of
+                    // shadows that have since shifted, so it counts for little and is held
+                    // to the neighbourhood's range (no trail behind a swinging lamp).
+                    if (strongest > 0u && lamps[strongest - 1u].extra.z > 1.5) {
+                        past = clamp(float3(h.rgb), lo, hi);
+                        fresh = 0.35;
+                    }
+                    result = mix(past, r, fresh);
                 }
             }
         }
@@ -358,7 +367,7 @@ vertex GlowOut lampGlowVertex(uint vid [[vertex_id]], uint lamp [[instance_id]],
     float3 p = L.position.xyz;
     // A dimmer lamp's halo is smaller (a door bulb's against a floodlight's); a building's
     // bulbs' smallest of all.
-    float scale = clamp(sqrt(L.colour.w / max(u.lampGlass.y, 1e-3)), L.extra.z > 0.5 ? 0.15 : 0.3, 1.0);
+    float scale = clamp(sqrt(L.colour.w / max(u.lampGlass.y, 1e-3)), fmod(L.extra.z, 2.0) > 0.5 ? 0.15 : 0.3, 1.0);
     float radius = kGlowRadius * scale;
     float3 toEye = u.cameraPosition - p;
     float dist = length(toEye);

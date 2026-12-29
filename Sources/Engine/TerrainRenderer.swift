@@ -1311,12 +1311,15 @@ public final class TerrainRenderer {
         let light = floodlights.light(hour: hour, day: day, override: lampType)
         guard !light.isEmpty else { return }
         let eye = SIMD3<Double>(u.cameraPosition)
-        visibleLamps = Floodlights.visible(floodlights.lamps, viewProjection: u.viewProjection, eye: eye)
+        var offsets = lampOffsets
+        if let k = Self.swingLamp { offsets[k] = Floodlights.swing(clock: clock) }
+        visibleLamps = Floodlights.visible(floodlights.posed(offsets), viewProjection: u.viewProjection, eye: eye)
+        defer { lastLampOffsets = offsets }
         guard !visibleLamps.isEmpty else { return }
         let data = visibleLamps.map { k -> Floodlights.GPULamp in
-            let lamp = floodlights.lamps[k]
-            return Floodlights.GPULamp(lamp, colour: SIMD3<Float>(light[k].colour) * Float(light[k].output),
-                                       volume: floodlights.volumes.slot(k))
+            let offset = offsets[k] ?? .zero
+            return floodlights.frameLamp(k, colour: SIMD3<Float>(light[k].colour) * Float(light[k].output),
+                                         offset: offset, moving: offset != (lastLampOffsets[k] ?? .zero))
         }
         frameLamps = device.makeBuffer(bytes: data, length: data.count * MemoryLayout<Floodlights.GPULamp>.stride,
                                        options: .storageModeShared)
@@ -1325,6 +1328,11 @@ public final class TerrainRenderer {
                             Float(floodlights.monochrome(override: lampType, of: visibleLamps)))
     }
 
+    /// How far (m) lamps are moved from their places this frame, by lamp index, and last frame.
+    public var lampOffsets: [Int: SIMD3<Float>] = [:]
+    var lastLampOffsets: [Int: SIMD3<Float>] = [:]
+    /// ISLAND_SWING_LAMP=k swings lamp k (Floodlights.swing), to test moving lamps.
+    static let swingLamp = ProcessInfo.processInfo.environment["ISLAND_SWING_LAMP"].flatMap(Int.init)
     /// The lamps in this frame's lamp buffer (indices into floodlights.lamps), and the buffer.
     var visibleLamps: [Int] = []
     var frameLamps: MTLBuffer?
@@ -1652,6 +1660,7 @@ public final class TerrainRenderer {
             enc.dispatchThreads(MTLSize(width: raw.width, height: raw.height, depth: 1), threadsPerThreadgroup: group)
             lampHistoryIndex ^= 1
             enc.setComputePipelineState(lampDenoisePipeline)
+            enc.setBuffer(frameLamps, offset: 0, index: 1)
             enc.setTextures([raw, surface, targets.depth, targets.lampHistory[lampHistoryIndex ^ 1],
                              targets.lampHistory[lampHistoryIndex], lamp], range: 0..<6)
             enc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
