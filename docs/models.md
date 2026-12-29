@@ -91,6 +91,15 @@ straight and bounced, is baked into the same probes (any number of them; the wal
 shadow from them), switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
 the structure's "lamp" and "lampIntensity" properties say otherwise.
 
+**Kit surfaces.** A material named surface_<layer> (outside, plaster, peeling, concrete, rust,
+paint) draws from a photo-scanned CC0 set (Poly Haven) in `Sources/IslandCore/Models/surfaces/`,
+packed by `tools/kit_surfaces.py`: a 1024² colour JPEG and a detail JPEG (normal x, y; height).
+The engine lays it in metres on the box projection's planes (no UVs needed) through hex tiles,
+each tile corner shifted and, for layers without a direction, turned, so no repeat shows; over
+that come colour patches metres across, rain streaks and splashed dirt on outside walls,
+plaster flaked off in patches, and paint layers tinted with the material's base colour. Kit
+models (`models/kit.py`) use these for everything but galvanised steel and lamp glass.
+
 **Hinged doors.** An object named DOOR_... is a door: one mesh (leaf, handle, hinges), its
 origin on the hinge line (vertical), modelled shut (`kit.door` makes one). Custom properties
 (exported as glTF extras): "swing" [from, to] in degrees, counter-clockwise seen from above

@@ -2,6 +2,7 @@
 import Metal
 import simd
 import IslandCore
+import Flora
 
 /// The structures that stand up off the ground (IslandCore Buildings: the airfield's hangar,
 /// and every structure that names a model made in Blender, StructureModel), built once at load into one world-space mesh,
@@ -56,6 +57,9 @@ final class BuildingRenderer {
     /// Indices from here on are MASK materials' triangles, drawn in the prepass with a cut out.
     let maskedFrom: Int
     let textures: ModelTextures
+    /// The kit surfaces' colour and detail arrays (KitSurfaces; one blank layer when no
+    /// building uses them), at fragment textures 18 and 19.
+    let kitSurfaces: [MTLTexture]
     let prepassPipeline: MTLRenderPipelineState
     let maskedPrepassPipeline: MTLRenderPipelineState?
     let shadePipeline: MTLRenderPipelineState
@@ -129,7 +133,9 @@ final class BuildingRenderer {
                 // +u along the axis, +v to its right: (ay, −ax).
                 let nx = Double(v.normal.x) * axis.x + Double(v.normal.y) * axis.y
                 let ny = Double(v.normal.x) * axis.y - Double(v.normal.y) * axis.x
-                let set = v.textureSet >= 0 ? Float(v.textureSet + setOffset) : -1
+                // Textured: the library's set; a kit surface: its layer.
+                let set = v.material == .surface ? Float(v.surfaceLayer)
+                    : v.textureSet >= 0 ? Float(v.textureSet + setOffset) : -1
                 vertices.append(Vertex(position: SIMD4(Float(p.x), Float(p.y), Float(s.elevation) + v.position.z,
                                                        Float(v.material.rawValue)),
                                        normal: SIMD4(Float(nx), Float(ny), v.normal.z, packColour(v.colour)),
@@ -212,6 +218,8 @@ final class BuildingRenderer {
             posePipeline = try device.makeComputePipelineState(function: f)
         }
         textures = try ModelTextures(device: device, queue: queue, library: mesh.textures)
+        kitSurfaces = try Self.kitSurfaceTextures(device: device,
+                                                  used: mesh.vertices.contains { Int($0.position.w) == BuildingMaterial.surface.rawValue })
 
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name: "buildingVertex")
@@ -297,6 +305,28 @@ final class BuildingRenderer {
 
     var triangleCount: Int { indexCount / 3 }
 
+    /// KitSurfaces' layers as two arrays (colour sRGB, detail linear) with mips; a blank 1²
+    /// layer each when `used` is false.
+    static func kitSurfaceTextures(device: MTLDevice, used: Bool) throws -> [MTLTexture] {
+        guard used else {
+            let blank = FloraTextures.Image(size: 1, mips: [[128, 128, 128, 255]])
+            return [try FloraRenderer.textureArray(device: device, images: [blank]),
+                    try FloraRenderer.textureArray(device: device, images: [blank], format: .rgba8Unorm)]
+        }
+        var colour: [FloraTextures.Image] = [], detail: [FloraTextures.Image] = []
+        for layer in KitSurfaces.layers {
+            guard let urls = KitSurfaces.urls(layer) else { throw RendererError.setup("kit surface \(layer) missing") }
+            let (n, c) = try FloraTextures.decode(url: urls.colour)
+            let (m, d) = try FloraTextures.decode(url: urls.detail)
+            guard n == m else { throw RendererError.setup("kit surface \(layer): sizes differ") }
+            colour.append(FloraTextures.Image(size: n, mips: FloraTextures.mipChain(c, size: n, preserveCoverage: false)))
+            detail.append(FloraTextures.Image(size: m, mips: FloraTextures.mipChain(d, size: m, preserveCoverage: false,
+                                                                                    linearData: true)))
+        }
+        return [try FloraRenderer.textureArray(device: device, images: colour),
+                try FloraRenderer.textureArray(device: device, images: detail, format: .rgba8Unorm)]
+    }
+
     /// Turns the doors to `angles` (radians from shut, counter-clockwise, in Mesh.doors' order:
     /// WalkerScene's Doors.angles) in this frame's command buffer, before the prepass, and refits
     /// the sun rays' acceleration structure; nothing when none has moved.
@@ -365,6 +395,7 @@ final class BuildingRenderer {
         enc.setFragmentTexture(skyVisibility, index: 8)
         enc.setFragmentTexture(horizons, index: 9)
         textures.bind(enc)
+        enc.setFragmentTextures(kitSurfaces, range: 18..<20)
         draw(enc, 0..<indexCount)
     }
 }

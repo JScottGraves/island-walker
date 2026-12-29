@@ -34,14 +34,16 @@ class Kit:
 
     def __init__(self, name):
         self.M = {
-            "concrete": material("concrete", (0.45, 0.44, 0.41), 0.9),
-            "block": material("block", (0.62, 0.6, 0.55), 0.9),
-            "steel": material("steel", (0.25, 0.12, 0.06), 0.8, 0.6),
+            # Photo-scanned surfaces (the engine's KitSurfaces, laid in metres through hex
+            # tiles): surface_<layer>; paint layers take the material's colour as their tint.
+            "concrete": material("surface_concrete", (0.45, 0.44, 0.41), 0.9),
+            "block": material("surface_outside", (0.62, 0.6, 0.55), 0.9),
+            "steel": material("surface_rust", (0.25, 0.12, 0.06), 0.8, 0.6),
             "galv": material("galvanised", (0.55, 0.56, 0.56), 0.4, 1.0),
-            "door": material("paint_green", (0.18, 0.28, 0.2), 0.5),
-            "trim": material("paint_cream", (0.78, 0.74, 0.62), 0.5),
-            "grey": material("paint_grey", (0.42, 0.44, 0.45), 0.5),
-            "plaster": material("paint_plaster", (0.66, 0.65, 0.6), 0.8),
+            "door": material("surface_paint_green", (0.18, 0.28, 0.2), 0.5),
+            "trim": material("surface_paint_cream", (0.78, 0.74, 0.62), 0.5),
+            "grey": material("surface_paint_grey", (0.42, 0.44, 0.45), 0.5),
+            "plaster": material("surface_plaster", (0.66, 0.65, 0.6), 0.8),
             "rubber": material("rubber", (0.03, 0.03, 0.03), 0.9),
         }
         self.name = name
@@ -64,10 +66,26 @@ class Kit:
         ob.hide_render = True
         return ob
 
+    # Pieces whose edges catch the light: frames, sills, doors, steps and furniture get a
+    # 1 cm chamfer (walls don't: their pieces meet edge to edge, and chamfers there would
+    # groove every joint between a pier and a sill).
+    # (Not the cab's mullions and sashes: their chamfers doubled the triangles sun rays
+    # cross looking out of the cab.)
+    BEVELLED = ("frame", "sill", "DOOR_", "step", "desk", "cabinet", "workbench", "drum", "radio", "console",
+                "bracket")
+
     def finish(self):
         for ob in self.colliders.objects:
             ob.display_type = "WIRE"
             ob.hide_render = True
+        for ob in bpy.data.objects:
+            if ob.type != "MESH" or ob.hide_render or not any(k in ob.name for k in self.BEVELLED):
+                continue
+            mod = ob.modifiers.new("chamfer", "BEVEL")
+            mod.width = 0.01
+            mod.segments = 1
+            mod.limit_method = "ANGLE"
+            mod.use_clamp_overlap = True
 
 
 # ---- Walls ----
