@@ -761,7 +761,7 @@ BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> de
         t.albedo *= mix(float3(1.0), float3(0.9, 0.85, 0.76), stain * 0.6);
         t.albedo *= 1.0 - 0.06 * rim;
         // Plaster flaked off in patches a metre or two across, more of it in some rooms than
-        // others; where most has gone, the bare concrete block behind it.
+        // others.
         float m = smoothstep(0.4, 0.62, buildingNoise(q / 1.6 + world.z * 0.37 + 3.1))
                 * smoothstep(0.2, 0.5, buildingNoise(world.xy / 7.0 + 1.3));
         if (m > 0.01) {
@@ -771,12 +771,6 @@ BuildingLook kitSurface(texture2d_array<float> albedo, texture2d_array<float> de
             float w = saturate((m * 1.6 - 0.3) + (p.height - t.height) * 0.6);
             t.albedo = mix(t.albedo, p.albedo, w);
             t.slope = mix(t.slope, p.slope, w);
-            float bare = saturate((m - 0.75) * 4.0 + (0.4 - p.height));
-            if (bare > 0.01) {
-                KitTexel c = kitLayer(albedo, detail, kKitConcrete, q, dq1, dq2, 31u);
-                t.albedo = mix(t.albedo, c.albedo * kKitGain[kKitConcrete] * float3(1.6, 1.55, 1.45), bare * 0.7);
-                t.slope = mix(t.slope, c.slope, bare);
-            }
         }
     }
     if (layer == kKitPaint) {
