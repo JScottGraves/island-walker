@@ -2521,6 +2521,9 @@ float buildingSun(primitive_acceleration_structure buildings, float3 buildingOri
 // or −1 where they don't settle it: one of them unknown (a crown pass 0 left, or one the
 // terrain shadows, which never traced the buildings), on another surface, or the four
 // disagreeing or in a penumbra (a shadow's edge, which the pixel traces for itself).
+// sunShadow's blue for a pixel whose terrain ray was skipped because a building hides the sun.
+constant float kTerrainSkipped = 0.25;
+
 float sharedBuildingSun(texture2d<uint, access::read> surface, depth2d<float, access::read> depth,
                         texture2d<float, access::read_write> out, SunSurface s, uint2 g, uint2 size, float distance) {
     uint2 base = g & ~1u;
@@ -2531,7 +2534,8 @@ float sharedBuildingSun(texture2d<uint, access::read> surface, depth2d<float, ac
     float first = -1.0;
     for (int k = 0; k < 4; k++) {
         float4 c = out.read(corners[k]);
-        if (c.b >= 0.5 || c.r <= 0.0 || (c.a > 0.0 && c.a < 1.0)) return -1.0;
+        bool skipped = c.b > 0.125 && c.b < 0.5;
+        if (c.b >= 0.5 || (c.r <= 0.0 && !skipped) || (c.a > 0.0 && c.a < 1.0)) return -1.0;
         if (k == 0) first = c.a;
         else if (c.a != first) return -1.0;
         SunSurface t = sunSurface(surface, depth, corners[k]);
@@ -2766,8 +2770,9 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         bool foliage = true;
         for (int k = 0; k < 4; k++) {
             SunSurface t = sunSurface(surface, depth, corners[k]);
-            foliage = foliage && t.tree && !t.sky;
-            sum += out.read(corners[k]).r;
+            float4 c = out.read(corners[k]);
+            foliage = foliage && t.tree && !t.sky && c.b < 0.125;
+            sum += c.r;
         }
         if (foliage) visibility = 0.25 * sum;
     }
@@ -2784,7 +2789,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
             SunSurface t = sunSurface(surface, depth, corners[k]);
             float4 c = out.read(corners[k]);
             // A crown pass 0 left has no answer yet.
-            bool known = c.b < 0.5 && !t.sky;
+            bool known = c.b < 0.125 && !t.sky;
             foliage = foliage && known && t.tree;
             sum += c.r;
             // Corners on this pixel's own surface.
@@ -2798,6 +2803,20 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
         // across two.
         if (foliage) visibility = 0.25 * sum;
         else if (count >= 2.0) visibility = near / count;
+    }
+    // Indoors (and in any building's shadow) the building's own short ray answers first: where
+    // it blocks the whole sun disc the terrain's long low-sun ray can't change the product, so
+    // it is skipped (most of an indoor frame at 17:30). Such pixels mark blue 0.25: their red
+    // is no terrain answer, so neighbours don't share it, but the buildings' zero is shared.
+    float built = -1.0;
+    float reach = kBuildingShadows && !s.sky ? buildingRayLength(structures, s, l) : 0.0;
+    if (visibility < 0.0 && reach > 0.0) {
+        float shared = pass == 1u ? sharedBuildingSun(surface, depth, out, s, g, size, distance) : -1.0;
+        built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
+        if (built <= 0.0) {
+            out.write(float4(0.0, 1.0, kTerrainSkipped, 0.0), g);
+            return;
+        }
     }
     if (visibility < 0.0) {
         // Crown pixels leave towards the sun: a card's normal may face away from it. Anything
@@ -2821,12 +2840,11 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     // shared where the four traced around a pixel agree (all lit or all in shadow, on the same
     // surface) and traced again only at their edges. Each ray is cheap but a pixel near the
     // hangar needs two at full resolution: 15 ms on the apron beside it at 1440p.
-    float built = 1.0;
-    float reach = kBuildingShadows && visibility > 0.0 && !s.sky ? buildingRayLength(structures, s, l) : 0.0;
-    if (reach > 0.0) {
+    if (built < 0.0 && visibility > 0.0 && reach > 0.0) {
         float shared = pass == 1u ? sharedBuildingSun(surface, depth, out, s, g, size, distance) : -1.0;
         built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
     }
+    built = max(built, 0.0) + (built < 0.0 ? 1.0 : 0.0);
     // The walker's body, per pixel (with the trees' share: the buildings' is shared over blocks).
     if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walkerBody, walker, s.p + s.n * 0.02, l, 300.0);
     out.write(float4(visibility, leaves * near, 0.0, built), g);
