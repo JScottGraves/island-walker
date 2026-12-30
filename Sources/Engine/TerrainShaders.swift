@@ -3132,6 +3132,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant Uniforms &u [[buffe
                             texture2d<float> cloudDistance [[texture(3)]],
                             constant OceanParams &ocean [[buffer(7)]],
                             texture2d<float> environment [[texture(8)]],
+                            texture2d<float> reflection [[texture(14)]],
                             texture2d<float> galaxy [[texture(20)]],
                             texture2d<float> cirrusNoise [[texture(22)]],
                             texture2d<float> cirrusSun [[texture(23)]]) {
@@ -3149,7 +3150,8 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant Uniforms &u [[buffe
         // ocean's own shading with every wave turned to slope variance, so the two meet.
         float height = max(u.cameraPosition.z - u.seaLevel, 1.0);
         float dist = height / max(-dir.z, 1e-5);
-        float3 water = oceanShade(u, ocean, environment, float3(0.0, 0.0, 1.0), float2(0.0), oceanFlatVariance(ocean),
+        float3 water = oceanShade(u, ocean, environment, reflection, u.cameraPosition + dir * dist, 0,
+                                  float3(0.0, 0.0, 1.0), float2(0.0), oceanFlatVariance(ocean),
                                   -dir, float3(0.0), 1e5, 1.0, 0.0, float2(0.0), 0.0);
         color = mix(water, skyAbove(skyView, dir), kHazeMax * (1.0 - exp(-dist / kHazeDistance)));
     }

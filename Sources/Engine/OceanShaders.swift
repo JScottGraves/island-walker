@@ -63,6 +63,159 @@ float3 oceanEnvironment(texture2d<float> env, float3 r, float width) {
     return env.sample(s, hemiOctEncode(r), level(lod)).rgb;
 }
 
+// ---- Reflections of what the last frame drew (research/ocean.md, step O5) ----
+// The sea mirrors the island, the clouds, the cirrus and a sunset sky by marching its
+// reflected ray through the last frame (TerrainRenderer's reflection source: half resolution,
+// the tone mapping undone, rgb post-exposure; a: view depth, kReflectionSky for the sky, below
+// 0 where the frame holds nothing to mirror: the sun's disc, the sea past the far plane).
+// Where the frame never saw what the ray meets, the sky environment stands in.
+constant float kReflectionSky = 60000.0;
+// The tone mapper's highlights are undone up to this display value (~3.4 before it): the sun's
+// disc, which the glint draws, and clipped whites stay bounded.
+constant float kReflectionPeak = 0.98;
+// Steps of the march through the last frame from each water pixel.
+constant int kReflectionSteps = 14;
+
+// pbrNeutral undone (exact below kReflectionPeak).
+float3 pbrNeutralInverse(float3 color) {
+    const float start = 0.8 - 0.04;
+    const float desaturation = 0.15;
+    const float d = 1.0 - start;
+    float newPeak = min(max(color.r, max(color.g, color.b)), kReflectionPeak);
+    color = min(color, float3(newPeak));
+    if (newPeak < start) return color;
+    float peak = d * d / (1.0 - newPeak) - d + start;
+    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+    float3 scaled = (color - g * newPeak) / max(1.0 - g, 1e-4);
+    return max(scaled, 0.0) * (peak / newPeak);
+}
+
+// Where the ray from water point `p` in direction `r` first meets what the last frame (`scene`,
+// drawn through `vp` from `camera`) drew: metres along the ray, or -1 if it meets nothing on
+// the frame. It steps out geometrically to 30 km; a hit is where it first passes less than
+// about a step behind what the frame drew (things it passes far behind, nearer the eye, hide
+// what it meets instead), refined by halving.
+float seaMarch(float4x4 vp, float3 camera, texture2d<float> scene, float3 p, float3 r, int steps) {
+    if (scene.get_width() < 2 || steps <= 0) return -1.0;
+    constexpr sampler nearest(filter::nearest, address::clamp_to_edge);
+    float3 o = p - camera;
+    // Start clear of the water's own pixel (its waves stand in front of the ray there).
+    float t0 = 0.5 + 0.02 * length(o);
+    const float tMax = 30000.0;
+    float ratio = pow(tMax / t0, 1.0 / float(steps));
+    float lastT = 0.0, lastW = (vp * float4(o, 1.0)).w;
+    float t = t0;
+    for (int k = 0; k < steps; k++, lastT = t, t *= ratio) {
+        float4 clip = vp * float4(o + r * t, 1.0);
+        if (clip.w < 0.3) return -1.0;
+        float2 uv = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+        if (any(uv < 0.0) || any(uv > 1.0)) return -1.0;
+        float drawn = scene.sample(nearest, uv, level(0)).a;
+        float behind = clip.w - drawn;
+        if (drawn > 0.0 && drawn < kReflectionSky && behind > 0.0
+            && behind <= 1.5 * max(clip.w - lastW, 0.0) + 0.02 * drawn) {
+            float a = lastT, b = t;
+            for (int i = 0; i < 5; i++) {
+                float m = 0.5 * (a + b);
+                float4 c = vp * float4(o + r * m, 1.0);
+                float2 q = float2(0.5 + 0.5 * c.x / c.w, 0.5 - 0.5 * c.y / c.w);
+                float d = scene.sample(nearest, q, level(0)).a;
+                if (d > 0.0 && d < kReflectionSky && c.w > d) b = m; else a = m;
+            }
+            return b;
+        }
+        lastW = clip.w;
+    }
+    return -1.0;
+}
+
+// The last frame's light along the ray from water point `p` in direction `r`, blurred over
+// `width` radians, without marching: first what the frame drew `start` metres along the ray
+// (where a neighbouring ray's march met something), or along r as seen from the eye (right for
+// the sky and far land) without one, then twice more where the ray reaches the depth drawn
+// there (relief-mapping style), which settles it on the land it meets. Pre-exposure radiance and its weight, 0 off the frame or where the frame holds
+// nothing, falling where the depths disagree (an edge, something in front of the water).
+float4 seaScreenDirection(float4x4 vp, float3 camera, texture2d<float> scene, float3 p, float3 r, float width,
+                          float exposure, float start) {
+    if (scene.get_width() < 2) return 0.0;
+    float3 o = p - camera;
+    float wp = (vp * float4(o, 1.0)).w;
+    float4 clip = vp * float4(r, 0.0);
+    float wr = clip.w;
+    if (wr <= 1e-4) return 0.0;
+    constexpr sampler blur(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    float pixelAngle = 1.1547 / float(scene.get_height());
+    float lod = log2(max(width / pixelAngle, 1.0));
+    float2 sky = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+    float2 uv = sky;
+    if (start > 0.0) {
+        float4 c = vp * float4(o + r * start, 1.0);
+        if (c.w > 0.3) uv = float2(0.5 + 0.5 * c.x / c.w, 0.5 - 0.5 * c.y / c.w);
+    }
+    if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
+    float4 seen = scene.sample(blur, uv, level(lod));
+    // Past what the march met, the sky: seen along r from anywhere alike.
+    if (start > 0.0 && seen.a >= 0.5 * kReflectionSky) {
+        uv = sky;
+        if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
+        seen = scene.sample(blur, uv, level(lod));
+    }
+    float agree = 1.0;
+    for (int i = 0; i < 2 && seen.a < 0.5 * kReflectionSky; i++) {
+        if (seen.a <= 0.0) return 0.0;
+        float t = (seen.a - wp) / wr;
+        // Drawn nearer than the water (a texel straddling nearer sea, near the horizon): keep it.
+        if (t <= 0.0) break;
+        float4 c = vp * float4(o + r * t, 1.0);
+        uv = float2(0.5 + 0.5 * c.x / c.w, 0.5 - 0.5 * c.y / c.w);
+        if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
+        seen = scene.sample(blur, uv, level(lod));
+        agree = 1.0 - smoothstep(0.15, 0.4, abs(seen.a - c.w) / max(c.w, 1.0));
+    }
+    float2 edge = min(uv, 1.0 - uv);
+    float weight = smoothstep(0.0, 0.04, min(edge.x, edge.y)) * agree * step(0.0, seen.a);
+    return float4(seen.rgb / exposure, weight);
+}
+
+// The water's reflection at `p` (normal `n`, slope covariance `variance` that no normal resolves,
+// `v` towards the eye): the sky environment overlaid with what the last frame drew. Seen at a
+// slant, the facets' slopes along the view swing the mirrored ray up and down far more than those
+// across it swing it sideways, so the reflection is a vertical smear (as a sunset or an island
+// streaks down the sea): three rays spread along that swing, each blurred only by the sideways one.
+// The mirrored ray is marched (`steps`; 0 for none) to find land just behind the water.
+float3 seaReflection(constant Uniforms &u, texture2d<float> env, texture2d<float> scene, float3 p, float3 v,
+                     float3 n, float3 variance, int steps) {
+    float2 e = length(v.xy) > 1e-4 ? -normalize(v.xy) : float2(0.0, 1.0);
+    float2 side = float2(-e.y, e.x);
+    float along = sqrt(max(variance.x * e.x * e.x + 2.0 * variance.z * e.x * e.y + variance.y * e.y * e.y, 1e-8));
+    float across = sqrt(max(variance.x * side.x * side.x - 2.0 * variance.z * side.x * side.y
+                            + variance.y * side.y * side.y, 1e-8));
+    float2 slope = n.xy / max(n.z, 0.05);
+    float3 r = reflect(-v, n);
+    r = normalize(float3(r.xy, max(r.z, 0.0)));
+    float3 rs = reflect(-v, normalize(float3(slope + side * across, 1.0)));
+    float sideways = 2.0 * acos(clamp(dot(r, normalize(float3(rs.xy, max(rs.z, 0.0)))), -1.0, 1.0));
+    // The middle ray marched once; the others start where it met something.
+    float hit = r.z > 0.0 ? seaMarch(u.previousViewProjection, u.previousCamera.xyz, scene, p, r, steps) : -1.0;
+    float3 sum = 0.0;
+    float total = 0.0;
+    for (int k = 0; k < 3; k++) {
+        float t = float(k - 1) * 1.3;
+        float3 rk = reflect(-v, normalize(float3(slope + e * (t * along), 1.0)));
+        rk = normalize(float3(rk.xy, max(rk.z, 0.0)));
+        float w = exp(-0.5 * t * t);
+        float3 c = oceanEnvironment(env, rk, sideways);
+        if (rk.z > 0.0) {
+            float4 seen = seaScreenDirection(u.previousViewProjection, u.previousCamera.xyz, scene, p, rk, sideways,
+                                             u.exposure, hit);
+            c = mix(c, seen.rgb, seen.a);
+        }
+        sum += w * c;
+        total += w;
+    }
+    return sum / total;
+}
+
 // Cascade c's patch coordinates at plane position xy.
 float2 oceanUV(constant OceanParams &o, int c, float2 xy) {
     float2 origin = c < 2 ? (c == 0 ? o.origin[0].xy : o.origin[0].zw) : (c == 2 ? o.origin[1].xy : o.origin[1].zw);
@@ -147,7 +300,8 @@ float oceanSparkle(float density, float2 xy, float footprint, float facet, float
     return min(mix(g[0], g[1], fl), 2.0 * kSparkleCap);
 }
 
-float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float> env, float3 n, float2 slope,
+float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float> env, texture2d<float> scene,
+                  float3 p, int steps, float3 n, float2 slope,
                   float3 variance, float3 v, float3 floorLight, float path, float sunLight, float crest,
                   float2 xy, float footprint) {
     float3 l = normalize(u.sunDirection);
@@ -162,12 +316,10 @@ float3 oceanShade(constant Uniforms &u, constant OceanParams &o, texture2d<float
     n = normalize(float3(n.xy / max(n.z, 0.2) + e * lean, 1.0));
     float nv = max(dot(n, v), 1e-3);
     float fresnel = waterFresnel(nv);
-    // Reflection: the sky environment along the mirrored ray, blurred by the unresolved slopes
-    // (a reflected ray turns twice as far as the facet).
-    float3 r = reflect(-v, n);
-    r.z = max(r.z, 0.0);
-    float sigma = sqrt(max(0.5 * (variance.x + variance.y), 1e-6));
-    float3 color = fresnel * oceanEnvironment(env, r, 4.0 * sigma);
+    // Reflection: what the last frame drew along the mirrored rays (the island, clouds, cirrus),
+    // else the sky environment, blurred by the unresolved slopes (seaReflection; `steps` 0
+    // marches nothing).
+    float3 color = fresnel * seaReflection(u, env, scene, p, v, n, variance, steps);
 
     // Sun glint (Cox & Munk): the share of facets whose slope mirrors the sun into the eye,
     // a Gaussian of their anisotropic slope covariance around the resolved mean slope.
@@ -706,17 +858,25 @@ kernel void oceanFoam(constant OceanParams &o [[buffer(0)]],
     foam.write(float4(f, 0.0, 0.0, 0.0), g.xy, c);
 }
 
-// The sky environment the sea reflects: the sky-view LUT lifted to the horizon, with the
+// The sky environment the sea reflects: the sky-view LUT lifted to the horizon, the cirrus, and the
 // cloud cover over the camera at the cloud base (lit grey bases, hazed with distance).
 kernel void oceanSkyEnvironment(constant Uniforms &u [[buffer(0)]],
                                 texture2d<float> skyView [[texture(0)]],
                                 texture2d<float> cloudMap [[texture(1)]],
                                 texture2d<float, access::write> env [[texture(2)]],
+                                texture2d<float> cirrusNoise [[texture(3)]],
+                                texture2d<float> cirrusSun [[texture(4)]],
                                 uint2 g [[thread_position_in_grid]]) {
     uint side = env.get_width();
     if (g.x >= side || g.y >= side) return;
     float3 d = hemiOctDecode((float2(g) + 0.5) / float(side));
     float3 color = skyAbove(skyView, d);
+    // The cirrus sheet over the sky (as skyFragment draws it), a texel's width blurred.
+    if (d.z > 0.0) {
+        CirrusSample cirrus = cirrusLayer(u.cirrus, cirrusNoise, cirrusSun, u.cameraPosition, d, 1.6 / float(side),
+                                          u.sunDirection, skyIrradiance(u, float3(0.0, 0.0, 1.0)));
+        color = compositeCirrus(cirrus, color, color, d);
+    }
     float base = u.cloudLayer.x;
     if (d.z > 0.02 && u.cameraPosition.z < base) {
         float t = (base - u.cameraPosition.z) / d.z;
@@ -728,6 +888,46 @@ kernel void oceanSkyEnvironment(constant Uniforms &u [[buffer(0)]],
         color = mix(color, cloud, 0.75 * smoothstep(0.15, 0.55, cover));
     }
     env.write(float4(color, 1.0), g);
+}
+
+// The reflection source the next frame's sea marches through (seaReflection), from this
+// frame's shaded colour and depth: each texel a 2×2 block, the tone mapping undone (rgb, post-
+// exposure), and its view depth (the nearest of the four) or kReflectionSky where all four
+// are sky. The sun's disc is replaced by the sky behind it (the glint mirrors the sun, and the
+// tone mapper clipped it anyway); the sea past the far plane (sky depth, below the horizon)
+// is marked -1: nothing to mirror.
+kernel void seaReflectionSource(constant Uniforms &u [[buffer(0)]],
+                                texture2d<float, access::read> color [[texture(0)]],
+                                depth2d<float, access::read> depth [[texture(1)]],
+                                texture2d<float, access::write> out [[texture(2)]],
+                                texture2d<float> skyView [[texture(3)]],
+                                uint2 g [[thread_position_in_grid]]) {
+    if (g.x >= out.get_width() || g.y >= out.get_height()) return;
+    uint2 size = uint2(color.get_width(), color.get_height());
+    float3 l = normalize(u.sunDirection);
+    float3 sum = 0.0;
+    float nearest = 1e30, n = 0.0;
+    bool sky = true, blank = false;
+    for (uint k = 0; k < 4; k++) {
+        uint2 q = min(g * 2 + uint2(k & 1, k >> 1), size - 1);
+        float z = depth.read(q);
+        float2 ndc = float2((float(q.x) + 0.5) / float(size.x) * 2.0 - 1.0, 1.0 - (float(q.y) + 0.5) / float(size.y) * 2.0);
+        float3 c = pbrNeutralInverse(color.read(q).rgb);
+        if (z >= 1.0) {
+            float4 far = u.inverseViewProjection * float4(ndc, 1.0, 1.0);
+            float3 dir = normalize(far.xyz / far.w);
+            if (dir.z < 0.0) blank = true;
+            else if (dot(dir, l) > cos(0.0065)) c = skyRadiance(skyView, dir) * u.exposure;
+        } else {
+            sky = false;
+            float4 w = u.inverseViewProjection * float4(ndc, z, 1.0);
+            nearest = min(nearest, (u.viewProjection * float4(w.xyz / w.w, 1.0)).w);
+        }
+        sum += c;
+        n += 1.0;
+    }
+    float a = sky ? (blank ? -1.0 : 65000.0) : min(nearest, 0.9 * kReflectionSky);
+    out.write(float4(sum / n, a), g);
 }
 
 // ---- Ocean: the surface (OceanRenderer.draw*) ----
@@ -1682,6 +1882,7 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
                               texture2d<float> environment [[texture(8)]],
                               texture2d_array<float> foam [[texture(12)]],
                               texture2d<float> caustics [[texture(13)]],
+                              texture2d<float> reflection [[texture(14)]],
                               constant TerrainParams &t [[buffer(3)]],
                               const device int *pages [[buffer(5)]],
                               texture2d_array<ushort, access::read> tiles [[texture(9)]],
@@ -1776,7 +1977,8 @@ fragment float4 oceanFragment(OceanOut in [[stage_in]], constant Uniforms &u [[b
         float3 c = o.absorption.rgb + o.scattering.rgb + o.scattering.w;
         floorLight = f.light * exp(-kd * f.below - c * path);
     }
-    float3 color = oceanShade(u, o, environment, n, -n.xy / max(n.z, 0.05), variance, v, floorLight, path, sunLight, in.crest,
+    float3 color = oceanShade(u, o, environment, reflection, in.world, kReflectionSteps, n, -n.xy / max(n.z, 0.05), variance, v,
+                              floorLight, path, sunLight, in.crest,
                               in.plane, oceanFootprint(u, dist));
     // Foam over the shallows (its own white: albedo ~0.8, lit by sun and sky, in the sun's and
     // the clouds' shadows), hiding the glint and the water beneath where it's dense.
