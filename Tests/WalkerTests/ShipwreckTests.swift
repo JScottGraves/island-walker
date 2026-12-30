@@ -65,7 +65,10 @@ final class ShipwreckTests: XCTestCase {
 
     /// Steered from waypoint to waypoint (Blender's x, y; the floor it should be on there).
     func testWalksInAndUpToTheWheelhouse() throws {
-        let w = try Self.world()
+        var w = try Self.world()
+        let walls = w.boxes
+        var doors = Doors(WalkerWorld.doors(of: try StructureModel.named("shipwreck"), at: Self.structure))
+        let ajar = doors.doors.first?.angle
         let route: [(x: Double, y: Double, floor: Double?)] = [
             (0.0, -8.5, nil),       // on the sand at the plate's foot
             (0.0, -5.2, nil),       // up the plate
@@ -78,7 +81,7 @@ final class ShipwreckTests: XCTestCase {
             (-8.1, -2.7, 5.37),     // through the gap in the boat deck's front railing
             (-10.0, -2.7, 5.37),    // aft along the walkway
             (-12.3, -2.7, 5.37),
-            (-12.3, -1.3, 5.37),    // in at the wheelhouse door
+            (-12.3, -1.3, 5.37),    // in at the wheelhouse door, pushing it wide
             (-10.4, -0.7, 5.37),    // to the wheel
         ]
         var b = Body(x: 0, y: -11, world: w)
@@ -88,6 +91,8 @@ final class ShipwreckTests: XCTestCase {
             var t = 0
             while hypot(p.x - b.position.x, p.y - b.position.y) > 0.25 && t < 60 * 20 {
                 let d = SIMD2(p.x - b.position.x, p.y - b.position.y)
+                doors.update(footprint: b.footprint(), feet: b.position.z, dt: 1 / 60)
+                w.boxes = walls + doors.boxes
                 b.update(move: d / (d * d).sum().squareRoot(), running: false, faceTravel: true, yaw: 0, dt: 1 / 60, world: w)
                 lowestDrop = Swift.min(lowestDrop, b.position.z - last)
                 last = b.position.z
@@ -99,6 +104,42 @@ final class ShipwreckTests: XCTestCase {
             if hypot(p.x - b.position.x, p.y - b.position.y) > 0.3 { return }
         }
         XCTAssertGreaterThan(lowestDrop, -0.35)
+        XCTAssertNotEqual(doors.doors.first?.angle ?? 0, ajar ?? 0, accuracy: 0.1, "the wheelhouse door wasn't pushed")
+    }
+
+    /// The wheelhouse door: a steel leaf in the starboard doorway, hung on its aft jamb, ajar.
+    func testItsWheelhouseDoorHangsInTheDoorway() throws {
+        let model = try StructureModel.named("shipwreck")
+        XCTAssertEqual(model.doors.map(\.name), ["DOOR_wheelhouse"])
+        let doors = WalkerWorld.doors(of: model, at: Self.structure)
+        let d = try XCTUnwrap(doors.first)
+        XCTAssertEqual(d.hinge.x, -12.76, accuracy: 0.02)
+        XCTAssertEqual(d.hinge.y, -2.075, accuracy: 0.02)
+        XCTAssertEqual(d.along.upperBound - d.along.lowerBound, 0.89, accuracy: 0.05)
+        XCTAssertEqual(d.bottom, 5.38, accuracy: 0.05)
+        XCTAssertEqual(d.angle, 70 * Double.pi / 180, accuracy: 1e-6)
+    }
+
+    /// The door, anywhere in its swing, clear of the walls, railings and gear (but the jamb it
+    /// hangs on, within 10 cm of its hinge).
+    func testItsDoorSwingsClearOfEverything() throws {
+        let model = try StructureModel.named("shipwreck")
+        let boxes = WalkerWorld.colliders(of: model, at: Self.structure).boxes
+        for door in WalkerWorld.doors(of: model, at: Self.structure) {
+            for k in 0...36 {
+                let a = door.swing.lowerBound + (door.swing.upperBound - door.swing.lowerBound) * Double(k) / 36
+                let dir = door.direction(a), left = SIMD2(-dir.y, dir.x)
+                for i in 0...20 {
+                    let along = 0.1 + (door.along.upperBound - 0.11) * Double(i) / 20
+                    for c in [door.across.lowerBound + 0.005, door.across.upperBound - 0.005] {
+                        let p = door.hinge + dir * along + left * c
+                        for b in boxes where b.top > door.bottom + 0.05 && b.bottom < door.top - 0.05 {
+                            XCTAssertFalse(b.contains(p.x, p.y), "at \(Int((a * 180 / .pi).rounded()))° hits a box at \(p)")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Pushed at the railings, the stairs' open sides, the wheelhouse's windows and the hull's

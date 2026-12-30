@@ -768,10 +768,10 @@ public struct IndoorLights: Sendable {
             let light: IndoorLight?
             if let done = baked[name] { light = done } else {
                 let start = DispatchTime.now().uptimeNanoseconds
-                light = IndoorLight(mesh: model.meshWithoutDoors, lamps: model.lamps.map(IndoorLight.Lamp.init), baked: bakes)
+                light = IndoorLight(mesh: model.meshWithoutDoors, lamps: model.bulbs.map(IndoorLight.Lamp.init), baked: bakes)
                 baked[name] = light
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-                if bakes { print("indoor light: \(name), \(light?.cellCount ?? 0) probes, \(model.lamps.count) lamps in \(String(format: "%.2f", seconds)) s") }
+                if bakes { print("indoor light: \(name), \(light?.cellCount ?? 0) probes, \(model.bulbs.count) lamps in \(String(format: "%.2f", seconds)) s") }
             }
             guard let light else { continue }
             var placed = Placed(light: light, x: s.x, y: s.y, elevation: s.elevation, axis: s.axis)

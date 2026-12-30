@@ -31,6 +31,13 @@ under a hollow wheelhouse (window openings, a side doorway) with a funnel behind
      plate and the stairs.
   7. Props from models/wreck_props.py's library (Hunyuan3D on the Spark, and a few built
      here), placed by PROPS.
+  8. `door()`: a rusted steel door still on its hinges in the wheelhouse doorway (kit.door),
+     left ajar into it; the walker pushes it.
+
+A full build rebakes the hull's maps (they come out a little different each time), so the door
+can be hung on the saved model instead, keeping its maps, and exported again:
+
+    blender -b models/shipwreck.blend --python models/shipwreck.py -- --add-door
 
 Frame (docs/models.md): metres, +Z up, the origin on the sand at the hull's middle, the bow
 towards +X (the structure's heading), the starboard side and the breach towards -Y (+v).
@@ -594,6 +601,40 @@ def rooms(kit, lv):
         kit.portal("side", -11.0, x1, a, b, sill, head)
 
 
+# ---- The wheelhouse door ----
+
+DOOR_OPEN = 70.0                     # left ajar into the wheelhouse (degrees, counter-clockwise from above)
+
+
+def door(kit, coll, boat, mat):
+    """The wheelhouse's steel door (kit.door), hung in the starboard doorway on its aft jamb (as
+    far in from it as the tower's, so its handles clear the wall), in the middle of the wall:
+    it swings in against the funnel's side, out of the way to the wheel, or out over the
+    walkway's end; rusted."""
+    wy0 = WHEELHOUSE[2]
+    ob = K.door(kit, coll, "wheelhouse", "x", wy0 - WALL_T / 2, DOOR[0] + 0.09, DOOR[1] - 0.02, boat,
+                swing=(-90, 90), opened=DOOR_OPEN, mat=mat)
+    return ob
+
+
+def add_door():
+    """Hangs the door on the saved model (models/shipwreck.blend, open) and exports it again."""
+    lo_ob = bpy.data.objects[f"meshy_{NAME}"]
+    boat = levels_of(Probe(lo_ob))["boat"]
+    for ob in [o for o in bpy.data.objects if o.name.startswith("DOOR_")]:
+        bpy.data.objects.remove(ob)
+
+    class Parts:
+        M = {"door": bpy.data.materials["surface_rust"]}
+    ob = door(Parts, bpy.data.collections["wreck"], boat, bpy.data.materials["surface_rust"])
+    mod = ob.modifiers.new("chamfer", "BEVEL")
+    mod.width, mod.segments, mod.limit_method, mod.use_clamp_overlap = 0.01, 1, "ANGLE", True
+    bpy.ops.wm.save_mainfile()
+    glb = os.path.join(HERE, "..", "Sources", "IslandCore", "Models", f"{NAME}.glb")
+    export.export(os.path.normpath(glb))
+    print(f"door hung at z {boat:.2f}; wrote {bpy.data.filepath} and {glb}")
+
+
 def levels_of(probe):
     lv = {
         "hold": probe.down(0.0, 0.0),
@@ -727,6 +768,7 @@ def build(meshy_blend, out=None):
     helm(kit, gear, WHEELHOUSE[1] - 0.5, 0.0, lv["boat"])
     props(kit, gear, Probe(lo_ob), lv)
     rooms(kit, lv)
+    door(kit, gear, lv["boat"], kit.M["steel"])
     kit.finish()
     for im in bpy.data.images:
         im.filepath = bpy.path.relpath(im.filepath, start=out or HERE)
@@ -736,6 +778,9 @@ def build(meshy_blend, out=None):
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if argv and argv[0] == "--add-door":
+        add_door()
+        sys.exit(0)
     if argv and argv[0] == "--source":
         source(os.path.expanduser(argv[1]), os.path.expanduser(argv[2]))
         sys.exit(0)

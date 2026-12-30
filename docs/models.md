@@ -92,10 +92,12 @@ GPU works it out (IndoorRelight, ~50 ms a building at load), and again whenever 
 bulb moves: a round takes about 15 frames at about 1 ms each, tracing only the rays that pass the
 door, then the light fades over; nothing moving costs nothing. Without ray tracing the CPU bakes it
 once, the doorways open. `ISLAND_INDOOR=off` lights them as outdoors, to compare.
-Such a building's spot lights (LAMP_) don't join the island's few floodlights: their bounced
+Such a building's spot lights (LAMP_) inside it (over its floors, up to 3 m above the top one:
+`StructureModel.bulbs`) don't join the island's few floodlights: their bounced
 light goes into the same probes (any number of them), their own is traced like the floodlights',
 switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
-the structure's "lamp" and "lampIntensity" properties say otherwise.
+the structure's "lamp" and "lampIntensity" properties say otherwise. A lamp outside it, like the
+one over the pilot shack's door, stays a floodlight, with the reach its intensity gives it.
 
 **Kit surfaces.** A material named surface_<layer> (outside, plaster, peeling, concrete, rust,
 paint) draws from a photo-scanned CC0 set (Poly Haven) in `Sources/IslandCore/Models/surfaces/`,
@@ -122,7 +124,12 @@ The renderer turns its vertices on the GPU and refits the sun rays' structure wh
 The indoor light follows too: a shut door keeps the next room's bounced light and daylight out (its
 few-centimetre gaps are sealed for the bounced light, which has too few rays for them; the lamps'
 own traced light still shows through). `ISLAND_SWING_DOOR=k` swings the k-th door, to look at it. Keep the swing clear of walls and
-furniture (`DoorsTests` checks the tower's).
+furniture, the hinge 9 cm in from the jamb's edge so the handles clear the wall (`DoorsTests`
+checks the tower's, `PilotShackTests` and `ShipwreckTests` theirs). Hung so far: the tower's
+seven (Meshy's leaf), the pilot shack's front door (`models/pilot_shack.py`, the kit's leaf in
+its teal paint; the shack is hollow now, one room with a desk, the radio, a chair and a
+cabinet) and the wreck's wheelhouse door (`models/shipwreck.py --add-door`, rusted, hung on the
+saved model so the hull's maps aren't baked again).
 
 **Rooms.** `ROOM_name` boxes (`ROOM_name.001`, … join them into one room) and `PORTAL_…` boxes,
 each filling an opening through a wall (doorway, window, stairwell, tear), tell the renderer

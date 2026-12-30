@@ -266,6 +266,13 @@ extension Body {
             let face = p + inward * out
             let other = 1 - side
             guard abs(b.local(face)[other]) <= b.half[other] - 0.25 else { continue }
+            // Eaves are a roof's edge with the sky in front of them: not where one strip of a
+            // roof meets the next over a room (inside the pilot shack, under its roof).
+            if b.bottom > z + Body.highestStep {
+                let before = face - inward * 0.05
+                guard !world.boxes.contains(where: { $0 != b && !$0.wall && $0.contains(before.x, before.y)
+                    && $0.bottom > z + Body.highestStep && $0.bottom < b.top }) else { continue }
+            }
             // Its edge open: no collider over it lower than the body is tall (the walls under a
             // roof aren't climbed: the roof is).
             let lip = face + inward * 0.05

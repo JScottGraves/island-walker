@@ -185,6 +185,26 @@ public struct StructureModel: Sendable {
     /// left out of what stands still: the indoor light's bake).
     public func isDoor(vertex i: Int) -> Bool { doors.contains { $0.vertices.contains(i) } }
 
+    /// Its inside, for a building with floors stood on (FLOOR_): over their footprints, from
+    /// the lowest one's underside to 3 m over the top one (its frame); nil without floors.
+    public var inside: (lo: SIMD3<Double>, hi: SIMD3<Double>)? {
+        let floors = boxes.filter { $0.kind == .floor }
+        guard !floors.isEmpty else { return nil }
+        let lo = floors.map(\.lo).reduce(SIMD3(repeating: Double.infinity)) { pointwiseMin($0, $1) }
+        let hi = floors.map(\.hi).reduce(SIMD3(repeating: -Double.infinity)) { pointwiseMax($0, $1) }
+        return (lo, hi + SIMD3(0, 0, 3))
+    }
+
+    /// The lamps inside it (`inside`): its bulbs, lit with its rooms (IndoorLight). A lamp
+    /// outside, like the light over the pilot shack's door, is one of the island's floodlights
+    /// whether the building has an inside or not.
+    public var bulbs: [Lamp] { lamps.filter(isBulb) }
+
+    public func isBulb(_ lamp: Lamp) -> Bool {
+        guard let (lo, hi) = inside else { return false }
+        return all(lamp.position .>= lo) && all(lamp.position .<= hi)
+    }
+
     /// The mesh without its doors (the bake sees the doorways open).
     public var meshWithoutDoors: BuildingMesh {
         guard !doors.isEmpty else { return mesh }
