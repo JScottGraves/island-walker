@@ -7,7 +7,8 @@ import IslandCore
 /// atlas, stacked along its depth, in two textures (the ±u, ±v faces of each cube, the
 /// daylight's in the first third of the width, the lamps' in the second and how far each probe
 /// sees in the last, IndoorLight.reach; the ±z faces, daylight's then lamps'), and a table placing each in the world with its lamps' light
-/// this frame (IndoorVolumes in BuildingShaders). Bound for the buildings and the walker's
+/// this frame (IndoorVolumes in BuildingShaders). With ray tracing the GPU fills the atlas itself
+/// and keeps it up with the doors and lamps (IndoorRelight). Bound for the buildings and the walker's
 /// body, which shade with it (indoorLight).
 final class IndoorLightVolumes {
     static let maxVolumes = 8
@@ -28,10 +29,32 @@ final class IndoorLightVolumes {
     let faces: MTLTexture
     let upDown: MTLTexture
     private var volumes: [Volume] = []
-    private let lights: IndoorLights
+    /// Keeps the light up with the doors and lamps (nil: as baked).
+    let relight: IndoorRelight?
+    private let baked: IndoorLights
+    /// The buildings' light as the CPU knows it.
+    var lights: IndoorLights { relight?.lights ?? baked }
+
+    /// Volumes the GPU lights itself.
+    init(relight: IndoorRelight) {
+        self.relight = relight
+        baked = IndoorLights()
+        faces = relight.faces
+        upDown = relight.upDown
+        volumes = zip(relight.lights.placed, relight.firstSlices).map { Self.volume($0, first: $1, width: relight.width) }
+    }
+
+    private static func volume(_ p: IndoorLights.Placed, first: Int, width: Int) -> Volume {
+        Volume(place: SIMD4(Float(p.x), Float(p.y), Float(p.elevation), p.light.cell),
+               axis: SIMD4(Float(p.axis.x), Float(p.axis.y), Float(first), 0),
+               origin: SIMD4(p.light.origin, 0),
+               size: SIMD4(Float(p.light.size.x), Float(p.light.size.y), Float(p.light.size.z), Float(width)),
+               lamp: .zero, glow: .zero)
+    }
 
     init(device: MTLDevice, lights: IndoorLights) throws {
-        self.lights = lights
+        baked = lights
+        relight = nil
         let placed = Array(lights.placed.prefix(Self.maxVolumes))
         // The same baked probes for every structure from one model share their slices.
         var slices: [(light: IndoorLight, first: Int)] = []
@@ -48,28 +71,12 @@ final class IndoorLightVolumes {
                 slices.append((p.light, depth))
                 depth += Int(p.light.size.z)
             }
-            volumes.append(Volume(place: SIMD4(Float(p.x), Float(p.y), Float(p.elevation), p.light.cell),
-                                  axis: SIMD4(Float(p.axis.x), Float(p.axis.y), Float(first), 0),
-                                  origin: SIMD4(p.light.origin, 0),
-                                  size: SIMD4(Float(p.light.size.x), Float(p.light.size.y), Float(p.light.size.z), 0),
-                                  lamp: .zero, glow: .zero))
+            volumes.append(Self.volume(p, first: first, width: 0))
         }
         let width = Swift.max(1, slices.map { Int($0.light.size.x) }.max() ?? 1)
         let height = Swift.max(1, slices.map { Int($0.light.size.y) }.max() ?? 1)
         depth = Swift.max(1, depth)
-        let desc = MTLTextureDescriptor()
-        desc.textureType = .type3D
-        desc.pixelFormat = .rgba16Float
-        desc.width = 3 * width
-        desc.height = height
-        desc.depth = depth
-        desc.usage = .shaderRead
-        desc.storageMode = .shared
-        guard let faces = device.makeTexture(descriptor: desc), let upDown = device.makeTexture(descriptor: desc) else {
-            throw RendererError.setup("indoor light textures")
-        }
-        faces.label = "indoor light ±u ±v"
-        upDown.label = "indoor light ±z"
+        let (faces, upDown) = try Self.textures(device: device, width: width, height: height, depth: depth)
         var a = [SIMD4<Float16>](repeating: SIMD4(repeating: 1), count: 3 * width * height * depth)
         var b = a
         for (light, first) in slices {
@@ -101,9 +108,28 @@ final class IndoorLightVolumes {
         self.volumes = volumes
     }
 
+    /// The atlas for `width` × `height` × `depth` probes; `written` by the GPU (IndoorRelight).
+    static func textures(device: MTLDevice, width: Int, height: Int, depth: Int, written: Bool = false) throws -> (MTLTexture, MTLTexture) {
+        let desc = MTLTextureDescriptor()
+        desc.textureType = .type3D
+        desc.pixelFormat = .rgba16Float
+        desc.width = 3 * width
+        desc.height = height
+        desc.depth = depth
+        desc.usage = written ? [.shaderRead, .shaderWrite] : .shaderRead
+        desc.storageMode = written ? .private : .shared
+        guard let faces = device.makeTexture(descriptor: desc), let upDown = device.makeTexture(descriptor: desc) else {
+            throw RendererError.setup("indoor light textures")
+        }
+        faces.label = "indoor light ±u ±v"
+        upDown.label = "indoor light ±z"
+        return (faces, upDown)
+    }
+
     /// Binds them, with the lamps' light at `hour` on `day` (dark while the photocell holds
     /// them off, or `off`).
     func bind(_ enc: MTLRenderCommandEncoder, hour: Double, day: Int, off: Bool) {
+        let lights = self.lights
         let light = lights.lampLight(hour: hour, day: day, off: off)
         var bytes = [SIMD4<Float>](repeating: .zero, count: 1 + 6 * Self.maxVolumes)
         bytes[0] = SIMD4(Float(volumes.count), 0, 0, 0)
