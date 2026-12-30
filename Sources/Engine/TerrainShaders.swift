@@ -144,6 +144,8 @@ uint lampTileCount(const device uint *tile) { return tile[0] & kTileLamps; }
 
 // One of the walker's eyes (extra.z has 4 only for them).
 bool lampIsHeadlamp(LampData L) { return L.extra.z > 3.5; }
+// One of the floodlight that has shadow maps (FloodlightShadows).
+bool lampIsMapped(LampData L) { return L.extra.w < -0.5; }
 
 uint lampTileIndex(constant Uniforms &u, float2 pixel) {
     uint across = (uint(u.frame.x) + kLampTile - 1) / kLampTile;
@@ -2454,8 +2456,8 @@ struct TreeShadows {
     float4 range;           // shadow range (m), then each cascade's side over the map array's
 };
 
-// The headlamps' shadow map (HeadlampShadows.Uniforms): a perspective view from the middle of
-// the walker's two eyes.
+// A lamp's shadow map (BeamUniforms): a perspective view from the middle of the walker's two
+// eyes (HeadlampShadows), or one side of a floodlight's surroundings (FloodlightShadows).
 struct BeamShadow {
     float4x4 matrix;        // camera-relative → the map's clip space
     float4 origin;          // camera-relative; w: 1 if the map was drawn
@@ -2463,6 +2465,16 @@ struct BeamShadow {
     float4 right;           // across the map; w: the light's half width (m)
     float4 up;              // up the map; w: the light's half height (m)
     float4 range;           // near, far (m), the map's side (texels)
+    float4 offsets;         // how near a blocker is searched for; how far towards the lamp a tree's
+                            // pixel and a far tree's picture are looked up (m; 0: picture unshadowed);
+                            // how dark the floodlight's grass map shades
+};
+
+// The floodlight's (FloodlightShadows.Uniforms): four sides and down, and the grass near the
+// camera.
+struct FloodShadow {
+    BeamShadow faces[5];
+    BeamShadow grass;
 };
 
 // Half the sun's disc (0.53° across), radians.

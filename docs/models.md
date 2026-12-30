@@ -494,7 +494,7 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
 - **Light.** After the sun rays, `lampTiles` lists the lamps reaching each 16 px tile of the
   picture (up to 15), and `lampSample` traces shadow rays from one pixel of each 2×2 block, a
   different one each frame, against the buildings, the props and the walker's body (the terrain
-  and the plants shade only the headlamps' light, below): one to the strongest lamp there (four in the soft edge of a bulb's
+  and the plants are looked up in shadow maps, for the floodlight and the headlamps only, below): one to the strongest lamp there (four in the soft edge of a bulb's
   shadow) and at most one more, to a lamp picked from the rest in proportion to its light. The
   walker's two headlamps share a ray. That gives the share of the lamps' light that gets
   through, which `lampDenoise` smooths over neighbours and frames, across tiles that list the
@@ -506,6 +506,15 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
   faces) and normal-mapped detail (the hangar's corrugated doors) show under the lamps as they
   do in the sun. The relief's self-shadow marches towards the strongest lamp at each pixel as
   well as the sun; light from the others isn't self-shadowed.
+- **Shadows of plants and ground.** The floodlight (its heads within 3 m of each other; the
+  nearest in view, no dimmer than intensity 10, so no door lights) has five 2048² shadow maps
+  round it (`FloodlightShadows`: four sides and down) with the trees, the shrubs within 110 m and a
+  sheet of the ground 0.4 m and more under the real one, so banks lower than that cast nothing. They
+  are kept between frames, drawn again one a frame when the terrain tiles under them change (0.8 ms
+  each), and hold the trees at rest, without sway. A sixth, drawn each frame, holds the grass within
+  14 m of a point ahead of the camera; its shadows fade out 50–70 m from the pole. `lampSample` looks
+  them up (`floodLight`) before tracing. Together about 0.5–1 ms at 2560×1440 on an M3 near the airfield;
+  `--floodlight-shadows off` leaves them out, to compare.
 - **Glass and halo.** `lamp` glass glows in its nearest lamp's colour, and a camera-facing halo
   is added round each lit lamp, strongest looking into its beam, smaller for a dimmer lamp.
 - **Cost.** Nothing by day (the pass isn't run). At night, about 1 ms at 2560×1440 on an M3

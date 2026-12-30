@@ -313,11 +313,12 @@ enum Snapshots {
     /// `--lamps off|hps|lps`: keep the lamps dark, or light the sodium ones with that type
     /// (the pilot shack's incandescent door bulb stays as it is). `--headlamps off`: the
     /// walker's eyes give no light (Headlamps); `--headlamp-shadows off`: plants and the ground cast
-    /// none in it. `--rooms off`: every building drawn whole, and
+    /// none in it; `--floodlight-shadows off`: nor in the floodlight's. `--rooms off`: every building drawn whole, and
     /// everything outdoors from inside one, to compare (BuildingCulling).
     static func configure(_ renderer: TerrainRenderer) {
         if option("--headlamps") == "off" { renderer.headlamps = false }
         if option("--headlamp-shadows") == "off" { renderer.beamShadows = false }
+        if option("--floodlight-shadows") == "off" { renderer.floodShadows = false }
         if option("--rooms") == "off" { renderer.roomCulling = false }
         switch option("--lamps") {
         case "off": renderer.lampsOff = true
