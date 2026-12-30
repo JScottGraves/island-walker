@@ -23,7 +23,8 @@ railings close the stairwell's open ends.
 
 Frame (docs/models.md): metres, +Z up, origin on the floor at the tower's centre, +X along
 it, the front (its door) towards -Y. The walker's colliders come from the kit: FLOOR_ slabs,
-WALL_ walls and railings, RAMP_ flights, COL_ furniture.
+WALL_ walls and railings, RAMP_ flights, COL_ furniture. Its ROOM_ boxes and the PORTAL_ in
+every opening (`rooms`) let the engine draw only the rooms in sight.
 """
 
 import math
@@ -250,6 +251,29 @@ def cab(kit, coll):
     box("beacon_base", -0.25, 0.25, -0.25, 0.25, ROOF, ROOF + 0.15, kit.M["steel"], coll)
 
 
+def rooms(kit):
+    """The rooms, by their inside faces, and the openings no `kit.wall` cut: the stairwell's top
+    into the cab (the stairwell is one room, all its flights in sight of each other) and the
+    cab's windows, a band on each side out to the walls' corners."""
+    west, inner, s0, s1 = -IN, STAIR_WALL[0], STAIR_WALL[1], IN
+    under = [t - SLAB for t in TOPS[1:]] + [ROOF - SLAB]
+    half = 0.15 / 2                                        # the partitions' half thickness
+    kit.room("office", west, inner, -IN, 0.5 - half, TOPS[0], under[0], into=0.04)
+    kit.room("back", west, inner, 0.5 + half, IN, TOPS[0], under[0], into=0.04)
+    kit.room("radio", west, inner, -IN, IN, TOPS[1], under[1])
+    kit.room("west", west, -1.2 - half, -IN, IN, TOPS[2], under[2], into=0.04)
+    kit.room("east", -1.2 + half, inner, -IN, IN, TOPS[2], under[2], into=0.04)
+    kit.room("stairwell", s0, s1, -IN, IN, TOPS[0], under[2])
+    kit.room("cab", -IN, IN, -IN, IN, TOPS[3], under[3])
+    kit.portal("stairs", (SPINE[0] + SPINE[1]) / 2, IN, -FLIGHT, FLIGHT, under[2], TOPS[3])
+    sill = TOPS[3] + CAB_SILL
+    for s in (-1, 1):
+        a, b = sorted((s * IN, s * HALF))
+        kit.portal("cab", -HALF, HALF, a, b, sill, CAB_HEAD)
+        kit.portal("cab", a, b, -HALF, HALF, sill, CAB_HEAD)
+    kit.portal("cab", -HALF, -IN, -0.6, 0.6, TOPS[3], TOPS[3] + K.DOOR_H)
+
+
 # Hung on the doorways' jambs (6 cm), 3 cm off the hinge jamb's face and 1 cm short of the
 # other's, so they swing clear of both; (name, axis, wall's middle line, hinge, far edge,
 # floor, swing, where it stands open), angles in degrees counter-clockwise seen from above.
@@ -367,6 +391,7 @@ def build():
     furniture(kit, kit.coll("furniture"), lib)
     lamps(kit, kit.coll("lamps"), lib)
     doors(kit, kit.coll("doors"), lib)
+    rooms(kit)
     for ob in lib.values():      # the library's own copies: not part of the tower
         bpy.data.objects.remove(ob)
     kit.finish()

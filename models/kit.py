@@ -7,6 +7,9 @@ frames. Each piece draws itself and makes the colliders the walker needs (docs/m
   * RAMP_...   a solid wedge rising along one axis: a stair flight's walking surface;
   * COL_...    plain boxes (furniture): as tall as what's drawn in them.
 
+And what the renderer needs to draw only the rooms in sight: ROOM_... boxes (`Kit.room`) and a
+PORTAL_... box in every opening (`Kit.portal`; `wall` makes its own openings').
+
 Sizes are metres on a 5 cm grid; +Z up, the front of the building towards -Y. Used by
 models/control_tower.py; meant for the procedural buildings that come after it.
 
@@ -48,6 +51,7 @@ class Kit:
         }
         self.name = name
         self.colliders = collection("colliders")
+        self.rooms = collection("rooms")
         self._count = {}
 
     def coll(self, name):
@@ -66,6 +70,24 @@ class Kit:
         ob.hide_render = True
         return ob
 
+    def _unseen(self, name, x0, x1, y0, y1, z0, z1):
+        ob = box(name, x0, x1, y0, y1, z0, z1, self.M["concrete"], self.rooms)
+        ob.display_type = "WIRE"
+        ob.hide_render = True
+        return ob
+
+    def room(self, name, x0, x1, y0, y1, z0, z1, into=0.05):
+        """A room (ROOM_name) by its walls', floor's and ceiling's inside faces, reaching `into`
+        them (their skins are the room's; what lies deeper counts as outside). A room that
+        isn't one box is several of the same name. Two rooms' boxes must not meet: walls between
+        them thicker than twice `into`, or a smaller `into`."""
+        return self._unseen(f"ROOM_{name}", x0 - into, x1 + into, y0 - into, y1 + into, z0 - into, z1 + into)
+
+    def portal(self, name, x0, x1, y0, y1, z0, z1):
+        """An opening (PORTAL_name) between two rooms or a room and the outside: the hole, through
+        the whole thickness of its wall or slab (its thinnest side)."""
+        return self._unseen(self.unique(f"PORTAL_{name}_"), x0, x1, y0, y1, z0, z1)
+
     # Pieces whose edges catch the light: frames, sills, doors, steps and furniture get a
     # 1 cm chamfer (walls don't: their pieces meet edge to edge, and chamfers there would
     # groove every joint between a pier and a sill).
@@ -75,7 +97,7 @@ class Kit:
                 "bracket")
 
     def finish(self):
-        for ob in self.colliders.objects:
+        for ob in [*self.colliders.objects, *self.rooms.objects]:
             ob.display_type = "WIRE"
             ob.hide_render = True
         for ob in bpy.data.objects:
@@ -143,7 +165,8 @@ def wall(kit, coll, axis, at, start, end, z0, z1, thickness, openings=(), mat=No
     `openings`: (from, to, bottom, top) along the wall; a door's bottom is z0. The wall is
     built as piers between openings, sills under them and lintels over them. Its colliders
     are WALL_ boxes over its whole height (`collide_z`, default z0..z1), with gaps only where a
-    door reaches the floor: windows are walls to the walker (it can't hop out of them)."""
+    door reaches the floor: windows are walls to the walker (it can't hop out of them).
+    Each opening gets a PORTAL_ (with `collide`: a skin over a wall shares the wall's)."""
     mat = mat or kit.M["block"]
     h = thickness / 2
 
@@ -167,6 +190,11 @@ def wall(kit, coll, axis, at, start, end, z0, z1, thickness, openings=(), mat=No
 
     if not collide:
         return
+    for (o0, o1, ob, ot) in ops:
+        if axis == "x":
+            kit.portal(coll.name, o0, o1, at - h, at + h, ob, ot)
+        else:
+            kit.portal(coll.name, at - h, at + h, o0, o1, ob, ot)
     c0, c1 = collide_z or (z0, z1)
     a = start
     for (o0, o1, ob, ot) in ops:

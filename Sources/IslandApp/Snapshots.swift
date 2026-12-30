@@ -312,9 +312,11 @@ enum Snapshots {
 
     /// `--lamps off|hps|lps`: keep the lamps dark, or light the sodium ones with that type
     /// (the pilot shack's incandescent door bulb stays as it is). `--headlamps off`: the
-    /// walker's eyes give no light (Headlamps).
-    static func configureLamps(_ renderer: TerrainRenderer) {
+    /// walker's eyes give no light (Headlamps). `--rooms off`: every building drawn whole, and
+    /// everything outdoors from inside one, to compare (BuildingCulling).
+    static func configure(_ renderer: TerrainRenderer) {
         if option("--headlamps") == "off" { renderer.headlamps = false }
+        if option("--rooms") == "off" { renderer.roomCulling = false }
         switch option("--lamps") {
         case "off": renderer.lampsOff = true
         case let name?: renderer.lampType = SodiumLamp(rawValue: name)
@@ -390,7 +392,7 @@ enum Snapshots {
             if option("--bark-parallax") == "off" { renderer.barkParallax.x = 0 }
             if let cover = option("--cirrus").flatMap(Double.init) { renderer.cirrusCoverage = cover }
             if option("--reflections") == "off" { renderer.seaReflections = false }
-            Snapshots.configureLamps(renderer)
+            Snapshots.configure(renderer)
             print("shadows: \(renderer.shadows.rawValue); antialiasing: \(renderer.antialiasing)")
             // Viewpoints are picked on the overview; the camera then stands on the full-detail ground.
             let height = try tiles.grid(level: tiles.overviewLevel())
@@ -503,7 +505,7 @@ enum Snapshots {
                                  s.shadowCasters.map { String(format: "%d/%.1fM", $0.instances, Double($0.triangles) / 1e6) }
                                      .joined(separator: " ")))
                     if s.coverBlades != (0, 0) { print("  cover blades \(s.coverBlades.0) + \(s.coverBlades.1), clusters \(s.coverClusters)") }
-                    print("  ocean nodes \(s.oceanNodes)")
+                    print("  ocean nodes \(s.oceanNodes), building triangles \(s.buildingTriangles)")
                     timings += String(format: "%@,%@,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f\n", view.name,
                                       hour.map { String($0) } ?? "reference",
                                       s.gpuMilliseconds, p[0], p[1], shading, s.nodes, s.residentTiles,

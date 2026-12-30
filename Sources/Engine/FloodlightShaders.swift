@@ -164,7 +164,7 @@ uint4 lampSampleWord(float3 ratio, float near, int strongest, float visible = 1.
 // the buildings and the walker let through over their whole light. The strongest lamp there
 // is traced, and one other picked in proportion to its light (an unbiased estimate of the
 // rest): two rays however many lamps there are. With it, 1 − depth at that pixel (as 1 /
-// distance; 0 for sky) and the strongest lamp (lampSampleWord).
+// distance; 0 for sky, and where no lamp faces the surface) and the strongest lamp (lampSampleWord).
 kernel void lampSample(constant Uniforms &u [[buffer(0)]],
                        const device LampData *lamps [[buffer(1)]],
                        const device uint *tiles [[buffer(2)]],
@@ -211,7 +211,9 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
         if (l > top) { top = l; strongest = int(k); }
     }
     if (strongest < 0) {
-        out.write(lampSampleWord(hidden != 0u ? float3(0.0) : float3(1.0), 1.0 - z, -1), gid);
+        // Every lamp behind the surface: nothing known of their shadows here, so no distance
+        // either (as sky), or this would light the edge of the wall it meets in a corner.
+        out.write(hidden != 0u ? lampSampleWord(float3(0.0), 1.0 - z, -1) : lampSampleWord(float3(0.0), 0.0, -1), gid);
         return;
     }
     // The strongest lamp always gets a ray: where it gives most of the light (a room's own

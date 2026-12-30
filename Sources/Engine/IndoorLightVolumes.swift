@@ -5,8 +5,8 @@ import IslandCore
 
 /// The buildings' indoor light (IndoorLights) on the GPU: every building's probes in one 3D
 /// atlas, stacked along its depth, in two textures (the ±u, ±v faces of each cube, the
-/// daylight's in the first half of the width and the lamps' in the second; the ±z faces,
-/// daylight's then lamps'), and a table placing each in the world with its lamps' light
+/// daylight's in the first third of the width, the lamps' in the second and how far each probe
+/// sees in the last, IndoorLight.reach; the ±z faces, daylight's then lamps'), and a table placing each in the world with its lamps' light
 /// this frame (IndoorVolumes in BuildingShaders). Bound for the buildings and the walker's
 /// body, which shade with it (indoorLight).
 final class IndoorLightVolumes {
@@ -60,7 +60,7 @@ final class IndoorLightVolumes {
         let desc = MTLTextureDescriptor()
         desc.textureType = .type3D
         desc.pixelFormat = .rgba16Float
-        desc.width = 2 * width
+        desc.width = 3 * width
         desc.height = height
         desc.depth = depth
         desc.usage = .shaderRead
@@ -70,26 +70,31 @@ final class IndoorLightVolumes {
         }
         faces.label = "indoor light ±u ±v"
         upDown.label = "indoor light ±z"
-        var a = [SIMD4<Float16>](repeating: SIMD4(repeating: 1), count: 2 * width * height * depth)
+        var a = [SIMD4<Float16>](repeating: SIMD4(repeating: 1), count: 3 * width * height * depth)
         var b = a
         for (light, first) in slices {
             let sx = Int(light.size.x), sy = Int(light.size.y), sz = Int(light.size.z)
             for k in 0..<sz { for j in 0..<sy { for i in 0..<sx {
                 let c = (i + sx * (j + sy * k)) * 6
-                let t = i + 2 * width * (j + height * (first + k))
+                let t = i + 3 * width * (j + height * (first + k))
                 let v = light.values
                 // Only the bounced light: the renderer lights straight from each bulb (Floodlights).
                 let l = light.lampBounceValues.isEmpty ? [Float](repeating: 0, count: 6) : Array(light.lampBounceValues[c..<(c + 6)])
                 a[t] = SIMD4(Float16(v[c]), Float16(v[c + 1]), Float16(v[c + 2]), Float16(v[c + 3]))
                 a[t + width] = SIMD4(Float16(l[0]), Float16(l[1]), Float16(l[2]), Float16(l[3]))
+                // Two reaches a channel, as whole numbers (exact in a half up to 2048), then 1 inside a
+                // wall, 2 where the eight probes from here up all see each other (IndoorLight.clear).
+                let r = light.reach.isEmpty ? 0x3fff_ffff : light.reach[c / 6]
+                a[t + 2 * width] = SIMD4(Float16(r & 1023), Float16(r >> 10 & 1023), Float16(r >> 20 & 1023),
+                                         r & IndoorLight.insideBit != 0 ? 1 : light.clear(i, j, k) ? 2 : 0)
                 b[t] = SIMD4(Float16(v[c + 4]), Float16(v[c + 5]), Float16(l[4]), Float16(l[5]))
             }}}
         }
-        let region = MTLRegionMake3D(0, 0, 0, 2 * width, height, depth)
-        faces.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: a, bytesPerRow: 2 * width * 8,
-                      bytesPerImage: 2 * width * height * 8)
-        upDown.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: b, bytesPerRow: 2 * width * 8,
-                       bytesPerImage: 2 * width * height * 8)
+        let region = MTLRegionMake3D(0, 0, 0, 3 * width, height, depth)
+        faces.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: a, bytesPerRow: 3 * width * 8,
+                      bytesPerImage: 3 * width * height * 8)
+        upDown.replace(region: region, mipmapLevel: 0, slice: 0, withBytes: b, bytesPerRow: 3 * width * 8,
+                       bytesPerImage: 3 * width * height * 8)
         for k in volumes.indices { volumes[k].size.w = Float(width) }
         self.faces = faces
         self.upDown = upDown

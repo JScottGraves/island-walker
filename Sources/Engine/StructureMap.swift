@@ -296,7 +296,7 @@ struct IndoorVolumes {
     float4 count;
     IndoorVolume v[8];
 };
-constant float kIndoorOffset = 0.35;   // IndoorLight.offset
+constant float kIndoorOffset = 0.38;   // IndoorLight.offset
 
 struct IndoorSample {
     float sky;      // the share of the outdoor sky and bounce light
@@ -304,8 +304,17 @@ struct IndoorSample {
     float4 glow;    // their glass's radiance, 1 while lit (w)
 };
 
-// What reaches a surface facing n at p inside a building: read kIndoorOffset off it, so
-// the probes are all on its own side of its wall. Outside every building's probes the open
+// Whether nothing stands between a probe and a point d cells from it (IndoorLight.sees).
+bool indoorSees(half4 reach, float3 d) {
+    if (reach.w == 1.0h) return false;
+    float3 r = float3(reach.xyz);
+    float3 down = floor(r / 32.0);
+    float3 steps = select(down, r - down * 32.0, d >= 0.0);
+    return all(steps > 30.5 || abs(d) * 15.0 <= steps + 1.5);
+}
+
+// What reaches a surface facing n at p inside a building: read kIndoorOffset off it, between
+// the probes round that see the surface (beside a partition some are in the next room). Outside every building's probes the open
 // air (sky 1, no lamps), fading to it over their outermost metre. Mirrors IndoorLight.read.
 IndoorSample indoorLight(constant IndoorVolumes &iv, texture3d<half> faces, texture3d<half> upDown, float3 world, float3 n) {
     IndoorSample out = { 1.0, float3(0.0), float4(0.0) };
@@ -320,18 +329,57 @@ IndoorSample indoorLight(constant IndoorVolumes &iv, texture3d<half> faces, text
         float edge = min(min(min(g.x, s.x - g.x), min(g.y, s.y - g.y)), min(g.z, s.z - g.z)) * iv.v[i].place.w;
         float fade = saturate((edge - 0.25) / 0.75);
         float3 t = clamp(g, float3(0.5), s - 0.5);
+        // Among the eight probes round it: whether they all see each other (most places).
+        float3 low = floor(t - 0.5), f = t - 0.5 - low;
+        float3 last = s - 1.0;
+        uint3 aside = uint3(uint(iv.v[i].size.w), 0, 0);   // from the daylight to the lamps' light, twice to the reaches
+        half4 first = faces.read(uint3(low + float3(0.0, 0.0, iv.v[i].axis.z)) + 2 * aside);
+        // The surface itself from the first of them: p may be through a wall that faces it closely.
+        float3 nl = float3(n.x * axis.x + n.y * axis.y, n.x * axis.y - n.y * axis.x, n.z);
+        float3 from = g - nl * (kIndoorOffset / iv.v[i].place.w) - 0.5 - low;
+        bool clear = first.w == 2.0h && indoorSees(first, from);
         t.z += iv.v[i].axis.z;
         float3 extent = float3(faces.get_width(), faces.get_height(), faces.get_depth());
         float3 uvw = t / extent;
         constexpr sampler linear(filter::linear, address::clamp_to_edge);
-        float4 a = float4(faces.sample(linear, uvw));
-        float4 b = float4(upDown.sample(linear, uvw));
-        float3 nl = float3(n.x * axis.x + n.y * axis.y, n.x * axis.y - n.y * axis.x, n.z);
+        bool lit = iv.v[i].glow.w > 0.0;
+        float4 a = 0.0, b = 0.0, la = 0.0;
+        if (clear) {
+            a = float4(faces.sample(linear, uvw));
+            b = float4(upDown.sample(linear, uvw));
+            if (lit) la = float4(faces.sample(linear, uvw + float3(iv.v[i].size.w / extent.x, 0.0, 0.0)));
+        } else {
+            // Where none sees it (IndoorLight.crevice): part of what the probes in the walls round it
+            // hold (sky, lamps, how many), else of the darkest.
+            float total = 0.0;
+            float2 dark = INFINITY;
+            float3 within = 0.0;
+            for (uint k = 0; k < 8; k++) {
+                float3 o = float3(k & 1, (k >> 1) & 1, k >> 2);
+                float3 share = max(mix(1.0 - f, f, o), 0.01);   // IndoorLight.least
+                float3 c = min(low + o, last);
+                uint3 at = uint3(uint(c.x), uint(c.y), uint(c.z + iv.v[i].axis.z));
+                float4 pa = float4(faces.read(at)), pb = float4(upDown.read(at));
+                float4 pl = lit ? float4(faces.read(at + aside)) : 0.0;
+                half4 reach = faces.read(at + 2 * aside);
+                if (indoorSees(reach, from - o)) {
+                    float w = share.x * share.y * share.z;
+                    a += w * pa; b += w * pb; la += w * pl;
+                    total += w;
+                } else {
+                    float2 least = float2(min(min(min(pa.x, pa.y), min(pa.z, pa.w)), min(pb.x, pb.y)),
+                                          min(min(min(pl.x, pl.y), min(pl.z, pl.w)), min(pb.z, pb.w)));
+                    if (reach.w == 1.0h) within += float3(least, 1.0); else dark = min(dark, least);
+                }
+            }
+            if (within.z > 0.0) dark = within.xy / within.z;
+            dark *= 0.5;
+            if (total > 0.0) { a /= total; b /= total; la /= total; } else { a = dark.x; b = dark.xxyy; la = dark.y; }
+        }
         float3 n2 = nl * nl;
         float sky = n2.x * (nl.x >= 0.0 ? a.x : a.y) + n2.y * (nl.y >= 0.0 ? a.z : a.w) + n2.z * (nl.z >= 0.0 ? b.x : b.y);
         out.sky = mix(1.0, sky, fade);
-        if (iv.v[i].glow.w > 0.0) {
-            float4 la = float4(faces.sample(linear, uvw + float3(iv.v[i].size.w / extent.x, 0.0, 0.0)));
+        if (lit) {
             float lamp = n2.x * (nl.x >= 0.0 ? la.x : la.y) + n2.y * (nl.y >= 0.0 ? la.z : la.w)
                 + n2.z * (nl.z >= 0.0 ? b.z : b.w);
             out.lamp = iv.v[i].lamp.rgb * (max(lamp, 0.0) * fade);

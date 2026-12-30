@@ -58,6 +58,7 @@ structures.json: { kind, x, y, heading,         ▼
 | Turning to the sun | Everything under an empty named `SUN_…` turns about that empty's origin so its front (−Y) faces the equator (south) whichever way the structure stands: solar panels. |
 | Colliders | Mesh objects named `COL_…`: never drawn; the walker can't cross the edges of a box round each one's xy extent. Keep them in a `colliders` collection, displayed as wire. Props lower than a step (chocks, a tow bar) have none: the walker steps over them. Each box is raised to the tallest drawn part inside its footprint, except parts inside another collider: a roof can have its own boxes, clear of the ground, over a walls' box (the pilot shack's eaves, climbed by the walker). |
 | Buildings to walk through | A building's colliders are named by what they are, and keep the box they are modelled as (they don't grow to what's drawn in them): `FLOOR_…` slabs stood on, so an upper floor is out of reach from the one under it and each storey stands on its own; `WALL_…` boxes fend the walker off at any height and are never stood on, hopped onto or climbed (walls, railings: keep a window's wall solid so it can't hop out); `RAMP_…` solid wedges whose top rises along one axis, walked like the ground (a flight of stairs through the middle of its treads). `models/kit.py` makes them with the drawn parts (below). |
+| Rooms | A building's rooms and openings, so only what is in sight of it is drawn: `ROOM_…` boxes, `PORTAL_…` boxes in every opening between them or to the outside. Never drawn (see Rooms, below). |
 | Budget | A prop seen from the apron: a few thousand triangles. The Meshy avgas station is 12,164 (the procedural tank was 5,568); the chocks and tow bar 1,004; the extinguisher cart 5,500 (from Meshy's 894k). A building seen close and from inside: the hangar is 45,000 (24k decimated outside, doubled by its inside, long edges split), in six 2048² sheets. |
 
 ## Buildings from the kit: the control tower
@@ -85,7 +86,8 @@ The build script runs in Blender 5.3, or headless from Python with the `bpy` mod
 loads (IndoorLight: probes every ~0.35 m in and around it, how much sky and bounce light the
 windows and doors let in). Rooms are lit by what their openings let in, so give a room a window
 or a doorway if it should not be dark; walls should be closed solids (a probe inside one is
-found by seeing the backs of its faces). `ISLAND_INDOOR=off` lights them as outdoors, to compare.
+found by seeing the backs of its faces). Each probe also knows how far it sees along the axes,
+so one behind a partition, however thin, lends no light to this side of it. `ISLAND_INDOOR=off` lights them as outdoors, to compare.
 Such a building's spot lights (LAMP_) don't join the island's few floodlights: their light,
 straight and bounced, is baked into the same probes (any number of them; the walker casts no
 shadow from them), switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
@@ -116,6 +118,25 @@ The renderer turns its vertices on the GPU and refits the sun rays' structure wh
 The indoor light is baked without the doors (doorways open), so a shut door blocks the sun
 through it but doesn't darken the room's sky light. Keep the swing clear of walls and
 furniture (`DoorsTests` checks the tower's).
+
+**Rooms.** `ROOM_name` boxes (`ROOM_name.001`, … join them into one room) and `PORTAL_…` boxes,
+each filling an opening through a wall (doorway, window, stairwell, tear), tell the renderer
+what can be seen from where (`RoomPlan`). `kit.room` and `kit.portal` make them, and `kit.wall`
+a portal for each of its openings. The rules:
+
+- A portal runs through the whole thickness of its wall or slab, its thinnest side, and joins what
+  lies just past its two faces: two rooms, or a room and the outside. The same on both sides is a
+  mistake: the building is then drawn whole, and a line printed at load.
+- Every way light gets from one room to the next needs a portal, a crack included: what is behind
+  a missing one vanishes. A door leaf doesn't count: its doorway is open whichever way it stands.
+- A triangle belongs to every room its bounds touch, and to the outside unless one room's box
+  holds it whole. So a room's box reaches a little way into its walls, floor and ceiling
+  (`into`, 5 cm; more where they are dished): their inside faces are then the room's own. Two
+  rooms' boxes must not meet.
+
+`RoomPlanTests` shoots rays from random eyes in and round the tower and the wreck and fails if
+one hits a triangle that would have been left out (`ISLAND_ROOM_SAMPLES=12` for more eyes); add a
+new building with rooms to it.
 
 **No z-fighting.** Two drawn surfaces in the same plane that overlap flicker (buildings are
 drawn from both sides, so faces either way round count), unless the overlap is buried in a
@@ -434,6 +455,12 @@ its maps.
   triangles go into the buildings' acceleration structure: it casts and receives
   ray-traced sun shadows, and shades itself. The paint colour rides in the vertex normal's
   w (8 bits a channel).
+- `BuildingCulling` picks the triangles each frame draws: buildings in the picture and at least
+  1.5 pixels across, and of one with rooms only those seen through its portals, each narrowing
+  the part of the picture the next is looked for in. With the eye in a room, terrain, trees,
+  ground cover and sea are culled to the part of the picture the outdoors shows in, too. Sun
+  rays, shadows and indoor light still see everything. `--snapshot … --rooms off` draws it all,
+  to compare.
 - `BuildingShaders` shades `paint` (chalked, splashed with grime near the ground, rust
   weeping down walls and chipped through), `galvanised` and `rubber` next to the hangar's
   materials.

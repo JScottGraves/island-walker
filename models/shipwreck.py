@@ -568,6 +568,32 @@ def colliders(kit, probe, levels, sill, plate_ramp):
     kit.collider("WALL", wx0, FUNNEL[0], -FUNNEL[1], FUNNEL[1], boat - 0.25, boat + 2.6)
 
 
+def rooms(kit, lv):
+    """The ROOM_ boxes and PORTAL_ openings (docs/models.md) of the two places with an inside: the
+    hold, open to the sky through its hatch, to the beach through the breach and in slivers
+    through the rusted sides, and the wheelhouse. The openings are Meshy's, read off rays shot
+    through the walls, with room to spare; everything else of the wreck is outside."""
+    hold, boat = lv["hold"], lv["boat"]
+    x0, x1, y0, y1 = HOLD
+    hatch = 4.0                              # just under the coaming's lowest edge
+    # Its bulkheads and plating are dished: up to 20 cm deeper than the measured faces.
+    kit.room("hold", x0, x1, y0, y1, hold, hatch - 0.05, into=0.2)
+    kit.portal("hatch", x0, x1, y0, y1, hatch, hatch + 0.2)
+    kit.portal("breach", BREACH_X[0] - 0.3, BREACH_X[1] + 0.3, y0 - 0.8, y0, hold, hatch - 0.1)
+    for a, b in ((y0 - 0.45, y0), (y1, y1 + 0.45)):
+        kit.portal("tears", x0, x1, a, b, 2.8, 3.3)
+    x0, x1, y0, y1 = WHEELHOUSE
+    w = WALL_T
+    sill, head = boat + 1.2, boat + 2.45     # the windows' band
+    kit.room("wheelhouse", x0, x1, y0, y1, boat, boat + 2.5)
+    kit.portal("front", x1, x1 + w, -1.8, 1.8, sill, head)
+    for a, b in ((-1.9, -1.1), (1.1, 1.9)):
+        kit.portal("back", x0 - w, x0, a, b, sill, head)
+    for a, b in ((y0 - w, y0), (y1, y1 + w)):
+        kit.portal("doorway", x0, DOOR[1] + 0.05, a, b, boat, head)
+        kit.portal("side", -11.0, x1, a, b, sill, head)
+
+
 def levels_of(probe):
     lv = {
         "hold": probe.down(0.0, 0.0),
@@ -700,6 +726,7 @@ def build(meshy_blend, out=None):
     gear = collection("gear")
     helm(kit, gear, WHEELHOUSE[1] - 0.5, 0.0, lv["boat"])
     props(kit, gear, Probe(lo_ob), lv)
+    rooms(kit, lv)
     kit.finish()
     for im in bpy.data.images:
         im.filepath = bpy.path.relpath(im.filepath, start=out or HERE)
