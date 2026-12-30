@@ -49,6 +49,59 @@ final class IndoorLightTests: XCTestCase {
         XCTAssertEqual(Self.roomLight.surfaceLamp(at: SIMD3(1.5, 0, 0), normal: up), 0)
     }
 
+    /// Two closed rooms either side of a thin partition, a lamp in one: none of its light shows
+    /// in the other, not even in the ceiling's, floor's and end walls' last few centimetres by the
+    /// partition, where the nearest probes stand in the lit room.
+    func testNoLightLeaksRoundAThinWall() throws {
+        // The partition anywhere between the probes.
+        for shift in stride(from: 0.0, to: 0.36, by: 0.06) {
+            var m = BuildingMesh()
+            let t = 0.25, h = 3.0, a = shift - 0.08, b = shift + 0.08
+            ZFightTests.addBox(&m, lo: SIMD3(-3 - t, -3 - t, -t), hi: SIMD3(3 + t, 3 + t, 0))
+            ZFightTests.addBox(&m, lo: SIMD3(-3 - t, -3 - t, h), hi: SIMD3(3 + t, 3 + t, h + t))
+            ZFightTests.addBox(&m, lo: SIMD3(-3 - t, -3, 0), hi: SIMD3(-3, 3, h))
+            ZFightTests.addBox(&m, lo: SIMD3(3, -3, 0), hi: SIMD3(3 + t, 3, h))
+            ZFightTests.addBox(&m, lo: SIMD3(-3 - t, -3 - t, 0), hi: SIMD3(3 + t, -3, h))
+            ZFightTests.addBox(&m, lo: SIMD3(-3 - t, 3, 0), hi: SIMD3(3 + t, 3 + t, h))
+            ZFightTests.addBox(&m, lo: SIMD3(a, -3, 0), hi: SIMD3(b, 3, h))
+            let l = try XCTUnwrap(IndoorLight(mesh: m, lamps: [.init(position: SIMD3(1.5, 0, 2.5), direction: SIMD3(0, 0, -1),
+                                                                    cosInner: cos(1.0), cosOuter: cos(1.5))]))
+            for off in [-0.002, 0.01, 0.05, 0.1, 0.2, 0.3] {
+                let u = Float(a - off), v = Float(b + off)
+                for (p, n) in [(SIMD3<Float>(u, 0.4, 3), SIMD3<Float>(0, 0, -1)), (SIMD3(u, 0.4, 0), SIMD3(0, 0, 1)),
+                               (SIMD3(u, 3, 1.5), SIMD3(0, -1, 0)), (SIMD3(u, -3, 1.5), SIMD3(0, 1, 0))] {
+                    XCTAssertLessThan(l.surfaceLamp(at: p, normal: n), 1e-3, "partition at \(shift), \(off) m off it, facing \(n)")
+                    // The lit side stays lit to within 5 mm of it (nearer than a probe standing on
+                    // its very face, there may be none that sees the point).
+                    let lit = l.surfaceLamp(at: SIMD3(Swift.max(v, Float(b) + 0.005), p.y, p.z), normal: n)
+                    XCTAssertGreaterThan(lit, 0.4 * l.surfaceLamp(at: SIMD3(v + 0.5, p.y, p.z), normal: n))
+                }
+            }
+        }
+    }
+
+    /// A cupboard standing 1 cm off the outside wall: its back is dark, though a step off it is
+    /// out through the wall.
+    func testNoDaylightInACrevice() throws {
+        var m = Self.room
+        ZFightTests.addBox(&m, lo: SIMD3(1, 2, 0), hi: SIMD3(2, 2.99, 2))
+        let l = try XCTUnwrap(IndoorLight(mesh: m))
+        for z in stride(from: Float(0.3), through: 1.8, by: 0.3) {
+            XCTAssertLessThan(l.surface(at: SIMD3(1.5, 2.99, z), normal: SIMD3(0, 1, 0)), 0.4, "z \(z)")
+        }
+    }
+
+    /// The tower's dead second-floor room beside the lit one: no bright band along the partition.
+    func testNoBandAlongTheTowersPartition() throws {
+        let model = try StructureModel.named("control-tower")
+        let l = try XCTUnwrap(IndoorLight(mesh: model.meshWithoutDoors, lamps: model.lamps.map(IndoorLight.Lamp.init)))
+        for v in stride(from: Float(-3), through: 3, by: 0.5) {
+            let by = l.surfaceLamp(at: SIMD3(-1.32, v, 8.9), normal: SIMD3(0, 0, -1))
+            let away = l.surfaceLamp(at: SIMD3(-1.9, v, 8.9), normal: SIMD3(0, 0, -1))
+            XCTAssertLessThan(by, 2 * away + 0.002, "ceiling at v \(v)")
+        }
+    }
+
     func testARoomIsDarkerAwayFromItsDoor() {
         let l = Self.roomLight
         let up = SIMD3<Float>(0, 0, 1)

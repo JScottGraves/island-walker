@@ -10,8 +10,9 @@ import simd
 /// reflect `albedo`). 1 in the open, near 0 deep in a closed room.
 ///
 /// The shaders scale the sky and bounce light (litSurface's `occlusion`) by it, at a point a
-/// little off each surface (`offset` along its normal: further than a cell, so the probes
-/// read are all on the surface's own side of its wall); the eye adapts to it (EyeAdaptation).
+/// little off each surface (`offset` along its normal), between the probes round it that no
+/// wall stands in front of (`reach`): beside a partition the nearest ones are in the next room.
+/// The eye adapts to it (EyeAdaptation).
 /// The sun's own light is traced (BuildingRenderer) and isn't in it.
 public struct IndoorLight: Sendable {
     /// The grid's first cell's corner (building frame, m), its cells' size and count.
@@ -22,6 +23,45 @@ public struct IndoorLight: Sendable {
     public var values: [Float]
     /// The cells found inside walls (filled from their neighbours).
     var insideCells: [Bool] = []
+    /// How far each probe sees along +u, −u, +v, −v, +z and −z, 5 bits each from the lowest, in
+    /// `reachSteps` to a cell (31: two cells or more), and `insideBit` for one inside a wall. Empty:
+    /// all see everything.
+    public var reach: [UInt32] = []
+    public static let reachSteps: Float = 15
+    public static let insideBit: UInt32 = 1 << 30
+    /// The least a probe that sees the point counts beside hidden ones, so a point level with the
+    /// hidden ones still reads the others.
+    static let least: Float = 0.01
+    /// What a surface no probe round it sees (shut in close on all sides: a crevice) gets of the
+    /// light there: the mean of the probes in the walls and furniture round it (they hold the
+    /// darkest next to them, `fillInside`), else the darkest of the others.
+    static let crevice: Float = 0.5
+
+    /// Whether the eight probes from (i, j, k) up all see each other: a read between them needs no
+    /// look at each one's reach.
+    public func clear(_ i: Int, _ j: Int, _ k: Int) -> Bool {
+        guard !reach.isEmpty else { return true }
+        let sx = Int(size.x), sy = Int(size.y), sz = Int(size.z)
+        for n in 0..<8 {
+            let di = n & 1, dj = n >> 1 & 1, dk = n >> 2
+            let r = reach[Swift.min(i + di, sx - 1) + sx * (Swift.min(j + dj, sy - 1) + sy * Swift.min(k + dk, sz - 1))]
+            if !Self.sees(r, SIMD3(Float(1 - 2 * di), Float(1 - 2 * dj), Float(1 - 2 * dk))) { return false }
+        }
+        return true
+    }
+
+    /// Whether nothing stands between a probe of this reach and a point `d` cells from it, along
+    /// each axis on its own (walls are square to them).
+    @inline(__always)
+    static func sees(_ reach: UInt32, _ d: SIMD3<Float>) -> Bool {
+        if reach & insideBit != 0 { return false }
+        for a in 0..<3 {
+            let steps = Float(reach >> UInt32(10 * a + (d[a] >= 0 ? 0 : 5)) & 31)
+            // (A step and a half's slack: the reach is rounded down, and surfaces are read on them.)
+            if steps < 31 && abs(d[a]) * reachSteps > steps + 1.5 { return false }
+        }
+        return true
+    }
     /// The building's lamps (its frame), and their light: six values a cell as `values`, the
     /// irradiance (renderer units) from lamps of intensity 1 (irradiance 1 at 1 m on the
     /// axis), straight and bounced. Empty without lamps.
@@ -62,10 +102,11 @@ public struct IndoorLight: Sendable {
         public static let near: Float = 0.3
     }
 
-    /// How far off a surface the shaders read the probes (m).
-    public static let offset: Float = 0.35
-    /// The finest cell (m): walls are 0.2 m and more, so with the offset above no probe read
-    /// for a surface lies behind it.
+    /// How far off a surface the shaders read the probes (m). A little over a cell (the tower's
+    /// is 0.36), so the ones read for the middle of a wall are all in front of it (`clear`,
+    /// the quick read).
+    public static let offset: Float = 0.38
+    /// The finest cell (m).
     public static let finest: Float = 0.3
     /// Cells the grid may have; bigger buildings get coarser cells.
     public static let maxCells = 90_000
@@ -146,6 +187,8 @@ public struct IndoorLight: Sendable {
         let sx = Int(size.x), sy = Int(size.y), sz = Int(size.z)
         var direct = [Float](repeating: 0, count: count * 6)
         var inside = [Bool](repeating: false, count: count)
+        reach = reaches(scene)
+        let reach = self.reach
         // For each bounce ray: the cell (−1 escaped) the light leaves from, a little off the
         // surface it hit, and that surface's normal.
         var hitCell = [Int32](repeating: -1, count: count * nb)
@@ -192,10 +235,8 @@ public struct IndoorLight: Sendable {
                                         if toward != hit.normal { back += 1 }
                                         let q = p + d * hit.t + toward * IndoorLight.offset
                                         let g = (q - origin) / cell
-                                        let gi = Int32(g.x.rounded(.down)), gj = Int32(g.y.rounded(.down)),
-                                            gk = Int32(g.z.rounded(.down))
-                                        if gi >= 0, gj >= 0, gk >= 0, Int(gi) < sx, Int(gj) < sy, Int(gk) < sz {
-                                            cellOut[c * nb + b] = gi + Int32(sx) * (gj + Int32(sy) * gk)
+                                        if all(g .>= 0), g.x < Float(sx), g.y < Float(sy), g.z < Float(sz) {
+                                            cellOut[c * nb + b] = Self.nearest(g, (p + d * hit.t - origin) / cell, reach, sx, sy, sz)
                                         }
                                         normalOut[c * nb + b] = toward
                                     } else {
@@ -206,7 +247,7 @@ public struct IndoorLight: Sendable {
                                     b += 1
                                 }
                                 // A point inside a wall sees the backs of its faces.
-                                insideOut[c] = back * 10 > nb * 6
+                                insideOut[c] = back * 10 > nb * 6 || reach[c] & Self.insideBit != 0
                                 for f in 0..<6 { directOut[c * 6 + f] = open[f] / faceWeight[f] }
                             }
                         }
@@ -214,6 +255,7 @@ public struct IndoorLight: Sendable {
                 }
             }
         }
+        for c in 0..<count where inside[c] { self.reach[c] |= Self.insideBit }
         Self.fillInside(&direct, inside, sx, sy, sz)
         // The bounces: each surface a bounce ray hits gives back `albedo` of what reaches it
         // (its cell's cube toward its normal), starting from the light straight from outside.
@@ -255,6 +297,53 @@ public struct IndoorLight: Sendable {
         // also adapts, EyeAdaptation), so a lit room reads dim, not black.
         values = total.map { pow(Swift.max($0, 0), Self.lift) }
         insideCells = inside
+    }
+
+    /// How far each probe sees along the axes (`reach`; of the inside ones only those on a wall's face are
+    /// marked yet).
+    private func reaches(_ scene: Triangles) -> [UInt32] {
+        let sx = Int(size.x), sy = Int(size.y), sz = Int(size.z), cell = self.cell
+        var out = [UInt32](repeating: 0, count: cellCount)
+        out.withUnsafeMutableBufferPointer { out in
+            DispatchQueue.concurrentPerform(iterations: sy * sz) { row in
+                var stack = [Int32](repeating: 0, count: 64)
+                let j = row % sy, k = row / sy
+                for i in 0..<sx {
+                    let p = centre(i, j, k)
+                    var bits: UInt32 = 0
+                    for f in 0..<6 {
+                        // (A hair off the axis: a ray along a box's own diagonal edge may slip by it.)
+                        var d = SIMD3<Float>(1e-4, 1.7e-4, 2.3e-4)
+                        d[f / 2] = f % 2 == 0 ? 1 : -1
+                        // From a little behind, to meet a face the probe stands on: it would see
+                        // both sides of it, so it counts as in the wall.
+                        let t = (scene.nearest(p - d * 0.002, d, &stack)?.t ?? .infinity) - 0.002
+                        if t < 0.001 { bits |= Self.insideBit; continue }
+                        let steps = UInt32(Swift.min(t / cell * Self.reachSteps, 31))
+                        bits |= steps << UInt32(5 * f)
+                    }
+                    out[i + sx * (j + sy * k)] = bits
+                }
+            }
+        }
+        return out
+    }
+
+    /// The probe standing for the light at g (in cells) off a surface at s: of the eight round it
+    /// the nearest that sees the surface.
+    private static func nearest(_ g: SIMD3<Float>, _ s: SIMD3<Float>, _ reach: [UInt32], _ sx: Int, _ sy: Int, _ sz: Int) -> Int32 {
+        let own = Int(g.x) + sx * (Int(g.y) + sy * Int(g.z))
+        if sees(reach[own], s - (g.rounded(.down) + 0.5)) { return Int32(own) }
+        var best = own, least = Float.infinity
+        let low = (g - 0.5).rounded(.down)
+        for n in 0..<8 {
+            let at = low + SIMD3(Float(n & 1), Float(n >> 1 & 1), Float(n >> 2))
+            guard all(at .>= 0), at.x < Float(sx), at.y < Float(sy), at.z < Float(sz) else { continue }
+            let c = Int(at.x) + sx * (Int(at.y) + sy * Int(at.z)), d = g - at - 0.5
+            let away = simd_length_squared(d)
+            if away < least, sees(reach[c], s - at - 0.5) { best = c; least = away }
+        }
+        return Int32(best)
     }
 
     /// The bounces: each surface a bounce ray hits gives back `albedo` of the light reaching
@@ -340,45 +429,62 @@ public struct IndoorLight: Sendable {
     /// read `offset` off the surface along n), between the probes; 1 outside the grid, and
     /// fading to 1 over its outermost metre.
     public func light(at p: SIMD3<Float>, normal n: SIMD3<Float>) -> Float {
-        read(values, at: p, normal: n, outside: 1)
+        read(values, at: p, of: p, normal: n, outside: 1)
     }
 
     /// The lamps' irradiance (intensity 1) on a surface facing n at p, as `light`; 0 outside.
     public func lamp(at p: SIMD3<Float>, normal n: SIMD3<Float>) -> Float {
-        lampValues.isEmpty ? 0 : read(lampValues, at: p, normal: n, outside: 0)
+        lampValues.isEmpty ? 0 : read(lampValues, at: p, of: p, normal: n, outside: 0)
     }
 
-    func read(_ values: [Float], at p: SIMD3<Float>, normal n: SIMD3<Float>, outside: Float) -> Float {
+    /// Between the probes round p that see the surface at `surface` it is read for: p itself may
+    /// be through a wall that faces it closely.
+    func read(_ values: [Float], at p: SIMD3<Float>, of surface: SIMD3<Float>, normal n: SIMD3<Float>, outside: Float) -> Float {
         let g = (p - origin) / cell
         let s = SIMD3<Float>(Float(size.x), Float(size.y), Float(size.z))
         if g.x < 0 || g.y < 0 || g.z < 0 || g.x > s.x || g.y > s.y || g.z > s.z { return outside }
         let edge = Swift.min(Swift.min(Swift.min(g.x, s.x - g.x), Swift.min(g.y, s.y - g.y)), Swift.min(g.z, s.z - g.z)) * cell
         let fade = Swift.min(1, Swift.max(0, edge - 0.25) / 0.75)
-        // Trilinear between the centres, clamped to the grid.
+        // Trilinear between the centres that see the point, clamped to the grid.
         let t = SIMD3<Float>(Swift.min(Swift.max(g.x - 0.5, 0), s.x - 1), Swift.min(Swift.max(g.y - 0.5, 0), s.y - 1),
                              Swift.min(Swift.max(g.z - 0.5, 0), s.z - 1))
         let i0 = Int(t.x), j0 = Int(t.y), k0 = Int(t.z)
         let fx = t.x - Float(i0), fy = t.y - Float(j0), fz = t.z - Float(k0)
         let sx = Int(size.x), sy = Int(size.y), sz = Int(size.z)
-        var sum: Float = 0
+        var sum: Float = 0, weight: Float = 0, darkest = Float.infinity, within: Float = 0, walls: Float = 0
+        func share(_ d: Int, _ f: Float) -> Float { d == 0 ? 1 - f : f }
+        // (The surface from the low corner's probe, in cells.)
+        let from = (surface - origin) / cell - 0.5 - SIMD3(Float(i0), Float(j0), Float(k0))
+        let hides = !reach.isEmpty && !(clear(i0, j0, k0) && Self.sees(reach[i0 + sx * (j0 + sy * k0)], from))
+        let least = hides ? Self.least : 0
         values.withUnsafeBufferPointer { v in
             for dk in 0...1 { for dj in 0...1 { for di in 0...1 {
                 let i = Swift.min(i0 + di, sx - 1), j = Swift.min(j0 + dj, sy - 1), k = Swift.min(k0 + dk, sz - 1)
-                let w = (di == 0 ? 1 - fx : fx) * (dj == 0 ? 1 - fy : fy) * (dk == 0 ? 1 - fz : fz)
-                sum += w * Self.cube(v, i + sx * (j + sy * k), n)
+                let w = Swift.max(share(di, fx), least) * Swift.max(share(dj, fy), least) * Swift.max(share(dk, fz), least)
+                let c = i + sx * (j + sy * k)
+                if hides, !Self.sees(reach[c], from - SIMD3(Float(di), Float(dj), Float(dk))) {
+                    // (Whichever way: the way it faces may be the open air's on the far side of a wall.)
+                    var least = Float.infinity
+                    for f in 0..<6 { least = Swift.min(least, v[c * 6 + f]) }
+                    if reach[c] & Self.insideBit != 0 { within += least; walls += 1 } else { darkest = Swift.min(darkest, least) }
+                    continue
+                }
+                weight += w
+                sum += w * Self.cube(v, c, n)
             }}}
         }
+        sum = weight > 0 ? sum / weight : (walls > 0 ? within / walls : darkest) * Self.crevice
         return outside + (sum - outside) * fade
     }
 
     /// The light a surface facing n at a point on it gets (read `offset` off it).
     public func surface(at p: SIMD3<Float>, normal n: SIMD3<Float>) -> Float {
-        light(at: p + n * Self.offset, normal: n)
+        read(values, at: p + n * Self.offset, of: p, normal: n, outside: 1)
     }
 
     /// The lamps' irradiance (intensity 1) on a surface facing n at a point on it.
     public func surfaceLamp(at p: SIMD3<Float>, normal n: SIMD3<Float>) -> Float {
-        lamp(at: p + n * Self.offset, normal: n)
+        lampValues.isEmpty ? 0 : read(lampValues, at: p + n * Self.offset, of: p, normal: n, outside: 0)
     }
 
     /// The light around an eye at p looking along `forward` (building frame): half what it
@@ -644,7 +750,7 @@ public struct IndoorLights: Sendable {
         let q = p + n * Double(IndoorLight.offset)
         for v in placed {
             let l = v.local(q)
-            if v.contains(l) { return Double(v.light.lamp(at: l, normal: v.local(direction: n))) }
+            if v.contains(l) { return Double(v.light.surfaceLamp(at: v.local(p), normal: v.local(direction: n))) }
         }
         return 0
     }
@@ -677,7 +783,7 @@ public struct IndoorLights: Sendable {
         let q = p + n * Double(IndoorLight.offset)
         for v in placed {
             let l = v.local(q)
-            if v.contains(l) { return Double(v.light.light(at: l, normal: v.local(direction: n))) }
+            if v.contains(l) { return Double(v.light.surface(at: v.local(p), normal: v.local(direction: n))) }
         }
         return 1
     }

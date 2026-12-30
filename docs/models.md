@@ -86,7 +86,8 @@ The build script runs in Blender 5.3, or headless from Python with the `bpy` mod
 loads (IndoorLight: probes every ~0.35 m in and around it, how much sky and bounce light the
 windows and doors let in). Rooms are lit by what their openings let in, so give a room a window
 or a doorway if it should not be dark; walls should be closed solids (a probe inside one is
-found by seeing the backs of its faces). `ISLAND_INDOOR=off` lights them as outdoors, to compare.
+found by seeing the backs of its faces). Each probe also knows how far it sees along the axes,
+so one behind a partition, however thin, lends no light to this side of it. `ISLAND_INDOOR=off` lights them as outdoors, to compare.
 Such a building's spot lights (LAMP_) don't join the island's few floodlights: their light,
 straight and bounced, is baked into the same probes (any number of them; the walker casts no
 shadow from them), switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
