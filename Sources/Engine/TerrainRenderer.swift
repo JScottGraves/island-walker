@@ -375,6 +375,10 @@ public final class TerrainRenderer {
     /// The light grid (lampTiles), the shadow rays (lampSample) and their denoising
     /// (lampDenoise), with ray tracing and lamps; and the halo pass.
     let lampTilesPipeline: MTLComputePipelineState?
+    /// The headlamps' shadows from the plants and the ground (with ray tracing).
+    let headlampShadows: HeadlampShadows?
+    /// Whether they are drawn (off to compare).
+    public var beamShadows = true
     let lampLightPipeline: MTLComputePipelineState?
     let lampDenoisePipeline: MTLComputePipelineState?
     let lampGlowPipeline: MTLRenderPipelineState?
@@ -584,10 +588,12 @@ public final class TerrainRenderer {
                 lampLightPipeline = try device.makeComputePipelineState(function: f)
                 lampTilesPipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "lampTiles", constantValues: constants))
                 lampDenoisePipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "lampDenoise", constantValues: constants))
+                headlampShadows = try HeadlampShadows(device: device, library: library, constants: constants, plants: treeShadows)
             } else {
                 lampLightPipeline = nil
                 lampTilesPipeline = nil
                 lampDenoisePipeline = nil
+                headlampShadows = nil
             }
             let glow = MTLRenderPipelineDescriptor()
             glow.vertexFunction = library.makeFunction(name: "lampGlowVertex")
@@ -1565,6 +1571,15 @@ public final class TerrainRenderer {
         enc.endEncoding()
     }
 
+    /// The frame's terrain with only those of its (baked) nodes that `keep` takes.
+    func terrainNodes(of frame: FrameTerrain, keep: (TerrainQuadtree.Node) -> Bool) -> FrameTerrain {
+        let kept = frame.selected.indices.filter { keep(frame.selected[$0]) }
+        let all = frame.nodes.contents().bindMemory(to: DrawNode.self, capacity: Swift.max(frame.selected.count, 1))
+        let full = kept.count { $0 < frame.full }
+        return FrameTerrain(pages: frame.pages, nodes: TerrainRenderer.buffer(device, kept.map { all[$0] }), full: full,
+                            half: kept.count - full, selected: kept.map { frame.selected[$0] })
+    }
+
     func drawTerrain(_ enc: MTLRenderCommandEncoder, frame: FrameTerrain) {
         let stride = MemoryLayout<DrawNode>.stride
         enc.setVertexBuffer(vertexPool, offset: 0, index: 8)
@@ -1809,7 +1824,25 @@ public final class TerrainRenderer {
         let lampsLit = u.lampLight.w > 0.5
         if lampsLit, let lampLightPipeline, let lampTilesPipeline, let lampDenoisePipeline, let frameLamps,
            let surface = targets.surface, let lamp = targets.lamp, let raw = targets.lampRaw, let tiles = targets.lampTiles,
-           let enc = lampsCmd.makeComputeCommandEncoder() {
+           let headlampShadows {
+            // What stands in the headlamps' beams.
+            var beam = HeadlampShadows.Uniforms()
+            if beamShadows, let view = HeadlampShadows.View(lastHeadlamps) {
+                beam = view.uniforms(eye: eye)
+                // (Hand-placed sheets of plants cast none, as in the sun.)
+                let flora = flora?.specimens == nil ? flora : nil
+                if let flora {
+                    headlampShadows.scatterPlants(lampsCmd, view: view, eye: eye, uniforms: u, flora: flora, terrainParams: terrainParams,
+                                                  detail: detail, pages: frameTerrain.pages, tiles: streamer.tiles)
+                }
+                let near = terrainNodes(of: frameTerrain) { view.reaches(x: $0.x, y: $0.y, size: $0.size) }
+                headlampShadows.draw(lampsCmd, view: view, eye: eye, uniforms: u, flora: flora,
+                                     cover: groundCover) { enc in
+                    bindTerrain(enc, frame: near)
+                    drawTerrain(enc, frame: near)
+                }
+            }
+            guard let enc = lampsCmd.makeComputeCommandEncoder() else { return }
             enc.label = "lamps"
             enc.setComputePipelineState(lampTilesPipeline)
             enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -1822,7 +1855,8 @@ public final class TerrainRenderer {
             enc.dispatchThreadgroups(MTLSize(width: grid.across, height: grid.down, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
             enc.setComputePipelineState(lampLightPipeline)
-            enc.setTextures([surface, targets.depth, raw], range: 0..<3)
+            enc.setTextures([surface, targets.depth, raw, headlampShadows.map], range: 0..<4)
+            enc.setBytes(&beam, length: MemoryLayout<HeadlampShadows.Uniforms>.stride, index: 9)
             walkerShadows?.bind(enc, raysIndex: 7, accelIndex: 8)
             if let buildings, let accel = buildings.accel {
                 enc.setAccelerationStructure(accel, bufferIndex: 4)

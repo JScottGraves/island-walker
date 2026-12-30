@@ -917,6 +917,9 @@ final class FloraRenderer {
         return out + FloraRenderer.scatterTables()
     }
 
+    /// Where `params` has FloraParams.counts.
+    static let countsParam = 10
+
     /// float4s of cumulative shares per community and layer (FloraParams.canopyShare): room
     /// for 4 × this many plants, the last slot kept for the always-pick sentinel.
     static let shareVectors = 4

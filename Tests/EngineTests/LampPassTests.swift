@@ -35,6 +35,17 @@ final class LampPassTests: XCTestCase {
         out[gid.y * 32u + gid.x] = float4(lampRandom(u, g, 3u), lampRandom2(u, g, 7u), 0.0);
     }
 
+    // A level plate (centre, half side) seen from the headlamps.
+    vertex float4 beamPlateVertex(uint k [[vertex_id]], constant float4x4 &m [[buffer(0)]], constant float4 &plate [[buffer(1)]]) {
+        float2 corner = float2(k == 1u || k == 2u || k == 4u ? 1.0 : -1.0, k >= 2u && k != 3u ? 1.0 : -1.0);
+        return m * float4(plate.xyz + float3(corner * plate.w, 0.0), 1.0);
+    }
+
+    kernel void beamHoldsProbe(constant BeamShadow &b [[buffer(0)]], const device float4 *balls [[buffer(1)]],
+                               device uint *out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+        out[i] = beamHolds(b, balls[i].xyz, balls[i].w) ? 1u : 0u;
+    }
+
     kernel void lampPackSurface(const device packed_float3 *points [[buffer(0)]],
                                 texture2d<uint, access::write> surface [[texture(0)]],
                                 uint2 g [[thread_position_in_grid]]) {
@@ -52,6 +63,10 @@ final class LampPassTests: XCTestCase {
         let tiles: MTLBuffer, volumes: MTLBuffer
         let tilesPipeline: MTLComputePipelineState, samplePipeline: MTLComputePipelineState, denoisePipeline: MTLComputePipelineState
         let walkerBody: WalkerShadowCaster
+        /// The headlamps' shadow map, off until `beam(_:plates:)` draws it.
+        let beamMap: MTLTexture
+        var beam = HeadlampShadows.Uniforms()
+        static let eye = SIMD3<Double>(0, 0, 5)
         var accel: MTLAccelerationStructure!
         var tilesAcross: Int { (width + 15) / 16 }
 
@@ -84,6 +99,7 @@ final class LampPassTests: XCTestCase {
             history = [try texture(.rgba16Float, width, height), try texture(.rgba16Float, width, height)]
             tiles = try XCTUnwrap(device.makeBuffer(length: Floodlights.tiles(width: width, height: height).bytes, options: .storageModeShared))
             volumes = try XCTUnwrap(device.makeBuffer(length: 64, options: .storageModeShared))
+            beamMap = try texture(.depth32Float, HeadlampShadows.mapSize, HeadlampShadows.mapSize, [.shaderRead, .renderTarget])
             walkerBody = try WalkerShadowCaster(device: device, queue: queue, library: library)
             // Every pixel at the same depth, short of the sky's.
             let pass = MTLRenderPassDescriptor()
@@ -126,6 +142,37 @@ final class LampPassTests: XCTestCase {
                 indices: try XCTUnwrap(device.makeBuffer(bytes: t, length: t.count * 4)), triangles: t.count / 3)
         }
 
+        /// Draws level plates into the headlamps' shadow map, as HeadlampShadows does the plants
+        /// and the ground.
+        func beam(_ view: HeadlampShadows.View, plates: [(centre: SIMD3<Float>, half: Float)]) throws {
+            beam = view.uniforms(eye: Bench.eye)
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = library.makeFunction(name: "beamPlateVertex")
+            desc.depthAttachmentPixelFormat = .depth32Float
+            let less = MTLDepthStencilDescriptor()
+            less.depthCompareFunction = .less
+            less.isDepthWriteEnabled = true
+            let pass = MTLRenderPassDescriptor()
+            pass.depthAttachment.texture = beamMap
+            pass.depthAttachment.loadAction = .clear
+            pass.depthAttachment.clearDepth = 1
+            pass.depthAttachment.storeAction = .store
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer()), enc = try XCTUnwrap(cmd.makeRenderCommandEncoder(descriptor: pass))
+            enc.setRenderPipelineState(try device.makeRenderPipelineState(descriptor: desc))
+            enc.setDepthStencilState(device.makeDepthStencilState(descriptor: less))
+            HeadlampShadows.setBias(enc)
+            var m = view.matrix(eye: Bench.eye)
+            enc.setVertexBytes(&m, length: 64, index: 0)
+            for p in plates {
+                var plate = SIMD4<Float>(p.centre - SIMD3<Float>(Bench.eye), p.half)
+                enc.setVertexBytes(&plate, length: 16, index: 1)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+
         func uniforms(frame: Int, lamps: Int) -> TerrainRenderer.Uniforms {
             let size = MemoryLayout<TerrainRenderer.Uniforms>.stride
             let zeroed = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
@@ -160,6 +207,8 @@ final class LampPassTests: XCTestCase {
                                          threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
                 enc.setComputePipelineState(samplePipeline)
                 enc.setTexture(raw, index: 2)
+                enc.setTexture(beamMap, index: 3)
+                enc.setBytes(&beam, length: MemoryLayout<HeadlampShadows.Uniforms>.stride, index: 9)
                 enc.setAccelerationStructure(accel, bufferIndex: 4)
                 var origin = SIMD4<Float>.zero
                 enc.setBytes(&origin, length: 12, index: 5)
@@ -355,6 +404,101 @@ final class LampPassTests: XCTestCase {
         print(String(format: "headlamps, one hidden: rms error %.4f", rms(sum, want)))
         XCTAssertLessThan(rms(sum, want), 0.02)
         XCTAssertEqual(always, 0, "one ray for the pair: all of their light or none of it")
+    }
+
+    /// The walker's eyes at `at`, looking along `direction`.
+    func eyes(_ at: SIMD3<Float>, _ direction: SIMD3<Float>) -> [Floodlights.Lamp] {
+        let d = simd_normalize(direction), side = simd_normalize(simd_cross(d, abs(d.z) < 0.9 ? SIMD3(0, 0, 1) : SIMD3(0, 1, 0)))
+        return [-0.05, 0.05].map { (x: Float) in
+            Floodlights.Lamp(position: at + side * x, direction: d, cosInner: cos(10 * .pi / 180), cosOuter: cos(30 * .pi / 180),
+                             type: .led, intensity: 3, headlamp: true)
+        }
+    }
+
+    /// Something in the headlamps' shadow map shades what is behind it, and only that; the edge is
+    /// soft by the two eyes' width.
+    func testTheBeamMapCastsShadows() throws {
+        let bench = try Bench(pixel: 0.02)   // 2.56 × 1.28 m
+        let lamps = eyes(SIMD3(1.28, 0.64, 2.5), SIMD3(0, 0, -1)), gpu = lamps.map { Floodlights.GPULamp($0, colour: .one) }
+        // Twice as big on the wall as in the air: half a side of 0.4 m, ± 0.065 m of soft edge.
+        try bench.beam(XCTUnwrap(HeadlampShadows.View(lamps)), plates: [(SIMD3(1.28, 0.64, 1.25), 0.2)])
+        try bench.run(gpu, frames: 24)
+        let s = bench.share()
+        var shaded: Float = 0, lit: Float = 1, soft = 0
+        for y in 4..<60 { for x in 4..<124 {
+            let p = SIMD2((Float(x) + 0.5) * 0.02 - 1.28, (Float(y) + 0.5) * 0.02 - 0.64), away = Swift.max(abs(p.x), abs(p.y)), v = s[y * 128 + x]
+            if away < 0.3 { shaded = Swift.max(shaded, v) }
+            if away > 0.52 { lit = Swift.min(lit, v) }
+            if v > 0.2 && v < 0.8 { soft += 1 }
+        } }
+        print("beam map: at most \(shaded) behind the plate, at least \(lit) beside it, \(soft) pixels between")
+        XCTAssertLessThan(shaded, 0.04)
+        XCTAssertGreaterThan(lit, 0.99)
+        XCTAssertGreaterThan(soft, 60)
+        // Not drawn: no shadow.
+        bench.beam.origin.w = 0
+        try bench.run(gpu, frames: 1)
+        XCTAssertGreaterThan(bench.share().min()!, 0.99)
+    }
+
+    /// The ground is in the map too, and doesn't shade itself, however flat the beams graze it (the
+    /// walker's eyes are 1.2 m up and light it for 35 m).
+    func testTheGroundDoesNotShadeItself() throws {
+        let bench = try Bench(pixel: 0.25)   // 32 × 16 m
+        for down in [Float(0.05), 0.15, 0.4] {
+            let lamps = eyes(SIMD3(-1, 8, 1.2), SIMD3(1, 0, -down)), gpu = lamps.map { Floodlights.GPULamp($0, colour: .one) }
+            try bench.beam(XCTUnwrap(HeadlampShadows.View(lamps)), plates: [(SIMD3(0, 0, 0), 60)])
+            try bench.run(gpu, frames: 8)
+            let dark = zip(bench.share(), try bench.truth(gpu, seen: 0b11)).filter { $1.isFinite && $0 < 0.98 }.count
+            XCTAssertEqual(dark, 0, "pixels of open ground in shadow, looking \(down) down")
+        }
+    }
+
+    /// A bank half a metre high hides the ground behind it from the eyes, and none before it.
+    func testABankHidesTheGroundBehindIt() throws {
+        let bench = try Bench(pixel: 0.25)
+        let lamps = eyes(SIMD3(-1, 8, 1.2), SIMD3(1, 0, -0.1)), gpu = lamps.map { Floodlights.GPULamp($0, colour: .one) }
+        // A shelf from 9 to 11 m along, 0.5 m up: its far edge's shadow ends 12 / 0.7 × 1.2 m out.
+        try bench.beam(XCTUnwrap(HeadlampShadows.View(lamps)), plates: [(SIMD3(0, 0, 0), 60), (SIMD3(10, 8, 0.5), 1)])
+        try bench.run(gpu, frames: 24)
+        let s = bench.share(), row = 32
+        func at(_ x: Float) -> Float { s[row * 128 + Int(x / 0.25)] }
+        XCTAssertGreaterThan(at(7), 0.98)
+        XCTAssertGreaterThan(at(14), 0.98, "light passing under the shelf")
+        XCTAssertLessThan(at(17.8), 0.05)
+        XCTAssertGreaterThan(at(23), 0.98)
+    }
+
+    /// No plant that could cast in the map is left out (beamHolds), and few that can't are kept.
+    func testTheBeamKeepsWhatItSees() throws {
+        let bench = try Bench()
+        let view = try XCTUnwrap(HeadlampShadows.View(eyes(SIMD3(3, 4, 6), SIMD3(1, 0.5, -0.1))))
+        var b = view.uniforms(eye: Bench.eye), rng = SplitMix64(seed: 3)
+        func random(_ lo: Float, _ hi: Float) -> Float { lo + (hi - lo) * Float(rng.next() % 100_000) / 100_000 }
+        let balls = (0..<4000).map { _ in SIMD4<Float>(random(-45, 45), random(-45, 45), random(-12, 20), random(0.5, 6)) }
+        let out = try XCTUnwrap(bench.device.makeBuffer(length: balls.count * 4, options: .storageModeShared))
+        let cmd = try XCTUnwrap(bench.queue.makeCommandBuffer()), enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+        enc.setComputePipelineState(try bench.device.makeComputePipelineState(function: XCTUnwrap(bench.library.makeFunction(name: "beamHoldsProbe"))))
+        enc.setBytes(&b, length: MemoryLayout<HeadlampShadows.Uniforms>.stride, index: 0)
+        enc.setBuffer(bench.device.makeBuffer(bytes: balls, length: balls.count * 16), offset: 0, index: 1)
+        enc.setBuffer(out, offset: 0, index: 2)
+        enc.dispatchThreads(MTLSize(width: balls.count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        let kept = out.contents().bindMemory(to: UInt32.self, capacity: balls.count), m = view.matrix(eye: Bench.eye)
+        var seen = 0, held = 0
+        for (k, ball) in balls.enumerated() {
+            held += Int(kept[k])
+            let touches = (0..<200).contains { _ in
+                let d = simd_normalize(SIMD3(random(-1, 1), random(-1, 1), random(-1, 1)))
+                let c = m * SIMD4(SIMD3(ball.x, ball.y, ball.z) + d * ball.w * random(0, 1), 1)
+                return c.w > 0 && abs(c.x) < c.w && abs(c.y) < c.w && c.z > 0 && c.z < c.w
+            }
+            if touches { seen += 1; XCTAssertEqual(kept[k], 1, "ball \(ball)") }
+        }
+        XCTAssertGreaterThan(seen, 100)
+        XCTAssertLessThan(Float(held), 1.6 * Float(seen))
     }
 
     /// A block's random numbers cover their range evenly within the few frames the denoiser

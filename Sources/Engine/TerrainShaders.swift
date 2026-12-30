@@ -2454,6 +2454,17 @@ struct TreeShadows {
     float4 range;           // shadow range (m), then each cascade's side over the map array's
 };
 
+// The headlamps' shadow map (HeadlampShadows.Uniforms): a perspective view from the middle of
+// the walker's two eyes.
+struct BeamShadow {
+    float4x4 matrix;        // camera-relative → the map's clip space
+    float4 origin;          // camera-relative; w: 1 if the map was drawn
+    float4 axis;            // along the beams; w: the map's half width at 1 m
+    float4 right;           // across the map; w: the light's half width (m)
+    float4 up;              // up the map; w: the light's half height (m)
+    float4 range;           // near, far (m), the map's side (texels)
+};
+
 // Half the sun's disc (0.53° across), radians.
 constant float kSunRadius = 0.00463;
 // Occluders further than this above a receiver are not searched for (metres along the sun).
