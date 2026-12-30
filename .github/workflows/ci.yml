@@ -1,7 +1,7 @@
 name: CI
 # Automatic runs are off (Scott, 2026-12-08): solo project and CI got slow.
 # Run by hand from the Actions tab if needed. Pre-merge check is local:
-#   swift test -c release -Xswiftc -enable-testing
+#   scripts/test.sh
 # To turn automatic CI back on, restore:
 #   push: {branches: [main]}
 #   pull_request:
@@ -20,7 +20,7 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          swift test 2>&1 | tee test.log || { scripts/annotate-errors.sh test.log; exit 1; }
+          scripts/test.sh 2>&1 | tee test.log || { scripts/annotate-errors.sh test.log; exit 1; }
       - name: Bake a small island
         run: |
           .build/release/islandgen --seed 42 --size 512 --steps 150 --out out

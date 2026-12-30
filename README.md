@@ -39,3 +39,15 @@ swift run -c release IslandApp out/height.r32 --snapshot out
 pictures from a walker's eye height, so terrain can be judged on foot without a GPU.
 
 `--size 512` is quick for iterating on look; `--size 2048` is the review resolution.
+
+## Testing
+
+```sh
+scripts/test.sh                 # the whole suite, about half a minute; run it before every PR
+scripts/test.sh WalkerTests     # one target (or test class) while iterating
+```
+
+The script runs `swift test -Xswiftc -O --parallel`: optimised, but in the debug
+configuration, so a rebuild after an edit recompiles only what changed. Don't run plain
+`swift test`: unoptimised, the suite takes over ten minutes.
+
