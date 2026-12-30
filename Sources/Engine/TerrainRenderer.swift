@@ -572,7 +572,8 @@ public final class TerrainRenderer {
                                             depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
         walkerShadows = shadows == .rayTraced ? try WalkerShadowCaster(device: device, queue: queue, library: library) : nil
         floodlights = Floodlights(structures: structures)
-        if !floodlights.lamps.isEmpty {
+        // The walker's headlamps (Headlamps) are lamps too, so the lamp passes are always made.
+        do {
             if shadows == .rayTraced {
                 let f = try library.makeFunction(name: "lampSample", constantValues: constants)
                 lampLightPipeline = try device.makeComputePipelineState(function: f)
@@ -594,11 +595,6 @@ public final class TerrainRenderer {
             glow.colorAttachments[0].destinationAlphaBlendFactor = .one
             glow.depthAttachmentPixelFormat = depthFormat
             lampGlowPipeline = try device.makeRenderPipelineState(descriptor: glow)
-        } else {
-            lampLightPipeline = nil
-            lampTilesPipeline = nil
-            lampDenoisePipeline = nil
-            lampGlowPipeline = nil
         }
         let glowDepth = MTLDepthStencilDescriptor()
         glowDepth.depthCompareFunction = .less
@@ -1386,32 +1382,61 @@ public final class TerrainRenderer {
 
     /// Each lamp's light for this frame: nothing by day (count 0), otherwise every lamp whose
     /// light reaches the view (Floodlights.visible) in the frame's lamp buffer, nearest first,
-    /// with its pose, cone, colour and intensity at the photocell's warm-up for `hour` and `day`.
+    /// with its pose, cone, colour and intensity at the photocell's warm-up for `hour` and `day`;
+    /// and ahead of them the walker's headlamps (Headlamps), where its body is drawn.
     func setLamps(_ u: inout Uniforms) {
         u.lampLight = .zero
         u.lampGlass = .zero
         frameLamps = nil
         visibleLamps = []
-        guard !lampsOff else { return }
-        let light = floodlights.light(hour: hour, day: day, override: lampType)
-        guard !light.isEmpty else { return }
-        let eye = SIMD3<Double>(u.cameraPosition)
+        frameHeadlamps = 0
+        defer { if frameHeadlamps == 0 { lastHeadlamps = [] } }
+        var data: [Floodlights.GPULamp] = []
+        // The headlamps first: always the nearest, and never culled (they light what is in view).
+        if let pose = walkerPose, let colour = Headlamps.light(hour: hour, day: day, enabled: headlamps && !lampsOff) {
+            let lamps = Headlamps.lamps(pose: pose)
+            for (k, lamp) in lamps.enumerated() {
+                let moving = k >= lastHeadlamps.count || lastHeadlamps[k].position != lamp.position
+                    || lastHeadlamps[k].direction != lamp.direction
+                data.append(Floodlights.GPULamp(lamp, colour: SIMD3<Float>(colour), moving: moving))
+            }
+            lastHeadlamps = lamps
+            frameHeadlamps = lamps.count
+        }
+        let light = lampsOff ? [] : floodlights.light(hour: hour, day: day, override: lampType)
         var offsets = lampOffsets
         if let k = Self.swingLamp { offsets[k] = Floodlights.swing(clock: clock) }
-        visibleLamps = Floodlights.visible(floodlights.posed(offsets), viewProjection: u.viewProjection, eye: eye)
         defer { lastLampOffsets = offsets }
-        guard !visibleLamps.isEmpty else { return }
-        let data = visibleLamps.map { k -> Floodlights.GPULamp in
-            let offset = offsets[k] ?? .zero
-            return floodlights.frameLamp(k, colour: SIMD3<Float>(light[k].colour) * Float(light[k].output),
-                                         offset: offset, moving: offset != (lastLampOffsets[k] ?? .zero))
+        if !light.isEmpty {
+            let eye = SIMD3<Double>(u.cameraPosition)
+            visibleLamps = Array(Floodlights.visible(floodlights.posed(offsets), viewProjection: u.viewProjection, eye: eye)
+                .prefix(Floodlights.maxVisibleLamps - data.count))
+            data += visibleLamps.map { k -> Floodlights.GPULamp in
+                let offset = offsets[k] ?? .zero
+                return floodlights.frameLamp(k, colour: SIMD3<Float>(light[k].colour) * Float(light[k].output),
+                                             offset: offset, moving: offset != (lastLampOffsets[k] ?? .zero))
+            }
         }
+        guard !data.isEmpty else { return }
         frameLamps = device.makeBuffer(bytes: data, length: data.count * MemoryLayout<Floodlights.GPULamp>.stride,
                                        options: .storageModeShared)
         u.lampLight = SIMD4(0, 0, 0, Float(data.count))
         u.lampGlass = SIMD4(Floodlights.glassRadiance, Floodlights.intensity, 0,
-                            Float(floodlights.monochrome(override: lampType, of: visibleLamps)))
+                            Float(visibleLamps.isEmpty ? 0 : floodlights.monochrome(override: lampType, of: visibleLamps)))
     }
+
+    /// The sun shadow texture already written while the sun was down (nil by day): the sun
+    /// rays are skipped while it stays down.
+    weak var darkSunTexture: MTLTexture?
+
+    /// Whether the walker's eyes light the way at night (Headlamps); `lampsOff` darkens them too.
+    public var headlamps = true
+    /// How many headlamps lead this frame's lamp buffer (0 or 2), and last frame's, to tell
+    /// whether they moved.
+    var frameHeadlamps = 0
+    var lastHeadlamps: [Floodlights.Lamp] = []
+    /// Whether the headlamps are lit this frame (their lenses glow).
+    var headlampsLit: Bool { frameHeadlamps > 0 }
 
     /// How far (m) lamps are moved from their places this frame, by lamp index, and last frame.
     public var lampOffsets: [Int: SIMD3<Float>] = [:]
@@ -1583,7 +1608,8 @@ public final class TerrainRenderer {
         u.cirrus = SIMD4(Float(Cirrus.wind.x), Float(Cirrus.wind.y), Float(cirrusCoverage), u.cloudLayer.z)
         // The walker's body: this frame's matrices (and last frame's, for its motion) and its
         // parts placed for the sun and lamp rays.
-        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid) }
+        let walkerDraw = walkerPose.map { walkerBody.draw(pose: $0, eye: eye, historyValid: historyValid,
+                                                            lens: headlampsLit ? Headlamps.lensRadiance : 0) }
         if walkerPose == nil { walkerBody.matrices.previous = nil }
         walkerShadows?.update(cmd, pose: walkerPose)
         if let doorAngles { buildings?.updateDoors(cmd, angles: doorAngles) }
@@ -1682,8 +1708,13 @@ public final class TerrainRenderer {
         compute.endEncoding()
 
         // 3. Sun rays from every terrain pixel (after the cloud shadow map, which skips them
-        // under thick cloud).
-        if let sunShadowPipeline, let nearSunPipeline, let terrainAccel, let surface = targets.surface,
+        // under thick cloud). At night, once the sun is down and gives no light, one frame
+        // leaves its shadow texture dark and later frames skip the pass: whatever it holds is
+        // multiplied by no sunlight (the time back pays for the headlamps' shadow rays).
+        let sunDown = light.direction.z < -0.03 && Swift.max(light.sun.r, light.sun.g, light.sun.b) < 1e-6
+        let sunAlreadyDark = sunDown && targets.sun != nil && darkSunTexture === targets.sun
+        darkSunTexture = sunDown ? targets.sun : nil
+        if !sunAlreadyDark, let sunShadowPipeline, let nearSunPipeline, let terrainAccel, let surface = targets.surface,
            let sun = targets.sun, let nearSun = targets.nearSun, let rays = raysCmd.makeComputeCommandEncoder() {
             rays.label = "sun rays"
             // The ground's small relief towards the sun, at one pixel per 4×4 block (nearSunMarch).
@@ -1750,6 +1781,7 @@ public final class TerrainRenderer {
             lampHistoryIndex ^= 1
             enc.setComputePipelineState(lampDenoisePipeline)
             enc.setBuffer(frameLamps, offset: 0, index: 1)
+            enc.setBuffer(tiles, offset: 0, index: 2)
             enc.setTextures([raw, surface, targets.depth, targets.lampHistory[lampHistoryIndex ^ 1],
                              targets.lampHistory[lampHistoryIndex], lamp], range: 0..<6)
             enc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
@@ -1825,13 +1857,13 @@ public final class TerrainRenderer {
         ocean.drawShading(shade, uniforms: &u, terrainParams: terrainParams, pages: frameTerrain.pages, tiles: streamer.tiles)
         // Then the breakers' lips and spray over it.
         ocean.drawLip(shade, uniforms: &u)
-        // Halos round the lit lamps.
-        if lampsLit, frameLamps != nil, let lampGlowPipeline {
+        // Halos round the lit lamps (not the headlamps, which lead the buffer).
+        if lampsLit, frameLamps != nil, !visibleLamps.isEmpty, let lampGlowPipeline {
             shade.setRenderPipelineState(lampGlowPipeline)
             shade.setDepthStencilState(lampGlowDepthState)
             shade.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
             shade.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-            shade.setVertexBuffer(frameLamps ?? noLampBuffer, offset: 0, index: 28)
+            shade.setVertexBuffer(frameLamps ?? noLampBuffer, offset: frameHeadlamps * MemoryLayout<Floodlights.GPULamp>.stride, index: 28)
             shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: visibleLamps.count)
         }
         shade.endEncoding()

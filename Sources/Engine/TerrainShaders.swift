@@ -128,7 +128,9 @@ struct LampData {
     float4 position;    // world position (m), cos of the inner cone
     float4 direction;   // aim (unit), cos of the outer cone
     float4 colour;      // colour at its output (luminance, rgb), intensity (w: irradiance at 1 m on axis)
-    float4 extra;       // how far (m) its shadow rays stop short of it (x: its own housing), its reach (y)
+    float4 extra;       // how far (m) its shadow rays stop short of it (x: its own housing), its reach (y),
+                        // z: 1 for a building's bulb + 2 if it moved this frame + 4 for a headlamp,
+                        // w: its reach grid (lampReaches)
 };
 
 // The light grid: the lamps reaching each kLampTile × kLampTile pixel tile of the view, as a
@@ -495,12 +497,17 @@ float3 lampBeam(LampData L, float3 p, thread float3 &toLamp, thread float &dist)
     dist = sqrt(d2);
     toLamp = l / max(dist, 1e-4);
     // The beam, and a little spill past its edge off the reflector's rim and the glass, so
-    // the ground under the pole isn't cut off black.
+    // the ground under the pole isn't cut off black. A headlamp (extra.z ≥ 4, the walker's
+    // eyes) spills only a faint ring round its beam, nothing to the sides or behind the head.
     float c = dot(-toLamp, L.direction.xyz);
     float cone = smoothstep(L.direction.w, L.position.w, c);
-    cone = max(cone, 0.08 * smoothstep(-0.3, L.direction.w, c));
+    bool head = L.extra.z > 3.5;
+    cone = max(cone, head ? 0.03 * smoothstep(0.3, L.direction.w, c)
+                          : 0.08 * smoothstep(-0.3, L.direction.w, c));
     float window = saturate(1.0 - pow(dist / max(L.extra.y, 1e-3), 4.0));
-    return L.colour.rgb * (L.colour.w * cone * window * window / max(d2, 1.0));
+    // A headlamp dims what is close to it, as adaptive ones do (2 m and nearer held to about
+    // what 2.8 m gets), so a wall or a stair in front of the walker isn't burnt white.
+    return L.colour.rgb * (L.colour.w * cone * window * window / (head ? d2 + 4.0 : max(d2, 1.0)));
 }
 
 // How squarely a surface of normal n faces a lamp: Lambert, or wrapped like the sun's on
