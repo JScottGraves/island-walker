@@ -1,5 +1,6 @@
 /// The lamps at night (Floodlights): `lampTiles` lists the lamps reaching each tile of the
-/// screen, `lampSample` traces a few shadow rays per 2×2 block for a ratio of the light the
+/// screen, `lampSample` looks up the shadow maps of the plants and the ground (HeadlampShadows,
+/// FloodlightShadows) and traces a few shadow rays per 2×2 block for a ratio of the light they and the
 /// buildings let through, `lampDenoise` smooths it over neighbours and frames, and the shading
 /// passes light with every lamp of their tile and their own final normals times that ratio
 /// (TerrainShaders: lampsSeen, lampsOn). `lampGlow` draws a halo round each lamp in the moist air.
@@ -174,6 +175,94 @@ float lampVisibility(constant Uniforms &u, LampData L, SunSurface s, float3 toLa
     return walkerVisibility(walkerBody, walker, s.p + s.n * 0.03, toLamp, max(dist - clearance, 0.02));
 }
 
+// How much of the headlamps' light the plants and the ground let through to the surface, from the
+// headlamps' shadow map (HeadlampShadows): a search finds how far off what stands in the way is,
+// and the width of the shadow's soft edge follows from that and the size of the light, the two eyes
+// taken as one light a hand's breadth across.
+// The floodlight's maps (FloodlightShadows) are looked up the same way.
+struct BeamMap {
+    depth2d<float> map;
+    float depth(sampler s, float2 at) const { return map.sample(s, at, level(0)); }
+    float lit(sampler s, float2 at, float z) const { return map.sample_compare(s, at, z, level(0)); }
+};
+struct BeamMapSlice {
+    depth2d_array<float> map;
+    uint slice;
+    float depth(sampler s, float2 at) const { return map.sample(s, at, slice, level(0)); }
+    float lit(sampler s, float2 at, float z) const { return map.sample_compare(s, at, slice, z, level(0)); }
+};
+
+template <typename Map>
+float beamLight(constant Uniforms &u, constant BeamShadow &b, Map map, SunSurface s, uint2 g) {
+    // An impostor's flat card stands inside its own tree's crown.
+    if (b.origin.w < 0.5 || (s.impostor && b.offsets.z == 0.0)) return 1.0;
+    float near = b.range.x, far = b.range.y, wide = b.axis.w;
+    float3 p = s.p - u.cameraPosition, q = p - b.origin.xyz;
+    float along = dot(q, b.axis.xyz);
+    if (along < near) return 1.0;
+    // Off the surface by a texel or so there: the ground along its normal, leaves towards the lamps.
+    float texel = 2.0 * wide * along / b.range.z;
+    q += s.tree || s.impostor ? normalize(q) * -((s.impostor ? b.offsets.z : b.offsets.y) + 2.0 * texel) : s.n * (0.015 + 1.5 * texel);
+    float3 v = float3(dot(q, b.right.xyz), dot(q, b.up.xyz), dot(q, b.axis.xyz));
+    if (v.z < near) return 1.0;
+    float2 at = v.xy / (v.z * wide);
+    float inside = 1.0 - smoothstep(0.95, 1.0, max(abs(at.x), abs(at.y)));
+    if (inside <= 0.0) return 1.0;
+    // Over the map, 1 / distance is linear on a plane, and so is the depth stored: K − k / distance.
+    // The ground's own plane tells how far off it is under each tap, so a wide search doesn't
+    // take the ground nearer the lamps for something in the way.
+    float K = far / (far - near), k = K * near;
+    float inverse = 1.0 / v.z;
+    float2 slope = float2(0.0);
+    if (!s.tree && !s.impostor) {
+        float3 n = float3(dot(s.n, b.right.xyz), dot(s.n, b.up.xyz), dot(s.n, b.axis.xyz));
+        float c = dot(n, v);
+        if (abs(c) > 1e-3) slope = n.xy * wide / c;
+    }
+    float turn = 6.2831853 * lampRandom(u, g, 5u);
+    float2x2 spin = float2x2(float2(cos(turn), sin(turn)), float2(-sin(turn), cos(turn)));
+    // The light's half size across and up the map, and a texel, in the map's −1…1.
+    float2 light = float2(b.right.w, b.up.w) / wide;
+    float least = 1.5 / b.range.z;
+    float2 search = max(light * max(1.0 / b.offsets.x - inverse, 0.0), 2.0 * least);
+    constexpr sampler point(filter::nearest, address::clamp_to_edge);
+    float found = 0.0, sum = 0.0;
+    for (int i = 0; i < 8; i++) {
+        float2 d = spin * kPoisson[2 * i] * search;
+        float stored = map.depth(point, (at + d) * float2(0.5, -0.5) + 0.5);
+        if (stored < K - k * (inverse + dot(slope, d))) {
+            // How much nearer it is, as 1 / distance: how far apart the light's two sides see it.
+            sum += (K - stored) / k - inverse;
+            found += 1.0;
+        }
+    }
+    if (found == 0.0) return 1.0;
+    float2 blur = max(light * max(sum / found, 0.0), least);
+    constexpr sampler compare(filter::linear, compare_func::less_equal, address::clamp_to_edge);
+    float lit = 0.0;
+    for (int i = 0; i < 8; i++) {
+        float2 d = spin * kPoisson[2 * i + 1] * blur;
+        lit += map.lit(compare, (at + d) * float2(0.5, -0.5) + 0.5, K - k * (inverse + dot(slope, d)));
+    }
+    return mix(1.0, lit / 8.0, inside);
+}
+
+// The same for the floodlight: the plants and the ground from the map on the surface's side of
+// it, then the grass near the camera.
+float floodLight(constant Uniforms &u, constant FloodShadow &f, depth2d_array<float> maps, depth2d<float> grass,
+                 SunSurface s, uint2 g) {
+    float3 d = s.p - u.cameraPosition - f.faces[0].origin.xyz;
+    float3 a = abs(d);
+    uint face = -d.z > max(a.x, a.y) ? 4u : a.x > a.y ? (d.x > 0.0 ? 0u : 2u) : (d.y > 0.0 ? 1u : 3u);
+    float lit = beamLight(u, f.faces[face], BeamMapSlice{ maps, face }, s, g);
+    return lit > 0.0 ? lit * mix(1.0, beamLight(u, f.grass, BeamMap{ grass }, s, g), f.grass.offsets.w) : 0.0;
+}
+
+// A sheet of ground (FloodlightShadows.Ground), relative to the map's lamp.
+vertex float4 beamGroundVertex(uint k [[vertex_id]], constant float4x4 &m [[buffer(0)]], const device packed_float3 *p [[buffer(1)]]) {
+    return m * float4(float3(p[k]), 1.0);
+}
+
 // lampSample's answer packed: the ratio (rgb, as halves), the running mean of how much of the
 // strongest lamp the block sees, 1 − depth, and the strongest lamp's index + 1 (0 for none).
 uint4 lampSampleWord(float3 ratio, float near, int strongest, float visible = 1.0) {
@@ -199,6 +288,11 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
                        constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
                        constant WalkerRays &walker [[buffer(7)]],
                        instance_acceleration_structure walkerBody [[buffer(8)]],
+                       constant BeamShadow &beam [[buffer(9)]],
+                       depth2d<float> beamMap [[texture(3)]],
+                       constant FloodShadow &flood [[buffer(10)]],
+                       depth2d_array<float> floodMaps [[texture(4)]],
+                       depth2d<float> grassMap [[texture(5)]],
                        uint2 gid [[thread_position_in_grid]]) {
     if (any(gid >= uint2(out.get_width(), out.get_height()))) return;
     uint2 size = uint2(depth.get_width(), depth.get_height());
@@ -246,6 +340,8 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
     // many rays however many lamps.
     float3 through = float3(0.0);
     float visible = 1.0;
+    // What the floodlight's maps let through, once looked up: the same for both its heads.
+    float mapped = -1.0;
     // The walker's two eyes, a few centimetres apart and the same colour, count as one lamp: the
     // ray goes to either, picked in proportion to its light, and stands for both.
     int twin = -1;
@@ -276,10 +372,15 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
         float mean = float(as_type<half2>(last.y).y);
         bool same = last.w == tile[1 + strongest] + 1u && u.frame.w > 0.5;
         uint rays = (L.extra.x < 0.1 && (!same || (mean > 0.02 && mean < 0.98))) ? 4u : 1u;
+        // The plants and the ground first, for the headlamps and the floodlight: a lookup, and where they let nothing
+        // through no ray.
+        float clear = lampIsHeadlamp(L) ? beamLight(u, beam, BeamMap{ beamMap }, s, g)
+                    : lampIsMapped(L) ? floodLight(u, flood, floodMaps, grassMap, s, g) : 1.0;
+        if (lampIsMapped(L)) mapped = clear;
         float seen = 0.0;
-        for (uint k = 0; k < rays; k++)
+        for (uint k = 0; k < rays && clear > 0.0; k++)
             seen += lampVisibility(u, L, s, toLamp, dist, g, k, buildings, origin, walker, walkerBody);
-        seen /= float(rays);
+        seen *= clear / float(rays);
         visible = same ? mix(mean, seen, 0.5) : seen;
         through = f * seen;
     }
@@ -303,8 +404,11 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
             float dist;
             LampData L = lamps[tile[1 + picked]];
             float3 f = lampWeight(L, s, toLamp, dist);
-            through += f * (rest / (chance * lum[picked])) *
-                       lampVisibility(u, L, s, toLamp, dist, g, 0u, buildings, origin, walker, walkerBody);
+            float clear = lampIsHeadlamp(L) ? beamLight(u, beam, BeamMap{ beamMap }, s, g)
+                    : !lampIsMapped(L) ? 1.0 : mapped >= 0.0 ? mapped : floodLight(u, flood, floodMaps, grassMap, s, g);
+            if (clear > 0.0)
+                through += f * (clear * rest / (chance * lum[picked])) *
+                           lampVisibility(u, L, s, toLamp, dist, g, 0u, buildings, origin, walker, walkerBody);
         }
     }
     float3 ratio = clamp(through / max(whole, float3(1e-9)), 0.0, 8.0);

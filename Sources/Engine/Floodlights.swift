@@ -66,14 +66,16 @@ public struct Floodlights: Sendable {
         public var colour: SIMD4<Float>     // colour at its output (rgb), intensity
         public var extra: SIMD4<Float>      // shadow rays' clearance (m), reach (m), 1 for a building's bulb
                                             // + 2 if it moved this frame + 4 for a headlamp, 1 + its
-                                            // LampVolumes grid × 32 + bit (0 without)
+                                            // LampVolumes grid × 32 + bit (0 without;
+                                            // -1 if it has shadow maps, FloodlightShadows)
 
-        public init(_ lamp: Lamp, colour: SIMD3<Float>, volume: (grid: Int, bit: Int)? = nil, moving: Bool = false) {
+        public init(_ lamp: Lamp, colour: SIMD3<Float>, volume: (grid: Int, bit: Int)? = nil, moving: Bool = false,
+                    mapped: Bool = false) {
             position = SIMD4(lamp.position, lamp.cosInner)
             direction = SIMD4(lamp.direction, lamp.cosOuter)
             self.colour = SIMD4(colour, lamp.intensity)
             extra = SIMD4(lamp.clearance, lamp.reach, (lamp.indoor ? 1 : 0) + (moving ? 2 : 0) + (lamp.headlamp ? 4 : 0),
-                          volume.map { Float(1 + $0.grid * 32 + $0.bit) } ?? 0)
+                          mapped ? -1 : volume.map { Float(1 + $0.grid * 32 + $0.bit) } ?? 0)
         }
     }
 
@@ -157,10 +159,11 @@ public struct Floodlights: Sendable {
     /// Lamp k as this frame's GPU lamp, `offset` from its place and `moving` if it moved since
     /// the last frame. Off its place its reach grid (made for that place) no longer holds, so
     /// it has none: its shadow rays go everywhere it reaches.
-    public func frameLamp(_ k: Int, colour: SIMD3<Float>, offset: SIMD3<Float>, moving: Bool) -> GPULamp {
+    public func frameLamp(_ k: Int, colour: SIMD3<Float>, offset: SIMD3<Float>, moving: Bool, mapped: Bool = false) -> GPULamp {
         var lamp = lamps[k]
         lamp.position += offset
-        return GPULamp(lamp, colour: colour, volume: offset == .zero ? volumes.slot(k) : nil, moving: moving)
+        return GPULamp(lamp, colour: colour, volume: offset == .zero ? volumes.slot(k) : nil, moving: moving,
+                       mapped: mapped)
     }
 
     /// The test swing (ISLAND_SWING_LAMP=k): a pendulum 0.3 m to either side, 2 s a swing,

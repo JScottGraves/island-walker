@@ -575,6 +575,72 @@ kernel void floraCasters(constant Uniforms &u [[buffer(0)]],
     }
 }
 
+// ---- The headlamps' casters (HeadlampShadows) ----
+
+// Whether a ball of `radius` round a camera-relative centre may cast in the map.
+bool beamHolds(constant BeamShadow &b, float3 centre, float radius) {
+    float3 q = centre - b.origin.xyz;
+    float3 v = float3(dot(q, b.right.xyz), dot(q, b.up.xyz), dot(q, b.axis.xyz));
+    float edge = radius * sqrt(1.0 + b.axis.w * b.axis.w);
+    return v.z > -radius && v.z < b.range.y + radius && all(abs(v.xy) < b.axis.w * v.z + edge);
+}
+
+struct FloraBeamParams {
+    float4 origins;         // first canopy cell (xy), first shrub cell (zw)
+    float4 extent;          // canopy cells per side, shrub cells per side, how far from the camera (m)
+};
+
+// As floraCasters, for the one map: every plant standing in the beams, meshes only, by their
+// distance from the lamps.
+kernel void floraBeamCasters(constant Uniforms &u [[buffer(0)]],
+                             constant FloraParams &f [[buffer(1)]],
+                             constant TerrainParams &t [[buffer(2)]],
+                             constant DetailParams &d [[buffer(3)]],
+                             const device int *pages [[buffer(4)]],
+                             device atomic_uint *counts [[buffer(5)]],
+                             device FloraInstance *instances [[buffer(6)]],
+                             constant uint &layer [[buffer(7)]],
+                             constant FloraBeamParams &s [[buffer(8)]],
+                             constant BeamShadow &beam [[buffer(9)]],
+                             const device uchar *structures [[buffer(20)]],
+                             texture2d_array<ushort, access::read> tiles [[texture(0)]],
+                             texture2d_array<float, access::read> detail [[texture(1)]],
+                             texture2d<float> biome0 [[texture(2)]],
+                             texture2d<float> biome1 [[texture(3)]],
+                             texture2d<float> biome2 [[texture(4)]],
+                             texture2d<float> rockMap [[texture(7)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    bool canopy = layer == 0;
+    int side = int(canopy ? s.extent.x : s.extent.y);
+    if (int(gid.x) >= side || int(gid.y) >= side) return;
+    int2 cell = int2(canopy ? s.origins.xy : s.origins.zw) + int2(gid);
+    FloraInstance inst;
+    int plant, variant;
+    float2 rockTest;
+    if (!floraCandidate(u, f, t, d, pages, tiles, detail, biome0, biome1, biome2, rockMap, structures, canopy, cell,
+                        s.extent.z, inst, plant, variant, rockTest)) return;
+    if (plant >= kFloraFirstMat) return;
+    float3 centre = float3(inst.position) + float3(0.0, 0.0, 0.55 * inst.height) - u.cameraPosition;
+    if (!beamHolds(beam, centre, 0.65 * inst.height + 1.0)) return;
+    if (rockTest.y >= 0.0 && !floraRockTakes(t, pages, tiles, rockMap, inst.position.xy, rockTest.x, rockTest.y, canopy)) return;
+    int fine, coarse;
+    float p = floraCasterLods(length(centre.xy - beam.origin.xy), 0, fine, coarse);
+    fine = min(fine, 1);
+    coarse = min(coarse, 1);
+    bool fading = fine != coarse && p > 0.0 && p < 1.0;
+    float share = clamp(p, 1e-3, 1.0 - 1e-3);
+    int bucket = (plant * kFloraVariants + variant) * kFloraLods;
+    uint capacity = uint(f.counts.z);
+    if (fine == coarse || p < 1.0) {
+        inst.fade = fading ? -share : 0.0;
+        floraAppend(counts, instances, capacity, bucket + fine, inst);
+    }
+    if (fine != coarse && p > 0.0) {
+        inst.fade = fading ? share : 0.0;
+        floraAppend(counts, instances, capacity, bucket + coarse, inst);
+    }
+}
+
 // One thread per caster bucket: its count and mesh into the indirect arguments.
 kernel void floraCasterArguments(constant FloraParams &f [[buffer(1)]],
                                  const device uint *counts [[buffer(5)]],
