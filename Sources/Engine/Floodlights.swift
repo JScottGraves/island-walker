@@ -5,8 +5,8 @@ import IslandCore
 /// The island's floodlights (docs/models.md §lamps): the spot lights of every structure whose
 /// Blender model has them, in world space, switched on by a photocell at dusk. The renderer
 /// lights the surfaces near them, every lamp in view at once: a light grid lists each screen
-/// tile's lamps, one shadow ray a pixel (at a quarter rate) to a lamp picked in proportion to
-/// its light gives the share that gets through, denoised over space and time
+/// tile's lamps, shadow rays from one pixel of each 2×2 block (to the strongest lamp there and
+/// one other picked in proportion to its light) give the share that gets through, denoised over space and time
 /// (FloodlightShaders: lampTiles, lampSample, lampDenoise), and the shading sums the tile's
 /// lamps times that share (`lampsSeen`/`lampsOn` in TerrainShaders). It also makes their glass
 /// glow and draws a halo round each.
@@ -77,8 +77,18 @@ public struct Floodlights: Sendable {
         }
     }
 
-    /// The most lamps handed to the GPU in a frame (`visible`), the nearest.
+    /// The most lamps handed to the GPU in a frame (`visible`), the nearest: a multiple of 32.
     public static let maxVisibleLamps = 256
+    /// The light grid (lampTiles): a tile's side in pixels (its 8 × 8 threads take a pixel of
+    /// every 2 × 2), and the most lamps it lists (one less than a power of two: the shaders mask
+    /// the count out of its first word). The shaders take these three from here.
+    static let tilePixels = 16
+    static let tileLamps = 15
+    /// The tiles across and down a picture, and the bytes their lists take.
+    static func tiles(width: Int, height: Int) -> (across: Int, down: Int, bytes: Int) {
+        let across = (width + tilePixels - 1) / tilePixels, down = (height + tilePixels - 1) / tilePixels
+        return (across, down, across * down * (tileLamps + 1) * MemoryLayout<UInt32>.stride)
+    }
 
     /// The lamps whose light can reach something in view, nearest `eye` first, at most
     /// `maxVisibleLamps`: those whose reach (a sphere round each) isn't wholly outside one of the
@@ -136,7 +146,10 @@ public struct Floodlights: Sendable {
         var out = lamps
         for (k, o) in offsets where out.indices.contains(k) {
             out[k].position += o
-            out[k].local += o
+            // `local` is along its building's own axes: +u along its axis, +v to the right.
+            guard let i = out[k].interior else { continue }
+            let a = interiors[i].structure.axis, x = Double(o.x), y = Double(o.y)
+            out[k].local += SIMD3(Float(x * a.x + y * a.y), Float(x * a.y - y * a.x), o.z)
         }
         return out
     }

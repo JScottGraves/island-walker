@@ -45,6 +45,19 @@ final class HeadlampTests: XCTestCase {
         }
     }
 
+    /// The sun's rays and the trees' shadow maps are skipped only once it gives no light at all.
+    func testTheSunIsDownOnlyWhenItGivesNoLight() {
+        for hour in stride(from: 0.0, to: 24, by: 0.25) {
+            let light = SunPath.light(hour: hour)
+            if TerrainRenderer.sunIsDown(light) {
+                XCTAssertEqual(Swift.max(light.sun.r, light.sun.g, light.sun.b), 0, accuracy: 1e-6, "\(hour) h")
+            }
+        }
+        XCTAssertTrue(TerrainRenderer.sunIsDown(SunPath.light(hour: 21)))
+        XCTAssertFalse(TerrainRenderer.sunIsDown(SunPath.light(hour: 17.5)))
+        XCTAssertFalse(TerrainRenderer.sunIsDown(SunPath.light(hour: 12)))
+    }
+
     func testLampsFollowTheHeadPart() throws {
         let k = try XCTUnwrap(Headlamps.headPart)
         var parts = [simd_double4x4](repeating: matrix_identity_double4x4, count: WalkerBodyRenderer.partCount)

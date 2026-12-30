@@ -1077,7 +1077,7 @@ public final class TerrainRenderer {
         if let counts = flora?.lastCounts() {
             stats.floraInstances = counts.instances
             stats.floraTriangles = counts.triangles
-            stats.shadowCasters = flora?.casterCounts() ?? []
+            stats.shadowCasters = treeShadowsDrawn ? flora?.casterCounts() ?? [] : []
             stats.coverBlades = groundCover?.lastDrawn ?? (0, 0)
             stats.coverClusters = groundCover?.lastClusters ?? 0
         }
@@ -1272,8 +1272,7 @@ public final class TerrainRenderer {
             half.storageMode = .private
             lampRaw = device.makeTexture(descriptor: half)
             lampHistory = (0..<2).compactMap { _ in device.makeTexture(descriptor: d) }
-            let tiles = ((width + 15) / 16) * ((height + 15) / 16)
-            lampTiles = device.makeBuffer(length: tiles * 16 * 4, options: .storageModePrivate)
+            lampTiles = device.makeBuffer(length: Floodlights.tiles(width: width, height: height).bytes, options: .storageModePrivate)
             if lamp == nil || lampRaw == nil || lampHistory.count < 2 || lampTiles == nil { return nil }
         }
         if sunShadowPipeline != nil {
@@ -1445,6 +1444,12 @@ public final class TerrainRenderer {
     /// The sun shadow texture already written while the sun was down (nil by day): the sun
     /// rays are skipped while it stays down.
     weak var darkSunTexture: MTLTexture?
+    /// Whether the trees' shadow maps were drawn this frame (not while the sun stays down).
+    var treeShadowsDrawn = false
+    /// Whether the sun is below the horizon and gives no light at all.
+    static func sunIsDown(_ light: SunLight) -> Bool {
+        light.direction.z < -0.03 && Swift.max(light.sun.r, light.sun.g, light.sun.b) < 1e-6
+    }
 
     /// Whether the walker's eyes light the way at night (Headlamps); `lampsOff` darkens them too.
     public var headlamps = true
@@ -1650,9 +1655,18 @@ public final class TerrainRenderer {
                             groundHeight: groundHeight(x: eye.x, y: eye.y), terrainParams: terrainParams, detail: detail,
                             pages: frameTerrain.pages, tiles: streamer.tiles, weights: groundWeights, canopyCover: canopyCover,
                             flora: flora, forward: forward)
-        flora?.renderShadows(cmd, uniforms: &u, eye: eye, forward: forward, sun: SIMD3(d.x, d.y, d.z),
-                             aspect: Double(aspect), terrainParams: terrainParams, detail: detail,
-                             pages: frameTerrain.pages, tiles: streamer.tiles)
+        // Once the sun is down and gives no light, one frame leaves its shadow texture dark and
+        // later frames skip its rays, and the trees' shadow maps only they read: whatever it
+        // holds is multiplied by no sunlight (the time back pays for the lamps' shadow rays).
+        let sunDown = TerrainRenderer.sunIsDown(light)
+        let sunAlreadyDark = sunDown && targets.sun != nil && darkSunTexture === targets.sun
+        darkSunTexture = sunDown ? targets.sun : nil
+        treeShadowsDrawn = !sunAlreadyDark
+        if treeShadowsDrawn {
+            flora?.renderShadows(cmd, uniforms: &u, eye: eye, forward: forward, sun: SIMD3(d.x, d.y, d.z),
+                                 aspect: Double(aspect), terrainParams: terrainParams, detail: detail,
+                                 pages: frameTerrain.pages, tiles: streamer.tiles)
+        }
         // The sea's waves for this moment, its nodes and the sky it reflects.
         ocean.update(cmd, uniforms: &u, eye: eye, viewProjection: outdoorView, time: clock, skyView: skyView, cloudMap: cloudMap,
                      cirrusNoise: cirrusNoise, cirrusSun: cirrusSun)
@@ -1732,12 +1746,7 @@ public final class TerrainRenderer {
         compute.endEncoding()
 
         // 3. Sun rays from every terrain pixel (after the cloud shadow map, which skips them
-        // under thick cloud). At night, once the sun is down and gives no light, one frame
-        // leaves its shadow texture dark and later frames skip the pass: whatever it holds is
-        // multiplied by no sunlight (the time back pays for the headlamps' shadow rays).
-        let sunDown = light.direction.z < -0.03 && Swift.max(light.sun.r, light.sun.g, light.sun.b) < 1e-6
-        let sunAlreadyDark = sunDown && targets.sun != nil && darkSunTexture === targets.sun
-        darkSunTexture = sunDown ? targets.sun : nil
+        // under thick cloud); at night not at all (sunAlreadyDark).
         if !sunAlreadyDark, let sunShadowPipeline, let nearSunPipeline, let terrainAccel, let surface = targets.surface,
            let sun = targets.sun, let nearSun = targets.nearSun, let rays = raysCmd.makeComputeCommandEncoder() {
             rays.label = "sun rays"
@@ -1777,7 +1786,7 @@ public final class TerrainRenderer {
             rays.endEncoding()
         }
 
-        // The lamps' shadows at night: the light grid, a couple of shadow rays per pixel, and
+        // The lamps' shadows at night: the light grid, a few shadow rays per 2×2 block, and
         // their denoising.
         let lampsLit = u.lampLight.w > 0.5
         if lampsLit, let lampLightPipeline, let lampTilesPipeline, let lampDenoisePipeline, let frameLamps,
@@ -1791,7 +1800,8 @@ public final class TerrainRenderer {
             enc.setBuffer(lampVolumeHeaders, offset: 0, index: 3)
             enc.setBuffer(lampVolumeCells, offset: 0, index: 6)
             enc.setTextures([surface, targets.depth], range: 0..<2)
-            enc.dispatchThreadgroups(MTLSize(width: (width + 15) / 16, height: (height + 15) / 16, depth: 1),
+            let grid = Floodlights.tiles(width: width, height: height)
+            enc.dispatchThreadgroups(MTLSize(width: grid.across, height: grid.down, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
             enc.setComputePipelineState(lampLightPipeline)
             enc.setTextures([surface, targets.depth, raw], range: 0..<3)

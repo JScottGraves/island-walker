@@ -18,7 +18,9 @@ final class LampMotionTests: XCTestCase {
         let posed = Self.lights.posed([2: SIMD3(0.3, 0, -0.1)])
         XCTAssertEqual(posed.count, lamps.count)
         XCTAssertEqual(posed[2].position, lamps[2].position + SIMD3(0.3, 0, -0.1))
-        XCTAssertEqual(posed[2].local, lamps[2].local + SIMD3(0.3, 0, -0.1), "its place in its building too")
+        // Heading 0 puts the tower's u along world y and v along x.
+        XCTAssertEqual(simd_distance(posed[2].local, lamps[2].local + SIMD3(0, 0.3, -0.1)), 0, accuracy: 1e-6,
+                       "its place in its building too, along the building's own axes")
         for k in lamps.indices where k != 2 { XCTAssertEqual(posed[k], lamps[k]) }
         XCTAssertEqual(Self.lights.posed([:]), lamps)
     }
