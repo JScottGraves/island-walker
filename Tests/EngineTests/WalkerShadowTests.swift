@@ -192,7 +192,8 @@ final class WalkerShadowTests: XCTestCase {
         return out
     }
 
-    /// Whether the ray from p towards d passes through the drawn mesh's triangles.
+    /// Whether the ray from p towards d passes through the drawn mesh's triangles: the plain
+    /// reference SunRays is checked against (it is too slow to run cell by cell for the tests).
     static func hitsMesh(_ triangles: [SIMD3<Double>], _ p: SIMD3<Double>, _ d: SIMD3<Double>) -> Bool {
         var k = 0
         while k + 2 < triangles.count {
@@ -213,6 +214,28 @@ final class WalkerShadowTests: XCTestCase {
         return false
     }
 
+    /// SunRays (the fast reference the shadow tests use) finds in shadow exactly the cells the
+    /// brute-force hitsMesh does, for every pose and several suns.
+    func testSunRaysAgreeWithBruteForce() throws {
+        let side = 32, cell = 0.09
+        for (name, pose) in try Self.poses(heading: 0.4) {
+            let world = Self.posedMesh(pose)
+            for (azimuth, elevation) in [(100.0, 20.0), (250.0, 25.0), (180.0, 60.0), (30.0, 89.0)] {
+                let d = Self.sun(azimuth: azimuth, elevation: elevation)
+                let fast = SunRays(world, toward: d).grid(side: side, cell: cell)
+                var shaded = 0
+                for j in 0..<side {
+                    for i in 0..<side {
+                        let slow = Self.hitsMesh(world, Self.cellPoint(i, j, side: side, cell: cell), d)
+                        if slow { shaded += 1 }
+                        XCTAssertEqual(fast[j * side + i], slow, "\(name) sun \(azimuth)/\(elevation) cell \(i),\(j)")
+                    }
+                }
+                XCTAssertGreaterThan(shaded, 10, "\(name) sun \(azimuth)/\(elevation): no shadow to compare")
+            }
+        }
+    }
+
     /// The ground in shadow is the ground whose sun ray meets the drawn triangles, cell for
     /// cell: only cells whose ray grazes a triangle's edge may differ.
     func testShadowIsTheDrawnBodys() throws {
@@ -225,10 +248,11 @@ final class WalkerShadowTests: XCTestCase {
             for (azimuth, elevation) in [(100.0, 20.0), (250.0, 25.0), (180.0, 60.0)] {
                 let d = Self.sun(azimuth: azimuth, elevation: elevation)
                 let gpu = try probe.run(pose, sun: d, side: side, cell: cell)
+                let mesh = SunRays(world, toward: d).grid(side: side, cell: cell)
                 var differ = 0, shaded = 0
                 for j in 0..<side {
                     for i in 0..<side {
-                        let expected = Self.hitsMesh(world, Self.cellPoint(i, j, side: side, cell: cell), d)
+                        let expected = mesh[j * side + i]
                         let got = gpu[j * side + i] < 0.5
                         if expected || got { shaded += 1 }
                         if expected != got { differ += 1 }
@@ -258,15 +282,17 @@ final class WalkerShadowTests: XCTestCase {
             let all = parts.flatMap { $0 }
             let d = Self.sun(azimuth: 180, elevation: 35)
             let gpu = try probe.run(pose, sun: d, side: side, cell: cell)
+            let legShadow = SunRays(legTriangles, toward: d).grid(side: side, cell: cell)
+            let bodyShadow = SunRays(all, toward: d).grid(side: side, cell: cell)
             for j in 0..<side {
-                let row = (0..<side).map { Self.hitsMesh(legTriangles, Self.cellPoint($0, j, side: side, cell: cell), d) }
+                let row = Array(legShadow[(j * side)..<((j + 1) * side)])
                 for i in 0..<side where !row[i] {
                     // Lit between two leg shadows within 30 cm either side, and nothing else
                     // of the body shading it.
                     let reach = Int(0.3 / cell)
                     let left = (max(0, i - reach)..<i).contains { row[$0] }
                     let right = ((i + 1)..<min(side, i + reach + 1)).contains { row[$0] }
-                    guard left, right, !Self.hitsMesh(all, Self.cellPoint(i, j, side: side, cell: cell), d) else { continue }
+                    guard left, right, !bodyShadow[j * side + i] else { continue }
                     gaps += 1
                     if gpu[j * side + i] > 0.5 { lit += 1 }
                 }
@@ -292,12 +318,14 @@ final class WalkerShadowTests: XCTestCase {
             for (azimuth, elevation) in [(90.0, 45.0), (270.0, 45.0), (180.0, 70.0)] {
                 let d = Self.sun(azimuth: azimuth, elevation: elevation)
                 let gpu = try probe.run(pose, sun: d, side: side, cell: cell)
+                let fingerShadow = SunRays(fingers, toward: d).grid(side: side, cell: cell)
+                let restShadow = SunRays(rest, toward: d).grid(side: side, cell: cell)
                 for j in 0..<side {
                     for i in 0..<side {
-                        let p = Self.cellPoint(i, j, side: side, cell: cell)
-                        guard Self.hitsMesh(fingers, p, d), !Self.hitsMesh(rest, p, d) else { continue }
+                        let k = j * side + i
+                        guard fingerShadow[k], !restShadow[k] else { continue }
                         fingerOnly += 1
-                        if gpu[j * side + i] < 0.5 { dark += 1 }
+                        if gpu[k] < 0.5 { dark += 1 }
                     }
                 }
             }
