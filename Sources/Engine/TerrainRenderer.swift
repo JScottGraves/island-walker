@@ -258,7 +258,7 @@ public final class TerrainRenderer {
     /// The light baked inside the buildings (bound for them and the walker's body).
     let indoorVolumes: IndoorLightVolumes
     /// The buildings' indoor light, for the eye's adaptation (EyeAdaptation).
-    public var indoorLights: IndoorLights { buildings?.indoor ?? IndoorLights() }
+    public var indoorLights: IndoorLights { indoorVolumes.lights }
     /// How much brighter than the time of day's exposure to draw (the eye adapted to the
     /// dark indoors: EyeAdaptation.gain); the night's cap still holds.
     public var eyeGain: Double = 1
@@ -268,7 +268,7 @@ public final class TerrainRenderer {
     /// once without (a still frame, a jump). Sets `eyeGain`.
     public func adaptEye(at eye: SIMD3<Double>, forward: SIMD3<Float>, dt: Double?) {
         let f = SIMD3<Double>(Double(forward.x), Double(forward.y), Double(forward.z))
-        let light = buildings?.indoor.eye(at: eye, looking: f) ?? 1
+        let light = indoorVolumes.lights.eye(at: eye, looking: f)
         if let dt { adaptation.update(light: light, dt: dt) } else { adaptation.settle(light: light) }
         eyeGain = adaptation.gain
     }
@@ -572,7 +572,7 @@ public final class TerrainRenderer {
         buildings = try BuildingRenderer(device: device, queue: queue, library: library, constants: constants,
                                          colorFormat: shadeFormat, depthFormat: depthFormat,
                                          rayTraced: shadows == .rayTraced, structures: structures)
-        indoorVolumes = try IndoorLightVolumes(device: device, lights: buildings?.indoor ?? IndoorLights())
+        indoorVolumes = try buildings?.indoorVolumes ?? IndoorLightVolumes(device: device, lights: IndoorLights())
         walkerBody = try WalkerBodyRenderer(device: device, queue: queue, library: library, constants: constants, colorFormat: shadeFormat,
                                             depthFormat: depthFormat, rayTraced: shadows == .rayTraced, motion: temporal)
         walkerShadows = shadows == .rayTraced ? try WalkerShadowCaster(device: device, queue: queue, library: library) : nil
@@ -1463,6 +1463,17 @@ public final class TerrainRenderer {
     /// How far (m) lamps are moved from their places this frame, by lamp index, and last frame.
     public var lampOffsets: [Int: SIMD3<Float>] = [:]
     var lastLampOffsets: [Int: SIMD3<Float>] = [:]
+    /// This frame's offsets of the buildings' bulbs, by their order among them (IndoorRelight).
+    private func bulbOffsets() -> [Int: SIMD3<Float>] {
+        guard !lastLampOffsets.isEmpty, floodlights.lamps.count(where: \.indoor) == indoorVolumes.lights.placed.reduce(0, { $0 + $1.light.lamps.count })
+        else { return [:] }
+        var out: [Int: SIMD3<Float>] = [:]
+        for (n, k) in floodlights.lamps.indices.filter({ floodlights.lamps[$0].indoor }).enumerated() { out[n] = lastLampOffsets[k] }
+        return out
+    }
+    private var lastRelightClock = 0.0
+    /// ISLAND_SWING_DOOR=k swings door k open and shut, 6 s a swing, to test the light that follows it.
+    static let swingDoor = ProcessInfo.processInfo.environment["ISLAND_SWING_DOOR"].flatMap(Int.init)
     /// ISLAND_SWING_LAMP=k swings lamp k (Floodlights.swing), to test moving lamps.
     static let swingLamp = ProcessInfo.processInfo.environment["ISLAND_SWING_LAMP"].flatMap(Int.init)
     /// The lamps in this frame's lamp buffer (indices into floodlights.lamps), and the buffer.
@@ -1634,7 +1645,14 @@ public final class TerrainRenderer {
                                                             lens: headlampsLit ? Headlamps.lensRadiance : 0) }
         if walkerPose == nil { walkerBody.matrices.previous = nil }
         walkerShadows?.update(cmd, pose: walkerPose)
-        if let doorAngles { buildings?.updateDoors(cmd, angles: doorAngles) }
+        var doors = doorAngles
+        if let k = Self.swingDoor, let count = buildings?.doorAngles.count, k < count {
+            doors = doors ?? buildings?.doorAngles
+            doors?[k] = Float(0.7 - 0.7 * cos(clock))
+        }
+        if let doors { buildings?.updateDoors(cmd, angles: doors) }
+        buildings?.relightIndoors(cmd, lampOffsets: bulbOffsets(), dt: abs(clock - lastRelightClock), settle: synchronousStreaming)
+        lastRelightClock = clock
         u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
         // The buildings' rooms in sight; from inside one the outdoors is culled to the part of the

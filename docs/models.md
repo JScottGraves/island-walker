@@ -87,10 +87,14 @@ loads (IndoorLight: probes every ~0.35 m in and around it, how much sky and boun
 windows and doors let in). Rooms are lit by what their openings let in, so give a room a window
 or a doorway if it should not be dark; walls should be closed solids (a probe inside one is
 found by seeing the backs of its faces). Each probe also knows how far it sees along the axes,
-so one behind a partition, however thin, lends no light to this side of it. `ISLAND_INDOOR=off` lights them as outdoors, to compare.
-Such a building's spot lights (LAMP_) don't join the island's few floodlights: their light,
-straight and bounced, is baked into the same probes (any number of them; the walker casts no
-shadow from them), switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
+so one behind a partition, however thin, lends no light to this side of it. With ray tracing the
+GPU works it out (IndoorRelight, ~50 ms a building at load), and again whenever a door swings or a
+bulb moves: a round takes about 15 frames at about 1 ms each, tracing only the rays that pass the
+door, then the light fades over; nothing moving costs nothing. Without ray tracing the CPU bakes it
+once, the doorways open. `ISLAND_INDOOR=off` lights them as outdoors, to compare.
+Such a building's spot lights (LAMP_) don't join the island's few floodlights: their bounced
+light goes into the same probes (any number of them), their own is traced like the floodlights',
+switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
 the structure's "lamp" and "lampIntensity" properties say otherwise.
 
 **Kit surfaces.** A material named surface_<layer> (outside, plaster, peeling, concrete, rust,
@@ -115,8 +119,9 @@ origin on the hinge line (vertical), modelled shut (`kit.door` makes one). Custo
 (±90 if missing), and "open", where it stands when the island loads. The walker pushes a door
 by walking into it (Walker's Doors), and it stays where it was left; at its stop it is a wall.
 The renderer turns its vertices on the GPU and refits the sun rays' structure when it moves.
-The indoor light is baked without the doors (doorways open), so a shut door blocks the sun
-through it but doesn't darken the room's sky light. Keep the swing clear of walls and
+The indoor light follows too: a shut door keeps the next room's bounced light and daylight out (its
+few-centimetre gaps are sealed for the bounced light, which has too few rays for them; the lamps'
+own traced light still shows through). `ISLAND_SWING_DOOR=k` swings the k-th door, to look at it. Keep the swing clear of walls and
 furniture (`DoorsTests` checks the tower's).
 
 **Rooms.** `ROOM_name` boxes (`ROOM_name.001`, … join them into one room) and `PORTAL_…` boxes,

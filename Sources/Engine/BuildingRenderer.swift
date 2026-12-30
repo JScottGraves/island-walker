@@ -51,6 +51,9 @@ final class BuildingRenderer {
         var hinge: SIMD2<Double>
         var vertices: Range<Int>
         var open: Float
+        /// Its structure's id, and where it may swing to in that structure's frame.
+        var structure: String
+        var sweep: RoomPlan.Box
     }
 
     let vertices: MTLBuffer
@@ -69,8 +72,6 @@ final class BuildingRenderer {
     let maskedPrepassPipeline: MTLRenderPipelineState?
     let shadePipeline: MTLRenderPipelineState
     let shadeDepthState: MTLDepthStencilState
-    /// The light baked inside the buildings with an inside (IndoorLight).
-    let indoor: IndoorLights
     /// Their triangles for the sun rays (nil without ray tracing), relative to `accelOrigin`
     /// so the small parts keep their shape (floats this far from the domain's corner keep
     /// only ~4 mm).
@@ -78,6 +79,14 @@ final class BuildingRenderer {
     let accelOrigin: SIMD3<Float>
     /// The triangles' positions relative to accelOrigin, packed (the acceleration structure's).
     private let accelVertices: MTLBuffer?
+    /// Their indoor light on the GPU: with ray tracing kept up with the doors and lamps
+    /// (`relightIndoors`), without it as baked with the doorways open.
+    private(set) var indoorVolumes: IndoorLightVolumes!
+    /// What the indoor light's rays are traced against.
+    private var indoorRays: IndoorRelight.Rays? {
+        guard let accel, let accelVertices, let accelIndices else { return nil }
+        return IndoorRelight.Rays(accel: accel, origin: accelOrigin, positions: accelVertices, vertices: vertices, indices: accelIndices)
+    }
     /// The traced triangles' indices (Mesh.tracedIndices).
     private let accelIndices: MTLBuffer?
     /// The hinged doors: where each vertex stands shut and goes (Mesh.doorRest, doorTargets),
@@ -88,12 +97,13 @@ final class BuildingRenderer {
     private let doorTargets: MTLBuffer?
     private let doorCount: Int
     private let posePipeline: MTLComputePipelineState?
-    private var doorAngles: [Float]
+    private(set) var doorAngles: [Float]
     private let accelDescriptor: MTLPrimitiveAccelerationStructureDescriptor?
     private let refitScratch: MTLBuffer?
 
     /// World-space triangles of every building among `structures`, or nil when there are none.
-    static func mesh(_ structures: [Structure]) -> Mesh? {
+    /// Without `bakeIndoor` the indoor light's probes are only placed (IndoorRelight lights them).
+    static func mesh(_ structures: [Structure], bakeIndoor: Bool = true) -> Mesh? {
         var vertices: [Vertex] = [], indices: [UInt32] = [], masked: [UInt32] = [], traced: [UInt32] = []
         var culling = BuildingCulling()
         var library = ModelTextures.Library()
@@ -131,7 +141,7 @@ final class BuildingRenderer {
             for d in models.last.flatMap({ $0.structure.id == s.id ? $0.model.doors : nil }) ?? [] {
                 let h = s.world(u: d.hinge.x, v: d.hinge.y)
                 doors.append(Door(hinge: SIMD2(h.x, h.y), vertices: (Int(base) + d.vertices.lowerBound)..<(Int(base) + d.vertices.upperBound),
-                                  open: Float(d.open)))
+                                  open: Float(d.open), structure: s.id, sweep: BuildingCulling.sweep(of: d, m)))
             }
             for v in m.vertices {
                 let u = Double(v.position.x), w = Double(v.position.y)
@@ -213,7 +223,8 @@ final class BuildingRenderer {
         return vertices.isEmpty ? nil : Mesh(vertices: vertices, indices: indices + masked, textures: library,
                                              maskedFrom: indices.count, tracedIndices: traced,
                                              // ISLAND_INDOOR=off: outdoor light indoors (to compare).
-                                             indoor: ProcessInfo.processInfo.environment["ISLAND_INDOOR"] == "off" ? IndoorLights() : IndoorLights(models),
+                                             indoor: ProcessInfo.processInfo.environment["ISLAND_INDOOR"] == "off" ? IndoorLights()
+                                                 : IndoorLights(models, baked: bakeIndoor),
                                              doors: doors, doorRest: rest, doorTargets: targets, culling: culling)
     }
 
@@ -230,7 +241,7 @@ final class BuildingRenderer {
 
     init?(device: MTLDevice, queue: MTLCommandQueue, library: MTLLibrary, constants: MTLFunctionConstantValues,
           colorFormat: MTLPixelFormat, depthFormat: MTLPixelFormat, rayTraced: Bool, structures: [Structure]) throws {
-        guard let mesh = Self.mesh(structures) else { return nil }
+        guard let mesh = Self.mesh(structures, bakeIndoor: !rayTraced) else { return nil }
         guard let vb = device.makeBuffer(bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<Vertex>.stride,
                                          options: .storageModeShared),
               let ib = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * 4, options: .storageModeShared)
@@ -242,7 +253,6 @@ final class BuildingRenderer {
         maskedFrom = mesh.maskedFrom
         culling = mesh.culling
         visible = mesh.culling.everything
-        indoor = mesh.indoor
         doors = mesh.doors
         doorAngles = mesh.doors.map(\.open)
         doorCount = mesh.doorTargets.count
@@ -340,6 +350,17 @@ final class BuildingRenderer {
             accelDescriptor = nil
             refitScratch = nil
         }
+        indoorVolumes = try indoorRays.map { rays in
+            try IndoorLightVolumes(relight: IndoorRelight(device: device, queue: queue, mesh: mesh, rays: rays))
+        } ?? IndoorLightVolumes(device: device, lights: mesh.indoor)
+    }
+
+    /// The indoor light's share of this frame: follows the doors as they stand and the lamps, moved
+    /// by `lampOffsets` (world m, by their order among the buildings' bulbs), over the next frames;
+    /// at once with `settle`.
+    func relightIndoors(_ cmd: MTLCommandBuffer, lampOffsets: [Int: SIMD3<Float>], dt: Double, settle: Bool) {
+        guard let relight = indoorVolumes.relight, let rays = indoorRays else { return }
+        relight.update(cmd, rays: rays, doors: doorAngles, lampOffsets: lampOffsets, dt: dt, settle: settle)
     }
 
     var triangleCount: Int { indexCount / 3 }
