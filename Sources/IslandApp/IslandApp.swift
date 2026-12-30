@@ -286,7 +286,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
             renderer?.maxDrawnPixels = Snapshots.pixelBudget(default: TerrainRenderer.defaultPixelBudget)
             if Snapshots.option("--parallax") == "off" { renderer?.parallax.x = 0 }
             if Snapshots.option("--bark-parallax") == "off" { renderer?.barkParallax.x = 0 }
-            if let renderer { Snapshots.configureLamps(renderer) }
+            if let renderer { Snapshots.configure(renderer) }
         } catch {
             print("renderer failed: \(error)")
             return

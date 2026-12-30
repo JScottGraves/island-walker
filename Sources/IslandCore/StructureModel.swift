@@ -29,6 +29,8 @@ import simd
 ///    its origin on the hinge line, modelled shut. Custom properties (glTF extras) "swing"
 ///    [from, to] give how far it turns each way (degrees, counter-clockwise seen from above
 ///    in Blender; ±90 if not given) and "open" where it stands when the island loads.
+///  * Boxes named ROOM_... and PORTAL_... are a building's rooms and the openings between them
+///    (`plan`, RoomPlan): never drawn, they say what can be seen from where.
 public struct StructureModel: Sendable {
     public var mesh: BuildingMesh
     /// The colliders: boxes in the structure's (u, v, up) frame. The walker stands on a low
@@ -97,6 +99,8 @@ public struct StructureModel: Sendable {
     public var lamps: [Lamp] = []
     /// The hinged doors (DOOR_ nodes), in the order read.
     public var doors: [Door] = []
+    /// The building's rooms and openings (ROOM_ and PORTAL_ nodes); nil without rooms.
+    public var plan: RoomPlan?
     /// Vertices under SUN_ nodes, and where each such node's origin stands (u, v).
     var sunParts: [(vertices: Range<Int>, pivot: SIMD2<Double>)] = []
     /// Every drawn node with a mesh, in the order read: its vertices, its origin (the joint a
@@ -499,6 +503,7 @@ public struct StructureModel: Sendable {
         var stack: [(Int, simd_double4x4, SIMD2<Double>?, String?)] = (doc.scenes?[safe: doc.scene ?? 0]?.nodes ?? [])
             .map { ($0, matrix_identity_double4x4, nil, nil) }
         var visited = Set<Int>()
+        var rooms: [(name: String, boxes: [RoomPlan.Box])] = [], portals: [(name: String, box: RoomPlan.Box)] = []
         while let (n, parent, sunPivot, parentName) = stack.popLast() {
             guard let node = doc.nodes?[safe: n], visited.insert(n).inserted else { continue }
             let transform = parent * node.transform
@@ -528,6 +533,25 @@ public struct StructureModel: Sendable {
                                    pivot: Self.toStructure(SIMD3(o.x, o.y, o.z)), parent: parentName))
             }
             guard let meshIndex = node.mesh, let gmesh = doc.meshes?[safe: meshIndex] else { continue }
+            if let name = node.name, name.hasPrefix("ROOM_") || name.hasPrefix("PORTAL_") {
+                var points: [SIMD3<Double>] = []
+                for prim in gmesh.primitives {
+                    guard let pi = prim.attributes["POSITION"] else { throw LoadError.malformed("primitive without positions") }
+                    points += try vec3s(pi).map { p in
+                        let q = transform * SIMD4(Double(p.x), Double(p.y), Double(p.z), 1)
+                        return Self.toStructure(SIMD3(q.x, q.y, q.z))
+                    }
+                }
+                let box = RoomPlan.Box(around: points)
+                if name.hasPrefix("PORTAL_") {
+                    portals.append((String(name.dropFirst(7)), box))
+                } else {
+                    // ROOM_hall, ROOM_hall.001…: one room.
+                    let room = String(name.dropFirst(5).prefix { $0 != "." })
+                    if let k = rooms.firstIndex(where: { $0.name == room }) { rooms[k].boxes.append(box) } else { rooms.append((room, [box])) }
+                }
+                continue
+            }
             let firstVertex = mesh.vertices.count
             let colliderKind = Collider.Kind(node: node.name ?? "")
             let collider = colliderKind != nil
@@ -614,6 +638,7 @@ public struct StructureModel: Sendable {
                 boxes.append(Collider(lo: lo, hi: hi, kind: colliderKind, rise: rise))
             }
         }
+        if !rooms.isEmpty || !portals.isEmpty { plan = RoomPlan(rooms: rooms, portals: portals) }
         // Each collider as tall as the drawn parts standing in its footprint (a tank in its
         // dike's box), but for parts inside another collider (a roof's own colliders over the
         // walls' one). One clear of the ground (a roof's) only by parts wholly within its

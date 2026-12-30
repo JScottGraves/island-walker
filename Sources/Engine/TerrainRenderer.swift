@@ -170,6 +170,9 @@ public final class TerrainRenderer {
     /// Whether the sea mirrors what the last frame drew (seaReflection); off, it reflects
     /// only the sky environment (`--reflections off`, for timing).
     public var seaReflections = true
+    /// Whether only the buildings and rooms in sight are drawn, and from inside a room only the
+    /// outdoors seen through its openings (BuildingCulling).
+    public var roomCulling = true
     /// Builds the reflection source (seaReflectionSource) from a frame's colour and depth.
     let reflectionPipeline: MTLComputePipelineState
     /// Bound where the sea finds no reflection source (the first frame at a camera, or off).
@@ -297,6 +300,8 @@ public final class TerrainRenderer {
     public private(set) var stats = Stats()
     public struct Stats: Sendable {
         public var nodes = 0
+        /// Triangles of the buildings drawn (each pass).
+        public var buildingTriangles = 0
         /// Terrain nodes whose vertices were baked in the last frame.
         public var bakedNodes = 0
         public var residentTiles = 0
@@ -1318,15 +1323,20 @@ public final class TerrainRenderer {
     }
 
     /// Picks this frame's nodes, asks for their tiles and uploads what has loaded.
-    func prepareTerrain(eye: SIMD3<Double>, viewProjection m: simd_float4x4, synchronously: Bool) -> FrameTerrain {
+    /// The terrain nodes and tiles for a view: the tiles of all of it, but only the nodes in
+    /// `drawn` (the view, or from indoors the part of it that shows the outdoors).
+    func prepareTerrain(eye: SIMD3<Double>, viewProjection: simd_float4x4, drawn drawnView: simd_float4x4,
+                        synchronously: Bool) -> FrameTerrain {
         // Frustum planes in camera-relative space, from the rows of the view-projection.
-        func row(_ i: Int) -> SIMD4<Double> {
-            SIMD4(Double(m.columns.0[i]), Double(m.columns.1[i]), Double(m.columns.2[i]), Double(m.columns.3[i]))
+        func frustum(_ m: simd_float4x4) -> [SIMD4<Double>] {
+            func row(_ i: Int) -> SIMD4<Double> {
+                SIMD4(Double(m.columns.0[i]), Double(m.columns.1[i]), Double(m.columns.2[i]), Double(m.columns.3[i]))
+            }
+            let r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3)
+            return [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
         }
-        let r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3)
-        let planes: [SIMD4<Double>] = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
         // A box is outside when its corner furthest along a plane's normal is behind it.
-        func visible(_ lo: SIMD3<Double>, _ hi: SIMD3<Double>) -> Bool {
+        func inside(_ planes: [SIMD4<Double>], _ lo: SIMD3<Double>, _ hi: SIMD3<Double>) -> Bool {
             let a: SIMD3<Double> = lo - eye, b: SIMD3<Double> = hi - eye
             for p in planes {
                 let x: Double = p.x > 0 ? b.x : a.x
@@ -1337,7 +1347,9 @@ public final class TerrainRenderer {
             }
             return true
         }
-        let selected = quadtree.select(eye: (eye.x, eye.y, eye.z), visible: visible)
+        let planes = frustum(viewProjection)
+        func visible(_ lo: SIMD3<Double>, _ hi: SIMD3<Double>) -> Bool { inside(planes, lo, hi) }
+        var selected = quadtree.select(eye: (eye.x, eye.y, eye.z), visible: visible)
         var keys: [TerrainStreamer.Key] = []
         let detailLods = detail.levels
         for node in selected {
@@ -1351,6 +1363,11 @@ public final class TerrainRenderer {
         streamer.request(keys, synchronously: synchronously)
         let pages = streamer.update()
 
+        if drawnView != viewProjection {
+            let through = frustum(drawnView)
+            func shown(_ lo: SIMD3<Double>, _ hi: SIMD3<Double>) -> Bool { inside(through, lo, hi) }
+            selected = quadtree.select(eye: (eye.x, eye.y, eye.z), visible: shown)
+        }
         let full = selected.filter { !$0.half }, half = selected.filter { $0.half }
         let drawn = Array((full + half).prefix(TerrainRenderer.maxNodes))
         let count = drawn.count
@@ -1615,14 +1632,21 @@ public final class TerrainRenderer {
         if let doorAngles { buildings?.updateDoors(cmd, angles: doorAngles) }
         u.walkerSpheres = WalkerBodyRenderer.occluders(walkerPose)
         let skyView = skyViews[skyViewIndex]
-        let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, synchronously: synchronousStreaming)
+        // The buildings' rooms in sight; from inside one the outdoors is culled to the part of the
+        // picture its openings show it in.
+        let outdoors = buildings.map { $0.look(from: eye, viewProjection: viewProjection, size: SIMD2(Double(width), Double(height)),
+                                               culled: roomCulling) } ?? .full
+        stats.buildingTriangles = buildings?.visible.triangles ?? 0
+        let outdoorView = BuildingCulling.crop(viewProjection, to: outdoors)
+        let frameTerrain = prepareTerrain(eye: eye, viewProjection: viewProjection, drawn: outdoorView,
+                                          synchronously: synchronousStreaming)
         // 0. Fine detail for the ground the camera has moved over, then this frame's trees on it
         // and their shadow maps.
         detail.update(cmd, eye: eye, streamer: streamer, terrainParams: terrainParams, pages: frameTerrain.pages)
         bakeTerrain(cmd, frame: frameTerrain)
-        flora?.scatter(cmd, uniforms: &u, eye: eye, forward: forward, viewProjection: viewProjection, terrainParams: terrainParams,
+        flora?.scatter(cmd, uniforms: &u, eye: eye, forward: forward, viewProjection: outdoorView, terrainParams: terrainParams,
                        detail: detail, pages: frameTerrain.pages, tiles: streamer.tiles)
-        groundCover?.update(cmd, uniforms: &u, eye: eye, viewProjection: viewProjection, renderHeight: height,
+        groundCover?.update(cmd, uniforms: &u, eye: eye, viewProjection: outdoorView, renderHeight: height,
                             groundHeight: groundHeight(x: eye.x, y: eye.y), terrainParams: terrainParams, detail: detail,
                             pages: frameTerrain.pages, tiles: streamer.tiles, weights: groundWeights, canopyCover: canopyCover,
                             flora: flora, forward: forward)
@@ -1630,7 +1654,7 @@ public final class TerrainRenderer {
                              aspect: Double(aspect), terrainParams: terrainParams, detail: detail,
                              pages: frameTerrain.pages, tiles: streamer.tiles)
         // The sea's waves for this moment, its nodes and the sky it reflects.
-        ocean.update(cmd, uniforms: &u, eye: eye, viewProjection: viewProjection, time: clock, skyView: skyView, cloudMap: cloudMap,
+        ocean.update(cmd, uniforms: &u, eye: eye, viewProjection: outdoorView, time: clock, skyView: skyView, cloudMap: cloudMap,
                      cirrusNoise: cirrusNoise, cirrusSun: cirrusSun)
         // The last frame for the sea to mirror, if it was drawn from this history.
         let mirror = seaReflections && historyValid && reflectionValid ? targets.reflection ?? noReflection : noReflection

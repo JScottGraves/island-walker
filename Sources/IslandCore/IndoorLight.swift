@@ -423,6 +423,8 @@ struct Triangles {
         var first: Int32, count: Int32
     }
     var tris: [Triangle]
+    /// Each one's place in the list the hierarchy was made from.
+    var source: [Int32] = []
     var nodes: [Node] = []
     var lo: SIMD3<Float> { nodes[0].lo }
     var hi: SIMD3<Float> { nodes[0].hi }
@@ -471,6 +473,7 @@ struct Triangles {
             work.append((left + 1, split..<range.upperBound))
         }
         tris = order.map { tris[$0] }
+        source = order.map(Int32.init)
     }
 
     /// Whether a ray from p hits any triangle.
@@ -521,11 +524,12 @@ struct Triangles {
         return t > 1e-4 ? t : nil
     }
 
-    /// The nearest triangle along a ray from p (either face), its distance and normal.
-    func nearest(_ p: SIMD3<Float>, _ d: SIMD3<Float>, _ stack: inout [Int32]) -> (t: Float, normal: SIMD3<Float>)? {
+    /// The nearest triangle along a ray from p (either face): its distance, normal and place in
+    /// the list the hierarchy was made from.
+    func nearest(_ p: SIMD3<Float>, _ d: SIMD3<Float>, _ stack: inout [Int32]) -> (t: Float, normal: SIMD3<Float>, index: Int)? {
         let inv = SIMD3<Float>(1 / d.x, 1 / d.y, 1 / d.z)
         var best = Float.infinity
-        var bestNormal = SIMD3<Float>.zero
+        var bestTriangle = 0
         var top = 1
         stack[0] = 0
         return nodes.withUnsafeBufferPointer { nodes in
@@ -542,7 +546,7 @@ struct Triangles {
                         for k in Int(node.first)..<Int(node.first + node.count) {
                             if let t = Self.hit(tris[k], p, d), t < best {
                                 best = t
-                                bestNormal = tris[k].normal
+                                bestTriangle = k
                             }
                         }
                     } else {
@@ -552,7 +556,7 @@ struct Triangles {
                         top += 2
                     }
                 }
-                return best < .infinity ? (best, bestNormal) : nil
+                return best < .infinity ? (best, tris[bestTriangle].normal, Int(source[bestTriangle])) : nil
             }
         }
     }

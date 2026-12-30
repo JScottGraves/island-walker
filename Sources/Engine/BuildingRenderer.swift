@@ -43,6 +43,8 @@ final class BuildingRenderer {
         /// normal), and where each goes in `vertices`.
         var doorRest: [SIMD4<Float>] = []
         var doorTargets: [UInt32] = []
+        /// Which of `indices` each building's rooms are, for drawing only what is in sight.
+        var culling = BuildingCulling()
     }
 
     struct Door {
@@ -56,6 +58,9 @@ final class BuildingRenderer {
     let indexCount: Int
     /// Indices from here on are MASK materials' triangles, drawn in the prepass with a cut out.
     let maskedFrom: Int
+    /// What of them is in sight, and this frame's answer (`look`).
+    let culling: BuildingCulling
+    private(set) var visible: BuildingCulling.Visible
     let textures: ModelTextures
     /// The kit surfaces' colour and detail arrays (KitSurfaces; one blank layer when no
     /// building uses them), at fragment textures 18 and 19.
@@ -90,6 +95,7 @@ final class BuildingRenderer {
     /// World-space triangles of every building among `structures`, or nil when there are none.
     static func mesh(_ structures: [Structure]) -> Mesh? {
         var vertices: [Vertex] = [], indices: [UInt32] = [], masked: [UInt32] = [], traced: [UInt32] = []
+        var culling = BuildingCulling()
         var library = ModelTextures.Library()
         // Each model's sets join the library once, however many structures stand from it.
         var setBase: [String: Int] = [:]
@@ -142,12 +148,43 @@ final class BuildingRenderer {
                                        pattern: SIMD4(v.uv.x, v.uv.y, v.position.z, 0),
                                        surface: SIMD4(v.texcoord.x, v.texcoord.y, set, 0)))
             }
+            // Its triangles by the cells they are seen from (all outside without a room plan),
+            // a door's wherever it swings.
+            let model = models.last.flatMap { $0.structure.id == s.id ? $0.model : nil }
+            let plan = model?.plan.flatMap { $0.problems.isEmpty ? $0 : nil }
+            if let problems = model?.plan?.problems, !problems.isEmpty {
+                print("structure \(s.id): rooms not used: \(problems.joined(separator: "; "))")
+            }
+            let sweeps = (model?.doors ?? []).map { d in (vertices: d.vertices, box: BuildingCulling.sweep(of: d, m)) }
+            var groups: [UInt64: (opaque: [UInt32], masked: [UInt32])] = [:]
             for t in stride(from: 0, to: m.indices.count - 2, by: 3) {
                 let tri = m.indices[t..<(t + 3)].map { $0 + base }
                 let v = m.vertices[Int(m.indices[t])]
                 let cut = v.textureSet >= 0 && v.textureSet < cutoffs.count && cutoffs[v.textureSet] != nil
-                if cut { masked += tri } else { indices += tri }
+                let cells = plan.map { plan in
+                    plan.cells(touching: sweeps.first { $0.vertices.contains(Int(m.indices[t])) }?.box
+                        ?? RoomPlan.Box(around: (0..<3).map { SIMD3<Double>(m.vertices[Int(m.indices[t + $0])].position) }))
+                } ?? RoomPlan.outside
+                if cut { groups[cells, default: ([], [])].masked += tri } else { groups[cells, default: ([], [])].opaque += tri }
                 if v.traced { traced += tri }
+            }
+            if !m.vertices.isEmpty {
+                let still = RoomPlan.Box(around: m.vertices.map { SIMD3<Double>($0.position) })
+                var building = BuildingCulling.Building(structure: s, box: sweeps.reduce(still) { $0.union($1.box) }, plan: plan, groups: [])
+                // `masked` ranges count from the first masked index until all of them are known.
+                for (cells, g) in groups.sorted(by: { $0.key < $1.key }) {
+                    building.groups.append(.init(cells: cells, opaque: indices.count..<(indices.count + g.opaque.count),
+                                                 masked: masked.count..<(masked.count + g.masked.count)))
+                    indices += g.opaque
+                    masked += g.masked
+                }
+                culling.buildings.append(building)
+            }
+        }
+        for b in culling.buildings.indices {
+            for g in culling.buildings[b].groups.indices {
+                let r = culling.buildings[b].groups[g].masked
+                culling.buildings[b].groups[g].masked = (r.lowerBound + indices.count)..<(r.upperBound + indices.count)
             }
         }
         // Each door's vertices as they stand shut (to turn from), then turned to where it stands at first.
@@ -177,7 +214,7 @@ final class BuildingRenderer {
                                              maskedFrom: indices.count, tracedIndices: traced,
                                              // ISLAND_INDOOR=off: outdoor light indoors (to compare).
                                              indoor: ProcessInfo.processInfo.environment["ISLAND_INDOOR"] == "off" ? IndoorLights() : IndoorLights(models),
-                                             doors: doors, doorRest: rest, doorTargets: targets)
+                                             doors: doors, doorRest: rest, doorTargets: targets, culling: culling)
     }
 
     /// A paint colour as one float, 8 bits a channel (whole numbers below 2²⁴ are exact).
@@ -203,6 +240,8 @@ final class BuildingRenderer {
         indices = ib
         indexCount = mesh.indices.count
         maskedFrom = mesh.maskedFrom
+        culling = mesh.culling
+        visible = mesh.culling.everything
         indoor = mesh.indoor
         doors = mesh.doors
         doorAngles = mesh.doors.map(\.open)
@@ -367,22 +406,30 @@ final class BuildingRenderer {
         return SIMD3(Float(s.x.rounded()), Float(s.y.rounded()), Float(s.elevation.rounded()))
     }
 
-    private func draw(_ enc: MTLRenderCommandEncoder, _ range: Range<Int>) {
-        guard !range.isEmpty else { return }
+    /// Picks what this frame draws (all of it with `culled` off); the part of the picture the
+    /// outdoors shows in.
+    func look(from eye: SIMD3<Double>, viewProjection: simd_float4x4, size: SIMD2<Double>, culled: Bool) -> RoomPlan.Rect? {
+        visible = culled ? culling.visible(from: eye, viewProjection: viewProjection, size: size) : culling.everything
+        return visible.outdoors
+    }
+
+    private func draw(_ enc: MTLRenderCommandEncoder, _ ranges: [Range<Int>]) {
         enc.setVertexBuffer(vertices, offset: 0, index: 2)
-        enc.drawIndexedPrimitives(type: .triangle, indexCount: range.count, indexType: .uint32, indexBuffer: indices,
-                                  indexBufferOffset: range.lowerBound * 4)
+        for range in ranges {
+            enc.drawIndexedPrimitives(type: .triangle, indexCount: range.count, indexType: .uint32, indexBuffer: indices,
+                                      indexBufferOffset: range.lowerBound * 4)
+        }
     }
 
     /// In the depth prepass, after the terrain (same depth state and uniforms): MASK
     /// materials' triangles after the rest, cut out by their alpha.
     func drawPrepass(_ enc: MTLRenderCommandEncoder) {
         enc.setRenderPipelineState(prepassPipeline)
-        draw(enc, 0..<maskedFrom)
+        draw(enc, visible.opaque)
         if let maskedPrepassPipeline {
             enc.setRenderPipelineState(maskedPrepassPipeline)
             textures.bindForMask(enc)
-            draw(enc, maskedFrom..<indexCount)
+            draw(enc, visible.masked)
         }
     }
 
@@ -396,7 +443,7 @@ final class BuildingRenderer {
         enc.setFragmentTexture(horizons, index: 9)
         textures.bind(enc)
         enc.setFragmentTextures(kitSurfaces, range: 18..<20)
-        draw(enc, 0..<indexCount)
+        draw(enc, visible.opaque + visible.masked)
     }
 }
 #endif
