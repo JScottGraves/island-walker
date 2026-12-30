@@ -92,10 +92,12 @@ GPU works it out (IndoorRelight, ~50 ms a building at load), and again whenever 
 bulb moves: a round takes about 15 frames at about 1 ms each, tracing only the rays that pass the
 door, then the light fades over; nothing moving costs nothing. Without ray tracing the CPU bakes it
 once, the doorways open. `ISLAND_INDOOR=off` lights them as outdoors, to compare.
-Such a building's spot lights (LAMP_) don't join the island's few floodlights: their bounced
+Such a building's spot lights (LAMP_) inside it (over its floors, up to 3 m above the top one:
+`StructureModel.bulbs`) don't join the island's few floodlights: their bounced
 light goes into the same probes (any number of them), their own is traced like the floodlights',
 switched by the photocell. A bare bulb (incandescent, intensity 0.25) unless
-the structure's "lamp" and "lampIntensity" properties say otherwise.
+the structure's "lamp" and "lampIntensity" properties say otherwise. A lamp outside it, like the
+one over the pilot shack's door, stays a floodlight, with the reach its intensity gives it.
 
 **Kit surfaces.** A material named surface_<layer> (outside, plaster, peeling, concrete, rust,
 paint) draws from a photo-scanned CC0 set (Poly Haven) in `Sources/IslandCore/Models/surfaces/`,
@@ -122,7 +124,12 @@ The renderer turns its vertices on the GPU and refits the sun rays' structure wh
 The indoor light follows too: a shut door keeps the next room's bounced light and daylight out (its
 few-centimetre gaps are sealed for the bounced light, which has too few rays for them; the lamps'
 own traced light still shows through). `ISLAND_SWING_DOOR=k` swings the k-th door, to look at it. Keep the swing clear of walls and
-furniture (`DoorsTests` checks the tower's).
+furniture, the hinge 9 cm in from the jamb's edge so the handles clear the wall (`DoorsTests`
+checks the tower's, `PilotShackTests` and `ShipwreckTests` theirs). Hung so far: the tower's
+seven (Meshy's leaf), the pilot shack's front door (`models/pilot_shack.py`, the kit's leaf in
+its teal paint; the shack is hollow now, one room with a desk, the radio, a chair and a
+cabinet) and the wreck's wheelhouse door (`models/shipwreck.py --add-door`, rusted, hung on the
+saved model so the hull's maps aren't baked again).
 
 **Rooms.** `ROOM_name` boxes (`ROOM_name.001`, … join them into one room) and `PORTAL_…` boxes,
 each filling an opening through a wall (doorway, window, stairwell, tear), tell the renderer
@@ -364,33 +371,45 @@ leaves most) and the corrugations deepen a little; past 15 m nothing changes.
 
 ### A Meshy hull with a way in: the shipwreck
 
-The beached coaster (`models/shipwreck.py`; Meshy text to 3D, meshy-7.5 geometry and meshy-7
-texture at 8K, kept as `~/JScottGraves/meshy/shipwreck/hull-meshy.blend`) is placed by
-`Shipwreck` in islandgen's site planner: high on a sandy beach, its bow up the slope, its
-hold's sand graded flat and bare (`Sources/IslandGen/Structures/Shipwreck.swift`).
+The beached coaster (`models/shipwreck.py`; Meshy text to 3D at its highest settings: meshy-7.5
+Ultra geometry at 4k with no remesh, 1.37M triangles, and meshy-7's 8K PBR texture, kept as
+`~/JScottGraves/meshy/shipwreck/hull-ultra.blend`; the earlier 30k hull is `hull-meshy.blend`) is
+placed by `Shipwreck` in islandgen's site planner: high on a sandy beach, its bow up the slope,
+its hold's sand graded flat and bare (`Sources/IslandGen/Structures/Shipwreck.swift`).
 
-    blender -b --factory-startup --python models/shipwreck.py -- ~/JScottGraves/meshy/shipwreck/hull-meshy.blend [--out DIR]
+    blender -b --factory-startup --python models/shipwreck.py -- ~/JScottGraves/meshy/shipwreck/hull-ultra.blend [--out DIR]
 
-Meshy's 30,000 triangles are the budget, so nothing is decimated: the hull is turned bow to
-+X, scaled to 34 m long, sunk 2.4 m into the sand (`KEEL`), shaded by angle, unwrapped by
-projection in metres into four 2048² sheets (the two sides, the decks and hold, the
-superstructure; about 1.2 to 1.5 cm a texel) and Meshy's maps baked onto them with
-hangar.py's bake (the relief's height in the metal-rough map's red). Then the way in, all of it
+The hull is turned bow to +X, scaled to 34 m long and sunk 2.4 m into the sand (`KEEL`). The
+game's copy is decimated (`decimate`: Meshy's flat plating merged under half a degree, then
+collapsed to `TRIS`, 150k), both copies shaded by angle and their flat panels shaded flat
+(`flat_walls`, below); the copy is unwrapped by projection in metres into five 2048² sheets
+(the two sides, the hold, the decks, the superstructure; 1.1 to 1.3 cm a texel, the most the
+engine's 2048² layers hold) and the full model's maps baked onto it with hangar.py's bake (the
+relief's height in the metal-rough map's red), so the detail of all 1.37M triangles is in its
+normal map. A build takes about 7 minutes, most of it the bake. Then the way in, all of it
 measured off the fitted hull by ray casts (the constants at the top of the script):
 
 - **Breach.** A torn outline (`jagged`) boolean-cut through the starboard side over the hold
   floor, its cut faces the kit's rusted steel, and the plate it came from lying out from the
   sill onto the sand: a RAMP_ up into the hold.
-- **Stairs.** The boat deck overhangs the deckhouse's front, leaving no room for a flight on
-  the deck under it, so a steel stair climbs the hold's port side to a landing on the aft
-  coaming, and a long flight crosses the beam over the coaming to a landing at the starboard
-  walkway; Meshy's front railing is taken out there.
-- **Wheelhouse.** Meshy's doorway is a slot opening into the wall's cavity: a 1 m doorway is cut
-  through both skins forward of it, and the inside (smeared in Meshy's texture) is repainted
-  with the kit's paint and rust. The wheel and the telegraph are built here (`helm`).
+- **Stair.** One long steel flight up the hold's starboard side, climbing aft, to a landing over
+  the aft bulkhead level with the boat deck's open front. The boat deck tapers aft
+  (`BOAT_EDGE`, measured); its railing walls stand at Meshy's rails, as the passage beside the
+  wheelhouse is barely wider than the walker.
+- **Wheelhouse.** Meshy's doorway in the aft wall, between the wheelhouse and the funnel, is
+  0.7 m: it's cut to 1.15 m through both skins, and the inside (smeared in Meshy's texture) is
+  repainted with the kit's paint and rust. The wheel and the telegraph are built here (`helm`).
+- **Flat walls.** Meshy's plating is lumpy (triangles leaning up to 50° off a wall), and
+  shaded smooth over the lumps the wheelhouse and deckhouse lit up in triangular wedges.
+  `flat_walls` gives every flat panel aft of the hold (faces within 45° of ±x, ±y or up,
+  joined, over 0.3 m²) its plane's normal, and blends the rest there (rounded corners, the
+  funnel) over 35 cm. It's set on Meshy's copy too before the bake, or the normal map would
+  carry the lumps back in, and again after the doorway's cut. `ShipwreckTests` checks the
+  wheelhouse walls. (Meshy's remesh of the old 30k hull to 155k was turned down: it melted the
+  railings and window frames. Detail has to come from Meshy's own generation, then be reduced.)
 - **Colliders.** Floors run on under the walls round them (a floor's edge at a wall's face reads
   to the walker as a ledge to drop off before the wall is met); WALL_ boxes round the hull with
-  a gap at the breach, the coaming, the railings and the wheelhouse.
+  a gap at the breach, the hold's bulkheads, the boat deck's railings and the wheelhouse.
 
 The loose gear comes from `models/wreck_props.py` (Hunyuan3D 2.1 image-to-3D on the DGX Spark,
 each from a reference picture; sources in `~/JScottGraves/meshy/shipwreck/props/`): a crate,

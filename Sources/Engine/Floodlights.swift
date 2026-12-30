@@ -190,31 +190,28 @@ public struct Floodlights: Sendable {
         for s in structures {
             guard let model = try? StructureModel(s), !model.lamps.isEmpty else { continue }
             // A building with an inside: its bulbs (IndoorLight bakes their bounced light).
-            let indoor = IndoorLight.wanted(model)
+            // Its bulbs are the lamps inside it; a lamp outside (over a door) stays a floodlight.
+            let indoor = IndoorLight.wanted(model) && !model.bulbs.isEmpty
             let type = s.properties["lamp"].flatMap(LampType.init(property:)) ?? (indoor ? .incandescent : .sodium(.highPressure))
             let intensity = s.properties["lampIntensity"].flatMap(Float.init) ?? (indoor ? IndoorLights.bulbIntensity : Self.intensity)
             let a = s.axis
             var interior: Int? = nil
-            if indoor {
-                // Its floors' footprints, from the lowest floor's underside to 3 m over the top one.
-                let floors = model.boxes.filter { $0.kind == .floor }
-                let lo = floors.map(\.lo).reduce(SIMD3(repeating: Double.infinity)) { pointwiseMin($0, $1) }
-                let hi = floors.map(\.hi).reduce(SIMD3(repeating: -Double.infinity)) { pointwiseMax($0, $1) }
+            if indoor, let (lo, hi) = model.inside {
                 interior = interiors.count
-                interiors.append(Interior(structure: s, lo: lo, hi: hi + SIMD3(0, 0, 3),
-                                          sight: BuildingSight(mesh: model.meshWithoutDoors)))
+                interiors.append(Interior(structure: s, lo: lo, hi: hi, sight: BuildingSight(mesh: model.meshWithoutDoors)))
             }
             // ISLAND_BULB_COPIES=n: each bulb n times, a little apart, sharing its light (to time
             // many lamps against few; the look stays about the same).
             let copies = indoor ? Swift.max(1, ProcessInfo.processInfo.environment["ISLAND_BULB_COPIES"].flatMap(Int.init) ?? 1) : 1
-            let spread = (0..<copies).map { k -> SIMD3<Double> in
-                k == 0 ? .zero : SIMD3(0.2 * cos(Double(k) * 2.4), 0.2 * sin(Double(k) * 2.4), 0)
-            }
             for base in model.lamps {
+              let bulb = indoor && model.isBulb(base)
+              let spread = (0..<(bulb ? copies : 1)).map { k -> SIMD3<Double> in
+                  k == 0 ? .zero : SIMD3(0.2 * cos(Double(k) * 2.4), 0.2 * sin(Double(k) * 2.4), 0)
+              }
               for offset in spread {
                 var l = base
                 l.position += offset
-                let intensity = intensity / Float(copies)
+                let intensity = intensity / Float(spread.count)
                 let p = s.world(u: l.position.x, v: l.position.y)
                 // +u along the axis, +v to its right: (ay, −ax).
                 let dx = l.direction.x * a.x + l.direction.y * a.y
@@ -222,8 +219,8 @@ public struct Floodlights: Sendable {
                 let d = simd_normalize(SIMD3(dx, dy, l.direction.z))
                 out.append(Lamp(position: SIMD3(Float(p.x), Float(p.y), Float(s.elevation + l.position.z)),
                                 direction: SIMD3<Float>(d), cosInner: Float(cos(l.innerCone)),
-                                cosOuter: Float(cos(l.outerCone)), type: type, intensity: intensity, indoor: indoor,
-                                interior: interior, local: SIMD3<Float>(l.position)))
+                                cosOuter: Float(cos(l.outerCone)), type: type, intensity: intensity, indoor: bulb,
+                                interior: bulb ? interior : nil, local: SIMD3<Float>(l.position)))
               }
             }
         }

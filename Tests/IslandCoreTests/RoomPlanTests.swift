@@ -95,7 +95,7 @@ final class RoomPlanTests: XCTestCase {
     }
 
     func testRoomsAndPortalsAreReadAndNeverDrawn() throws {
-        for name in ["control-tower", "shipwreck"] {
+        for name in ["control-tower", "shipwreck", "pilot-shack"] {
             let model = try StructureModel.named(name)
             let plan = try XCTUnwrap(model.plan, name)
             XCTAssertEqual(plan.problems, [], name)
@@ -103,7 +103,7 @@ final class RoomPlanTests: XCTestCase {
         }
         XCTAssertEqual(Set(try StructureModel.named("control-tower").plan!.rooms.map(\.name)),
                        ["office", "back", "stairwell", "radio", "west", "east", "cab"])
-        XCTAssertNil(try StructureModel.named("pilot-shack").plan)
+        XCTAssertEqual(try StructureModel.named("pilot-shack").plan?.rooms.map(\.name), ["shack"])
     }
 
     /// Nothing that can be seen is culled: rays through the picture from eyes all over each
@@ -111,7 +111,7 @@ final class RoomPlanTests: XCTestCase {
     /// triangles of cells the view draws, and leave the building only through the part of the
     /// picture it says shows outdoors.
     func testNothingSeenIsCulledInTheRealBuildings() throws {
-        for name in ["control-tower", "shipwreck"] {
+        for name in ["control-tower", "shipwreck", "pilot-shack"] {
             let model = try StructureModel.named(name)
             let plan = try XCTUnwrap(model.plan)
             let mesh = model.meshWithoutDoors
@@ -128,14 +128,28 @@ final class RoomPlanTests: XCTestCase {
             // Eyes: in each room, over the whole of it but close to its walls (the wreck's box
             // reaches 0.2 m into them, and the near plane mustn't into the sealed hull behind);
             // and round the building.
-            let clear = name == "shipwreck" ? 0.7 : 0.4
+            // The shack's walls are thinner (19 cm): kept as far off them as the near plane's corners
+            // reach. Its room is three boxes stepping down under the roof's fall, each too shallow to
+            // keep that off its walls on its own: its eyes are kept off the whole room's instead.
+            let clear = name == "shipwreck" ? 0.7 : name == "pilot-shack" ? 0.5 : 0.4
             var eyes: [(String, SIMD3<Double>)] = []
             for room in plan.rooms {
+                if name == "pilot-shack" {
+                    let all = room.boxes.dropFirst().reduce(room.boxes[0]) { $0.union($1) }
+                    while eyes.count < 12 {
+                        let eye = SIMD3((0..<3).map { rng.next(all.lo[$0] + clear, all.hi[$0] - clear) })
+                        if room.boxes.contains(where: { $0.contains(eye) && eye.z < $0.hi.z - clear }) {
+                            eyes.append((room.name, eye))
+                        }
+                    }
+                    continue
+                }
                 for box in room.boxes {
                     let lo = box.lo + clear, hi = box.hi - clear
                     for _ in 0..<12 { eyes.append((room.name, SIMD3((0..<3).map { rng.next(lo[$0], hi[$0]) }))) }
                 }
             }
+            let inRooms = eyes.count
             // (ISLAND_ROOM_SAMPLES=20: that many times the eyes, to look harder.)
             let times = ProcessInfo.processInfo.environment["ISLAND_ROOM_SAMPLES"].flatMap(Int.init) ?? 1
             while eyes.count < (plan.rooms.count * 12 + 24) * times {
@@ -177,7 +191,8 @@ final class RoomPlanTests: XCTestCase {
             }
             XCTAssertEqual(wrong.values.reduce(0, +), 0, "\(name): of \(rays) rays; \(wrong.keys.sorted().prefix(12).joined(separator: "\n"))")
             print("\(name): \(culled) of \(views) views leave a room out")
-            XCTAssertGreaterThan(culled, views / 3, "\(name) hardly culls")
+            // (One room is drawn from inside it whatever: the shack culls only seen from outside.)
+            XCTAssertGreaterThan(culled, (plan.rooms.count > 1 ? views : views - inRooms) / 3, "\(name) hardly culls")
         }
     }
 }

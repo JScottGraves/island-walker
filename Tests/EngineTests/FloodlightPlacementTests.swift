@@ -65,6 +65,15 @@ final class FloodlightPlacementTests: XCTestCase {
         let door = try XCTUnwrap(lights.lamps.last)
         XCTAssertEqual(door.type, .incandescent)
         XCTAssertEqual(door.intensity, 1.5)
+        // The shack has an inside now, but its lamp hangs outside over the step: still the
+        // apron's floodlight, not a bulb kept to the rooms, and not lit into its probes.
+        XCTAssertFalse(door.indoor)
+        XCTAssertNil(door.interior)
+        XCTAssertEqual(door.reach, Floodlights.range(intensity: 1.5))
+        let model = try StructureModel.named("pilot-shack")
+        XCTAssertTrue(IndoorLight.wanted(model))
+        XCTAssertEqual(model.bulbs.count, 0)
+        XCTAssertEqual(IndoorLights([(shack, model)], baked: false).placed.first?.light.lamps.count, 0)
         XCTAssertEqual(Floodlights.range(intensity: Floodlights.intensity), 220, accuracy: 1e-3)
         XCTAssertLessThan(Floodlights.range(intensity: 1.5), 50)
         XCTAssertGreaterThan(Floodlights.range(intensity: 1.5), 25)

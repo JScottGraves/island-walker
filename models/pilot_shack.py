@@ -5,14 +5,20 @@ exports it for the engine.
 
 The small hut beside the hangar where pilots filed their plans and the radio sat: a concrete
 block hut about 4.2 by 3 m on a low slab, a lean-to roof of corrugated iron falling to the
-back, a steel door at the front with a concrete step, a window shuttered with a rusting steel
-plate, an electric meter on the side wall, and a radio mast bracketed off the side wall carrying a
+back, a steel door at the front with a concrete step (hung on its hinges: the walker pushes it
+open and goes in), a window shuttered with a rusting steel plate, an electric meter on the side wall, and a radio mast bracketed off the side wall carrying a
 VHF ground-plane antenna well clear of the roof, its coax running down into the wall.
 
 Over the door is the safety light: a caged vapour-tight "jelly jar" bulkhead with a plain
 incandescent bulb behind its glass, on a dusk-to-dawn switch. Its spot light (LAMP_door)
 is what the engine lights the step and the apron in front of the door from
 (docs/models.md §lamps).
+
+Inside, one bare room under the iron: a steel desk against the back wall with the radio set on
+it, a chair, a filing cabinet in the corner. The walls are thin blocks up to the roof sheet (no
+gap under it for the light), with a doorway in the front one (kit.door_frame, kit.door); a FLOOR_
+inside gives it its indoor light, a ROOM_ and a PORTAL_ in the doorway its culling. The walls'
+colliders stay COL_ (not WALL_), so the walker still climbs the roof from outside over them.
 
 Frame (docs/models.md): metres, +Z up, origin on the floor at the hut's centre, +X along it,
 the door at the front (-Y), which is turned to face the runway.
@@ -28,6 +34,7 @@ import bpy
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import export  # noqa: E402
+import kit as K  # noqa: E402
 from avgas_tank import box, collection, cylinder, material, obj_from_bmesh, pipe, prism, reset  # noqa: E402
 
 # ---- Sizes (m) ----
@@ -38,7 +45,9 @@ FOOTING = -0.4
 FRONT_H, BACK_H = 2.8, 2.45   # wall heights at the front and back: the roof falls to the back
 ROOF_OVER_FRONT, ROOF_OVER_BACK, ROOF_OVER_SIDE = 0.35, 0.25, 0.2
 CORRUGATION_PITCH, CORRUGATION_DEPTH = 0.15, 0.018
-DOOR_X, DOOR_W, DOOR_H = 0.9, 0.86, 2.05
+DOOR_X, DOOR_W, DOOR_H = 0.9, K.DOOR_W, K.DOOR_H   # the doorway: the kit's, for the walker
+DOOR_OPEN = -25.0             # the door left ajar into the room (degrees, counter-clockwise from above)
+J = 0.06                      # the door frame's bars
 WINDOW_X, WINDOW_W, WINDOW_Z0, WINDOW_Z1 = -0.95, 1.1, 1.0, 1.95
 LAMP_Z = 2.5                  # the bulkhead's base, above the door's head
 LAMP_TILT = 35.0              # its beam tipped this far out from straight down (degrees)
@@ -166,14 +175,125 @@ def mast(M, coll):
                   (-HALF_L + 0.05, y + 0.04, 1.9)], 0.009, M["rubber"], coll, resolution=1)
 
 
+def wall_top(y):
+    """Where the walls stop under the roof at a point `y` deep: half way into the sheet."""
+    return roof_z(y) + 0.06
+
+
+def walls(M, coll):
+    """The four block walls, each a prism along x or y cut to the roof's fall: the front and
+    back full length, the sides between them; the front one as piers either side of the doorway
+    and a lintel over it."""
+    iy = HALF_D - WALL
+    d0, d1 = DOOR_X - DOOR_W / 2, DOOR_X + DOOR_W / 2
+
+    def along_x(name, y0, y1, x0, x1, z0=0.0):
+        prism(name, [(y0, z0), (y1, z0), (y1, wall_top(y1)), (y0, wall_top(y0))], x0, x1, M["block"], coll)
+
+    along_x("wall_front_left", -HALF_D, -iy, -HALF_L, d0)
+    along_x("wall_front_right", -HALF_D, -iy, d1, HALF_L)
+    along_x("wall_front_lintel", -HALF_D, -iy, d0, d1, FLOOR + DOOR_H)
+    along_x("wall_back", iy, HALF_D, -HALF_L, HALF_L)
+    side = [(-iy, 0.0), (iy, 0.0), (iy, wall_top(iy)), (-iy, wall_top(-iy))]
+    prism("wall_left", side, -HALF_L, -HALF_L + WALL, M["block"], coll)
+    prism("wall_right", side, HALF_L - WALL, HALF_L, M["block"], coll)
+
+
+class _Parts:
+    """What the kit's pieces want of a kit: its materials."""
+    def __init__(self, M):
+        self.M = {"steel": M["steel"], "door": M["door"]}
+        self._count = {}
+
+    def unique(self, prefix):
+        n = self._count.get(prefix, 0)
+        self._count[prefix] = n + 1
+        return f"{prefix}{n}"
+
+
+def door(M, coll):
+    """The steel door on its hinges in the doorway (kit.door): hung on the jamb away from the
+    window, swinging either way, left ajar into the room; a steel frame lining the opening."""
+    parts = _Parts(M)
+    at = -HALF_D + WALL / 2
+    d0, d1 = DOOR_X - DOOR_W / 2, DOOR_X + DOOR_W / 2
+    K.door_frame(parts, coll, "x", at, d0, d1, FLOOR - 0.02, FLOOR + DOOR_H, WALL)
+    K.door(parts, coll, "front", "x", at, d1 - J - 0.03, d0 + J + 0.01, FLOOR, swing=(-90, 90), opened=DOOR_OPEN,
+           mat=M["door"])
+
+
+def furniture(M, coll, col_c):
+    """What the pilots left: a steel desk against the back wall with the radio set on it, a
+    chair pulled out from it, a filing cabinet in the back corner by the mast's side. Clear of
+    the door's swing; COL_ boxes round the desk and the cabinet (the desk's grows to the radio)."""
+    iy = HALF_D - WALL
+    f = FLOOR
+    # The desk: a top on four legs and a pedestal of drawers under its right end.
+    x0, x1, y0, y1, top = 0.0, 1.3, iy - 0.66, iy - 0.02, f + 0.74
+    box("desk_top", x0, x1, y0, y1, top - 0.03, top, M["meter"], coll)
+    for lx in (x0 + 0.03, x1 - 0.07):
+        for ly in (y0 + 0.03, y1 - 0.07):
+            if lx > x1 - 0.5:
+                continue
+            box(f"desk_leg{lx:.2f}{ly:.2f}", lx, lx + 0.04, ly, ly + 0.04, f, top - 0.03, M["meter"], coll)
+    box("desk_pedestal", x1 - 0.42, x1 - 0.02, y0 + 0.02, y1 - 0.02, f, top - 0.03, M["meter"], coll)
+    for k in range(3):
+        z = f + 0.06 + k * 0.21
+        box(f"desk_drawer{k}", x1 - 0.4, x1 - 0.04, y0 + 0.01, y0 + 0.02, z, z + 0.18, M["meter"], coll)
+    box("COL_desk", x0, x1, y0, y1, f, top, M["concrete"], col_c)
+    # The radio set on it: a grey cabinet, its dial and a handset.
+    rx0, rx1, ry0, ry1 = 0.15, 0.65, y1 - 0.36, y1 - 0.06
+    box("radio_case", rx0, rx1, ry0, ry1, top, top + 0.26, M["meter"], coll)
+    box("radio_panel", rx0 + 0.03, rx1 - 0.03, ry0 - 0.01, ry0, top + 0.03, top + 0.23, M["fixture"], coll)
+    cylinder("radio_dial", (0.3, ry0 - 0.02, top + 0.15), "y", 0.035, 0.015, M["galv"], coll, segments=12)
+    box("radio_handset", 0.75, 0.95, ry0 + 0.05, ry0 + 0.11, top, top + 0.05, M["rubber"], coll)
+    # The chair, pulled out, turned a little.
+    cx, cy, s = 0.12, iy - 0.98, 0.21
+    box("chair_seat", cx - s, cx + s, cy - s, cy + s, f + 0.43, f + 0.46, M["trim"], coll)
+    for dx in (-s + 0.02, s - 0.05):
+        for dy in (-s + 0.02, s - 0.05):
+            box(f"chair_leg{dx:.2f}{dy:.2f}", cx + dx, cx + dx + 0.03, cy + dy, cy + dy + 0.03, f, f + 0.43, M["trim"], coll)
+    box("chair_back", cx - s, cx + s, cy + s - 0.03, cy + s, f + 0.46, f + 0.86, M["trim"], coll)
+    box("COL_chair", cx - s, cx + s, cy - s, cy + s, f, f + 0.86, M["concrete"], col_c)
+    # The filing cabinet in the back corner on the mast's side, its drawers a centimetre proud.
+    fx0, fx1, fy0, fy1 = -(HALF_L - WALL) + 0.02, -(HALF_L - WALL) + 0.49, iy - 0.62, iy - 0.02
+    box("cabinet", fx0, fx1, fy0, fy1, f, f + 1.32, M["meter"], coll)
+    for k in range(4):
+        z = f + 0.04 + k * 0.32
+        box(f"cabinet_drawer{k}", fx0 + 0.02, fx1 - 0.02, fy0 - 0.01, fy0, z, z + 0.28, M["meter"], coll)
+        box(f"cabinet_pull{k}", (fx0 + fx1) / 2 - 0.06, (fx0 + fx1) / 2 + 0.06, fy0 - 0.03, fy0 - 0.01, z + 0.2,
+            z + 0.23, M["galv"], coll)
+    box("COL_cabinet", fx0, fx1, fy0 - 0.03, fy1, f, f + 1.32, M["concrete"], col_c)
+
+
+def rooms(M, coll):
+    """The room (ROOM_shack: three boxes stepping down under the roof's fall, reaching 5 cm into
+    the walls, floor and iron) and the doorway into it (PORTAL_door, through the front wall)."""
+    ix, iy, into = HALF_L - WALL, HALF_D - WALL, 0.05
+    strips = [-iy, -iy / 3, iy / 3, iy]
+    for k, (ya, yb) in enumerate(zip(strips, strips[1:])):
+        under = roof_z(yb) + 0.06 - 0.006           # the sheet's underside at the strip's low edge
+        box("ROOM_shack" + (f".{k:03d}" if k else ""), -ix - into, ix + into, ya - (into if k == 0 else 0),
+            yb + (into if k == 2 else 0), FLOOR - into, under + into, M["concrete"], coll)
+    d0, d1 = DOOR_X - DOOR_W / 2, DOOR_X + DOOR_W / 2
+    box("PORTAL_door", d0, d1, -HALF_D, -iy, FLOOR, FLOOR + DOOR_H, M["concrete"], coll)
+
+
 def colliders(M, coll):
-    """COL_ boxes: the walls (up to the roof's low back edge), and the roof over them in
-    ROOF_STRIPS strips front to back, eaves and all, each from under its low edge to the iron's
-    top at its high edge: the walker walks in under the eaves to the wall, climbs the roof over
-    them (grabbing the eaves, its feet on the wall) and walks on it a strip at a time, 0.1 m
-    steps down its fall. (The engine raises a collider to the drawn parts in its footprint,
-    but not to parts inside another collider: the walls' box stays under the roof's.)"""
-    box("COL_walls", -HALF_L, HALF_L, -HALF_D, HALF_D, 0.0, BACK_H, M["concrete"], coll)
+    """COL_ boxes: each wall (up to the roof's low back edge; the front one either side of the
+    doorway), and the roof over them in ROOF_STRIPS strips front to back, eaves and all, each
+    from under its low edge to the iron's top at its high edge: the walker walks in under the
+    eaves to the wall, climbs the roof over them (grabbing the eaves, its feet on the wall) and
+    walks on it a strip at a time, 0.1 m steps down its fall. (The engine raises a collider to
+    the drawn parts in its footprint, but not to parts inside another collider: the walls'
+    boxes stay under the roof's.) Inside, a FLOOR_ over the slab between the walls."""
+    d0, d1 = DOOR_X - DOOR_W / 2, DOOR_X + DOOR_W / 2
+    ix, iy = HALF_L - WALL, HALF_D - WALL
+    for name, x0, x1, y0, y1 in (("front_left", -HALF_L, d0, -HALF_D, -iy), ("front_right", d1, HALF_L, -HALF_D, -iy),
+                                 ("back", -HALF_L, HALF_L, iy, HALF_D), ("left", -HALF_L, -ix, -iy, iy),
+                                 ("right", ix, HALF_L, -iy, iy)):
+        box(f"COL_wall_{name}", x0, x1, y0, y1, 0.0, BACK_H, M["concrete"], coll)
+    box("FLOOR_inside", -ix, ix, -iy, iy, FLOOR - 0.3, FLOOR, M["concrete"], coll)
     x0, x1 = -HALF_L - ROOF_OVER_SIDE, HALF_L + ROOF_OVER_SIDE
     y0, y1 = -HALF_D - ROOF_OVER_FRONT, HALF_D + ROOF_OVER_BACK
     top = 0.06 + 0.006 + CORRUGATION_DEPTH    # the sheet's lift, half its thickness, its waves
@@ -199,16 +319,13 @@ def build():
     box("step", DOOR_X - 0.6, DOOR_X + 0.6, -HALF_D - 0.55, -HALF_D - 0.15, FOOTING, FLOOR - 0.02, M["concrete"],
         base_c)
 
-    # ---- Block walls: the side walls cut to the roof's fall. ----
-    box("wall_front", -HALF_L, HALF_L, -HALF_D, -HALF_D + WALL, 0.0, FRONT_H, M["block"], walls_c)
-    box("wall_back", -HALF_L, HALF_L, HALF_D - WALL, HALF_D, 0.0, BACK_H, M["block"], walls_c)
-    side = [(-HALF_D + WALL, 0.0), (HALF_D - WALL, 0.0), (HALF_D - WALL, roof_z(HALF_D - WALL)),
-            (-HALF_D + WALL, roof_z(-HALF_D + WALL))]
-    prism("wall_left", side, -HALF_L, -HALF_L + WALL, M["block"], walls_c)
-    prism("wall_right", side, HALF_L - WALL, HALF_L, M["block"], walls_c)
+    # ---- Block walls: cut to the roof's fall, their tops half way into the sheet (no gap under
+    # it), the front one round the doorway. ----
+    walls(M, walls_c)
     # A timber fascia along the front under the roof's edge, in old cream paint.
-    box("fascia", -HALF_L - ROOF_OVER_SIDE, HALF_L + ROOF_OVER_SIDE, -HALF_D - ROOF_OVER_FRONT,
-        -HALF_D - ROOF_OVER_FRONT + 0.025, roof_z(-HALF_D - ROOF_OVER_FRONT) - 0.1,
+    # (A centimetre in from the roof's edges: flush with them, their faces flickered.)
+    box("fascia", -HALF_L - ROOF_OVER_SIDE + 0.01, HALF_L + ROOF_OVER_SIDE - 0.01, -HALF_D - ROOF_OVER_FRONT + 0.01,
+        -HALF_D - ROOF_OVER_FRONT + 0.035, roof_z(-HALF_D - ROOF_OVER_FRONT) - 0.1,
         roof_z(-HALF_D - ROOF_OVER_FRONT) + 0.06, M["trim"], roof_c)
     corrugated_roof(M, roof_c)
     # Purlins showing under the overhang.
@@ -219,12 +336,7 @@ def build():
 
     # ---- Door, its frame and the shuttered window on the front wall. ----
     yf = -HALF_D
-    box("door_frame", DOOR_X - DOOR_W / 2 - 0.05, DOOR_X + DOOR_W / 2 + 0.05, yf - 0.02, yf, FLOOR - 0.02,
-        FLOOR + DOOR_H + 0.05, M["steel"], front_c)
-    box("door", DOOR_X - DOOR_W / 2, DOOR_X + DOOR_W / 2, yf - 0.045, yf - 0.02, FLOOR, FLOOR + DOOR_H,
-        M["door"], front_c)
-    box("door_handle", DOOR_X - DOOR_W / 2 + 0.06, DOOR_X - DOOR_W / 2 + 0.16, yf - 0.075, yf - 0.045, 1.0, 1.03,
-        M["galv"], front_c)
+    door(M, front_c)
     box("window_sill", WINDOW_X - WINDOW_W / 2 - 0.05, WINDOW_X + WINDOW_W / 2 + 0.05, yf - 0.06, yf, WINDOW_Z0 - 0.06,
         WINDOW_Z0, M["concrete"], front_c)
     box("window_shutter", WINDOW_X - WINDOW_W / 2, WINDOW_X + WINDOW_W / 2, yf - 0.03, yf, WINDOW_Z0, WINDOW_Z1,
@@ -242,9 +354,11 @@ def build():
 
     bulkhead(M, lamp_c)
     mast(M, mast_c)
+    furniture(M, collection("furniture"), col_c)
+    rooms(M, collection("rooms"))
 
     colliders(M, col_c)
-    for ob in col_c.objects:
+    for ob in [*col_c.objects, *bpy.data.collections["rooms"].objects]:
         ob.display_type = "WIRE"
         ob.hide_render = True
 

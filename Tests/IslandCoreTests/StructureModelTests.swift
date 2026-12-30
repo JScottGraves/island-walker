@@ -130,7 +130,10 @@ final class StructureModelTests: XCTestCase {
         for name in ["avgas-tank", "floodlight-pole", "pilot-shack"] {
             let model = try StructureModel.named(name)
             XCTAssertFalse(model.boxes.isEmpty, name)
-            for b in model.boxes { XCTAssertGreaterThan(b.top, 1.2, name) }
+            // (The shack's floor and furniture inside are low: its walls and roof fend it off.)
+            for b in model.boxes where b.kind == .solid && (name != "pilot-shack" || b.bottom < 0.1 || b.bottom > 2) {
+                XCTAssertGreaterThan(b.top, 1.2, name)
+            }
         }
     }
 
@@ -342,19 +345,46 @@ final class StructureModelTests: XCTestCase {
         let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
         XCTAssertGreaterThan(hi.z, 6)
         XCTAssertLessThan(hi.z, 8.5)
-        // Colliders: the walls (about 4.2 by 3 m, up to the roof's low edge) and the roof over
-        // them in four strips, eaves and all, stepping down from the front (+v) to the back.
-        XCTAssertEqual(model.boxes.count, 5)
-        let walls = model.boxes.filter { $0.bottom < 0.1 }
-        XCTAssertEqual(walls.count, 1)
-        XCTAssertEqual(walls[0].hi.x - walls[0].lo.x, 4.2, accuracy: 0.3)
-        XCTAssertEqual(walls[0].hi.y - walls[0].lo.y, 3.0, accuracy: 0.3)
-        XCTAssertEqual(walls[0].top, 2.45, accuracy: 0.05)
+        // Colliders: the walls (about 4.2 by 3 m, up to the roof's low edge), the front one in
+        // two either side of the doorway, and the roof over them in four strips, eaves and all,
+        // stepping down from the front (+v) to the back.
+        let walls = model.boxes.filter { $0.kind == .solid && $0.bottom < 0.1 }
+        XCTAssertEqual(walls.count, 5)
+        let wlo = walls.map(\.lo).reduce(SIMD3(repeating: Double.infinity)) { pointwiseMin($0, $1) }
+        let whi = walls.map(\.hi).reduce(SIMD3(repeating: -Double.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(whi.x - wlo.x, 4.2, accuracy: 0.3)
+        XCTAssertEqual(whi.y - wlo.y, 3.0, accuracy: 0.3)
+        for w in walls { XCTAssertEqual(w.top, 2.45, accuracy: 0.1) }
+        // Thin walls round a hollow inside, a gap in the front one under the lamp: the doorway.
+        for w in walls { XCTAssertLessThan(min(w.hi.x - w.lo.x, w.hi.y - w.lo.y), 0.3) }
+        let front = walls.filter { $0.lo.y > 1.2 }.sorted { $0.lo.x < $1.lo.x }
+        XCTAssertEqual(front.count, 2)
+        if front.count == 2 {
+            XCTAssertGreaterThan(front[1].lo.x - front[0].hi.x, 1.15)
+            XCTAssertEqual((front[0].hi.x + front[1].lo.x) / 2, lamp.position.x, accuracy: 0.05)
+        }
         let roof = model.boxes.filter { $0.bottom > 2 }.sorted { $0.lo.y > $1.lo.y }
         XCTAssertEqual(roof.count, 4)
         XCTAssertEqual(roof[0].top, 2.92, accuracy: 0.05)
         for (a, b) in zip(roof, roof.dropFirst()) { XCTAssertLessThan(b.top, a.top) }
-        for r in roof { XCTAssertGreaterThan(r.hi.x - r.lo.x, walls[0].hi.x - walls[0].lo.x) }
+        for r in roof { XCTAssertGreaterThan(r.hi.x - r.lo.x, whi.x - wlo.x) }
+        // A floor inside to stand on, a step up from the apron, within the walls.
+        let floors = model.boxes.filter { $0.kind == .floor }
+        XCTAssertEqual(floors.count, 1)
+        XCTAssertEqual(floors.first?.top ?? 0, 0.12, accuracy: 0.01)
+        XCTAssertGreaterThan(floors.first?.lo.x ?? 0, wlo.x)
+        XCTAssertLessThan(floors.first?.hi.y ?? 9, whi.y)
+        // Its door hangs in the doorway: hinged on the jamb away from the window, left ajar.
+        XCTAssertEqual(model.doors.map(\.name), ["DOOR_front"])
+        if let d = model.doors.first {
+            XCTAssertEqual(d.hinge.x, front.last?.lo.x ?? 0, accuracy: 0.1)
+            XCTAssertEqual(d.hinge.y, 1.4, accuracy: 0.05)
+            XCTAssertNotEqual(d.open, 0)
+        }
+        // A room inside, seen into through the doorway.
+        let plan = try XCTUnwrap(model.plan)
+        XCTAssertEqual(plan.rooms.map(\.name), ["shack"])
+        XCTAssertEqual(plan.problems, [])
     }
 
     /// The chocks and tow bar left on the apron, as built by models/chocks_towbar.py: small,
