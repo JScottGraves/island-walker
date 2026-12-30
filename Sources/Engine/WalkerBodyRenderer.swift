@@ -63,7 +63,7 @@ final class WalkerBodyRenderer {
 
     /// WalkerDraw in MSL: each part's matrix from its modelled place to camera-relative space,
     /// this frame and last frame (to last frame's camera); opacity, whether last frame is
-    /// known, the LEDs' radiance.
+    /// known, the LEDs' radiance, the lenses' radiance (lit headlamps).
     struct Draw {
         var now: [simd_float4x4]
         var before: [simd_float4x4]
@@ -169,7 +169,7 @@ final class WalkerBodyRenderer {
         var previous: (parts: [simd_double4x4], eye: SIMD3<Double>)?
 
         /// This frame's matrices for the pose seen from `eye`.
-        mutating func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool) -> Draw {
+        mutating func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool, lens: Float = 0) -> Draw {
             let count = Swift.max(WalkerBodyRenderer.partCount, 1)
             let world = (0..<count).map { pose.world($0) }
             func relative(_ m: simd_double4x4, _ eye: SIMD3<Double>) -> simd_float4x4 {
@@ -186,7 +186,7 @@ final class WalkerBodyRenderer {
                 known = 1
             }
             previous = (world, eye)
-            return Draw(now: now, before: before, info: SIMD4(Float(pose.opacity), known, Float(WalkerBodyRenderer.ledRadiance), 0))
+            return Draw(now: now, before: before, info: SIMD4(Float(pose.opacity), known, Float(WalkerBodyRenderer.ledRadiance), lens))
         }
     }
 
@@ -251,8 +251,9 @@ final class WalkerBodyRenderer {
         shadeDepthState = ds
     }
 
-    func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool) -> Draw {
-        let draw = matrices.draw(pose: pose, eye: eye, historyValid: historyValid)
+    /// `lens`: the radiance of the lenses' glass while the headlamps are lit (Headlamps), 0 off.
+    func draw(pose: WalkerBodyPose, eye: SIMD3<Double>, historyValid: Bool, lens: Float = 0) -> Draw {
+        let draw = matrices.draw(pose: pose, eye: eye, historyValid: historyValid, lens: lens)
         let bytes = draw.bytes
         drawBuffer = vertices.device.makeBuffer(bytes: bytes, length: bytes.count * MemoryLayout<SIMD4<Float>>.stride,
                                                 options: .storageModeShared)

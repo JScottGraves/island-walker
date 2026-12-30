@@ -311,8 +311,10 @@ enum Snapshots {
     }
 
     /// `--lamps off|hps|lps`: keep the lamps dark, or light the sodium ones with that type
-    /// (the pilot shack's incandescent door bulb stays as it is).
+    /// (the pilot shack's incandescent door bulb stays as it is). `--headlamps off`: the
+    /// walker's eyes give no light (Headlamps).
     static func configureLamps(_ renderer: TerrainRenderer) {
+        if option("--headlamps") == "off" { renderer.headlamps = false }
         switch option("--lamps") {
         case "off": renderer.lampsOff = true
         case let name?: renderer.lampType = SodiumLamp(rawValue: name)

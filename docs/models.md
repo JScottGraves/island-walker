@@ -450,7 +450,8 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
   `lps` (low-pressure sodium, the single 589 nm line: everything a shade of orange, starting as
   a dim neon-red glow and full after about 10 minutes). `SodiumLamp` holds their colours and
   warm-up; or `incandescent`, a plain bulb near 2,700 K that is full the moment it is switched
-  on (the pilot shack's door light). `--lamps off|hps|lps` overrides the sodium lamps in the
+  on (the pilot shack's door light); `led` is a neutral white LED near 4,000 K, full at once (the
+  walker's headlamps). `--lamps off|hps|lps` overrides the sodium lamps in the
   app (the bulb stays a bulb).
 - **Brightness and reach.** The structure's `lampIntensity` property sets its lamps' intensity
   (renderer irradiance at 1 m on the axis; `Floodlights.intensity`, 40, when it has none). A
@@ -482,6 +483,18 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
   only the glass and the halo light up.
 - **Brightness.** `Floodlights.intensity` is far above a real floodlight's: the renderer's
   eye adapts to the night only 8× (SunPath's exposure cap), so this is what reads as a lit apron.
+
+**The walker's headlamps.** From dusk to dawn (the same photocell) each of the robot macaque's
+camera lenses is a spot lamp (`Headlamps`, Engine): a white LED near 4,000 K (`LampType.led`),
+found from the lens glass on the head part and aimed along its axis tipped 5° down, moving
+with the head every frame. Each is intensity 3 with a 10°/30° cone, fades out by 35 m and dims
+what is within 2 m of it (as adaptive headlamps do), throws no light behind the head, and
+draws no halo; the lens glass glows instead. They go through the same light grid, shadow
+rays (the buildings, and the walker's own arms and legs) and shading as the structures'
+lamps, so they light terrain, plants, building outsides and insides alike. H switches them
+off and on; `--headlamps off` starts with them off, and `--lamps off` darkens them as well.
+To pay for their rays, the sun's shadow pass is skipped at night once the sun gives no light
+(one frame darkens its texture, later frames leave it).
 
 Loose props such as the chocks need no zone of their own: they lie on the apron's concrete
 (`Airstrip.chocks`, a structure with `zones: []`, level with the apron's grade line). They cost

@@ -114,13 +114,17 @@ public enum LampType: Equatable, Sendable {
     case sodium(SodiumLamp)
     /// A tungsten filament near 2,700 K: warm white, full the instant it's switched on.
     case incandescent
+    /// A neutral white LED near 4,000 K, as in a headlamp (the walker's eyes): full at once.
+    case led
 
-    /// "hps", "lps" or "incandescent"; nil for anything else.
+    /// "hps", "lps", "incandescent" or "led"; nil for anything else.
     public init?(property: String) {
         if let sodium = SodiumLamp(rawValue: property) {
             self = .sodium(sodium)
         } else if property == "incandescent" {
             self = .incandescent
+        } else if property == "led" {
+            self = .led
         } else {
             return nil
         }
@@ -132,6 +136,8 @@ public enum LampType: Equatable, Sendable {
         case .sodium(let s): return s.colour
         // 2,700 K on the Planckian locus (CIE 1931 x 0.4599, y 0.4106).
         case .incandescent: return SodiumLamp.normalised(SodiumLamp.rgb(x: 0.4599, y: 0.4106))
+        // 4,000 K on the Planckian locus (x 0.3805, y 0.3768).
+        case .led: return SodiumLamp.normalised(SodiumLamp.rgb(x: 0.3805, y: 0.3768))
         }
     }
 
@@ -145,7 +151,7 @@ public enum LampType: Equatable, Sendable {
     public func state(minutesOn m: Double) -> (output: Double, colour: SIMD3<Double>) {
         switch self {
         case .sodium(let s): return s.state(minutesOn: m)
-        case .incandescent: return (1, colour)
+        case .incandescent, .led: return (1, colour)
         }
     }
 }

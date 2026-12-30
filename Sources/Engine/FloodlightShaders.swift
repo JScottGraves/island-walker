@@ -52,7 +52,9 @@ kernel void lampTiles(constant Uniforms &u [[buffer(0)]],
                 LampData L = lamps[w * 32u + b];
                 float3 l = L.position.xyz - s.p;
                 float d = length(l);
-                if (d < L.extra.y && (s.tree || dot(s.n, l) > -0.1 * d) && lampReaches(L, s.p, volumes, cells))
+                // A headlamp (extra.z ≥ 4) only within its beam and the faint ring round it.
+                bool aimed = L.extra.z < 3.5 || dot(l, L.direction.xyz) < -0.25 * d;
+                if (d < L.extra.y && aimed && (s.tree || dot(s.n, l) > -0.1 * d) && lampReaches(L, s.p, volumes, cells))
                     bits |= 1u << b;
             }
         }
@@ -181,9 +183,11 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
     uint2 g = min(gid * 2u + lampBlockPixel(u), size - 1u);
     float z = depth.read(g);
     if (z >= 1.0) { out.write(lampSampleWord(float3(1.0), 0.0, -1), gid); return; }
-    SunSurface s = sunSurface(surface, depth, g);
     const device uint *tile = tiles + lampTileIndex(u, float2(g)) * (kTileLamps + 1u);
     uint count = min(tile[0], kTileLamps);
+    // No lamp reaches the tile (most of the view, with only the headlamps lit): nothing to trace.
+    if (count == 0u) { out.write(lampSampleWord(float3(1.0), 1.0 - z, -1), gid); return; }
+    SunSurface s = sunSurface(surface, depth, g);
     float3 origin = kBuildingShadows ? float3(buildingOrigin) : float3(0.0);
     // The whole light, the strongest lamp, and the rest's total.
     float3 whole = float3(0.0);
@@ -271,6 +275,7 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
 // frame's camera.
 kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
                         const device LampData *lamps [[buffer(1)]],
+                        const device uint *tiles [[buffer(2)]],
                         texture2d<uint, access::read> raw [[texture(0)]],
                         texture2d<uint, access::read> surface [[texture(1)]],
                         depth2d<float, access::read> depth [[texture(2)]],
@@ -282,6 +287,13 @@ kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
     if (any(g >= size)) return;
     float z = depth.read(g);
     if (z >= 1.0) { out.write(half4(1.0, 1.0, 1.0, 0.0), g); nextHistory.write(half4(1.0, 1.0, 1.0, 0.0), g); return; }
+    // No lamp reaches the tile: the shading lights nothing there, so neither ratio nor history
+    // matters (the history is left marked as unknown, at no distance).
+    if (tiles[lampTileIndex(u, float2(g)) * (kTileLamps + 1u)] == 0u) {
+        out.write(half4(1.0, 1.0, 1.0, 0.0), g);
+        nextHistory.write(half4(1.0, 1.0, 1.0, -1.0), g);
+        return;
+    }
     SunSurface s = sunSurface(surface, depth, g);
     // 1 − depth goes as 1 / distance with this projection.
     float near = 1.0 - z;
@@ -330,10 +342,10 @@ kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
                     // penumbra settles; moving, a shorter one, so nothing trails.
                     float moved = length(at - (float2(g) + 0.5));
                     float fresh = mix(0.1, 0.25, saturate(moved - 0.25));
-                    // Light from a lamp that moved this frame (extra.z ≥ 2): the history is of
+                    // Light from a lamp that moved this frame (extra.z + 2): the history is of
                     // shadows that have since shifted, so it counts for little and is held
                     // to the neighbourhood's range (no trail behind a swinging lamp).
-                    if (strongest > 0u && lamps[strongest - 1u].extra.z > 1.5) {
+                    if (strongest > 0u && fmod(lamps[strongest - 1u].extra.z, 4.0) > 1.5) {
                         past = clamp(float3(h.rgb), lo, hi);
                         fresh = 0.35;
                     }

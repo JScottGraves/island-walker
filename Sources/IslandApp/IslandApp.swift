@@ -40,6 +40,8 @@ import Walker
 // L opens the landmark selector: every structure the site planner placed (the airstrip, apron,
 // hangar, control tower, cargo yard, shipwreck…, read from the bundle's structures.json), each
 // a teleport on foot; arrows and Return or 1–9 pick one, Esc or L closes it.
+// From dusk to dawn the walker's eyes are headlamps lighting the way (Headlamps); H switches
+// them off and on, `--headlamps off` starts with them off.
 // `--view airstrip` (or `--camera airstrip`) starts at the runway's threshold looking down it; `--structures off`
 // draws the island as if it had none (its heights stay graded), `--models off` without the Blender models they name; `--lamps off|hps|lps` keeps the
 // apron floodlight dark or swaps its sodium lamps (high or low pressure); `--upkeep 1` keeps structures whose bundle doesn't say
@@ -185,6 +187,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
     var debugOverlay = false
     var vWasDown = false
     var gWasDown = false
+    var hWasDown = false
     var flying = false
     var flyHeight = 0.0
     /// The chase camera's eye last frame (where F starts flying from).
@@ -221,7 +224,7 @@ final class Coordinator: NSObject, MTKViewDelegate {
     let kF: UInt16 = 3, kSpace: UInt16 = 49, kC: UInt16 = 8
     let kP: UInt16 = 35, kR: UInt16 = 15, kV: UInt16 = 9, kG: UInt16 = 5
     let kT: UInt16 = 17, kLeftBracket: UInt16 = 33, kRightBracket: UInt16 = 30, kQ: UInt16 = 12
-    let kL: UInt16 = 37
+    let kL: UInt16 = 37, kH: UInt16 = 4
 
     init(picker: LandmarkPicker) {
         self.picker = picker
@@ -431,6 +434,13 @@ final class Coordinator: NSObject, MTKViewDelegate {
         let gDown = view.keys.contains(kG)
         if gDown && !gWasDown { debugOverlay.toggle(); shownTick = -1 }
         gWasDown = gDown
+        // H: the headlamps (the eyes' lights at night) off and on.
+        let hDown = view.keys.contains(kH)
+        if hDown && !hWasDown {
+            renderer.headlamps.toggle()
+            print("headlamps \(renderer.headlamps ? "on" : "off")")
+        }
+        hWasDown = hDown
 
         // P switches the ground textures' parallax off and back on, for comparing.
         let pDown = view.keys.contains(kP)

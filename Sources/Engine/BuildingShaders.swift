@@ -1012,7 +1012,12 @@ fragment float4 buildingFragment(BuildingOut in [[stage_in]], constant Uniforms 
         }
         color += lamps.lamps[nearest].colour.rgb * u.lampGlass.x * (0.35 + 0.65 * saturate(dot(n, v)));
     }
-    // The walker's LEDs, always lit (their colour times their radiance is the tint).
+    // The walker's LEDs, always lit (their colour times their radiance is the tint), and its
+    // lenses while the headlamps are on, brightest looking into them.
+    if (in.material == kWalkerLens) {
+        float3 v = normalize(-in.relative);
+        color += in.tint * (0.15 + 0.85 * pow(saturate(dot(n, v)), 2.0));
+    }
     if (in.material == kWalkerLight) {
         float3 v = normalize(-in.relative);
         color += in.tint * (0.4 + 0.6 * saturate(dot(n, v)));
@@ -1042,7 +1047,7 @@ struct WalkerDraw {
     float4x4 now[kWalkerParts];     // each part, modelled → camera-relative, this frame
     float4x4 before[kWalkerParts];  // each part, modelled → last frame's camera-relative, last frame
     float4 info;                    // opacity (1 solid, dithered out below), 1 if last frame's pose is known,
-                                    // the LEDs' radiance
+                                    // the LEDs' radiance, the lenses' radiance (the headlamps lit; 0 off)
 };
 
 struct WalkerPrepassOut {
@@ -1093,6 +1098,8 @@ vertex BuildingOut walkerShadeVertex(uint vid [[vertex_id]],
     // The LEDs in their own colour at their radiance (WalkerBodyRenderer.ledRadiance).
     o.walker = 1;
     if (o.material == kWalkerLight) o.tint *= w.info.z;
+    // The lenses: the headlamps' white LED light at its radiance while they are lit (Headlamps).
+    if (o.material == kWalkerLens) o.tint = float3(1.414, 0.924, 0.533) * w.info.w;   // LampType.led.colour
     return o;
 }
 

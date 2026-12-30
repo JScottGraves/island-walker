@@ -24,16 +24,21 @@ public struct Floodlights: Sendable {
         /// A bulb inside a building (IndoorLight bakes only its bounced light), its light kept
         /// to where it can reach (`LampVolumes`), with a smaller halo.
         public var indoor: Bool = false
+        /// One of the walker's eyes (Headlamps): a beam with no halo and no light behind it.
+        public var headlamp: Bool = false
         /// How far (m) its shadow rays stop short of it: clear of a floodlight's own head and
-        /// arm; a few centimetres for a bulb, whose shade must still cast its shadow.
-        public var clearance: Float { indoor ? 0.05 : 0.8 }
+        /// arm; a few centimetres for a bulb, whose shade must still cast its shadow; clear of
+        /// the lens's rim for a headlamp, so the walker's arms and legs still cast theirs.
+        public var clearance: Float { headlamp ? Floodlights.headlampClearance : indoor ? 0.05 : 0.8 }
         /// Its building (`interiors`) and its position in that building's frame (u, v, up),
         /// for a bulb.
         public var interior: Int? = nil
         public var local: SIMD3<Float> = .zero
         /// How far (m) its light reaches before it is faded out: a floodlight's from its
         /// intensity (`range`), a bulb's `bulbReach`.
-        public var reach: Float { indoor ? Floodlights.bulbReach : Floodlights.range(intensity: intensity) }
+        public var reach: Float {
+            headlamp ? Floodlights.headlampReach : indoor ? Floodlights.bulbReach : Floodlights.range(intensity: intensity)
+        }
     }
 
     /// A building with an inside, whose bulbs are lamps: where its floors are (its frame) and
@@ -60,14 +65,14 @@ public struct Floodlights: Sendable {
         public var direction: SIMD4<Float>  // aim, cos outer cone
         public var colour: SIMD4<Float>     // colour at its output (rgb), intensity
         public var extra: SIMD4<Float>      // shadow rays' clearance (m), reach (m), 1 for a building's bulb
-                                            // + 2 if it moved this frame, 1 + its LampVolumes grid × 32 + bit
-                                            // (0 without)
+                                            // + 2 if it moved this frame + 4 for a headlamp, 1 + its
+                                            // LampVolumes grid × 32 + bit (0 without)
 
         public init(_ lamp: Lamp, colour: SIMD3<Float>, volume: (grid: Int, bit: Int)? = nil, moving: Bool = false) {
             position = SIMD4(lamp.position, lamp.cosInner)
             direction = SIMD4(lamp.direction, lamp.cosOuter)
             self.colour = SIMD4(colour, lamp.intensity)
-            extra = SIMD4(lamp.clearance, lamp.reach, (lamp.indoor ? 1 : 0) + (moving ? 2 : 0),
+            extra = SIMD4(lamp.clearance, lamp.reach, (lamp.indoor ? 1 : 0) + (moving ? 2 : 0) + (lamp.headlamp ? 4 : 0),
                           volume.map { Float(1 + $0.grid * 32 + $0.bit) } ?? 0)
         }
     }
@@ -95,6 +100,13 @@ public struct Floodlights: Sendable {
         }
         return kept.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(maxVisibleLamps).map(\.0)
     }
+
+    /// How far (m) short of a headlamp (Headlamps) its shadow rays stop: clear of the lens
+    /// barrel's rim and the brow round it.
+    public static let headlampClearance: Float = 0.12
+    /// A headlamp's reach (m): past it what little light is left goes unseen against the
+    /// night, and its shadow rays and denoising cost nothing there.
+    public static let headlampReach: Float = 35
 
     /// A bulb's reach (m): its light (a quarter of a floodlight's at 1 m, falling with the
     /// square of the distance) is a few thousandths of it past here, under the bounced light.
