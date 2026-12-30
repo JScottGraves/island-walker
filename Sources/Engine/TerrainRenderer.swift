@@ -167,6 +167,15 @@ public final class TerrainRenderer {
     let cirrusSun: MTLTexture
     /// Share of the sky the cirrus sheet covers (0 for none).
     public var cirrusCoverage = Cirrus.defaultCoverage
+    /// Whether the sea mirrors what the last frame drew (seaReflection); off, it reflects
+    /// only the sky environment (`--reflections off`, for timing).
+    public var seaReflections = true
+    /// Builds the reflection source (seaReflectionSource) from a frame's colour and depth.
+    let reflectionPipeline: MTLComputePipelineState
+    /// Bound where the sea finds no reflection source (the first frame at a camera, or off).
+    let noReflection: MTLTexture
+    /// Whether `targets.reflection` holds the last frame, drawn from the same history.
+    var reflectionValid = false
     /// Per-size render targets: terrain depth (read by the cloud march), this frame's
     /// reduced-resolution clouds, and the two cloud histories the resolve ping-pongs between.
     struct Targets {
@@ -188,6 +197,9 @@ public final class TerrainRenderer {
         let lampHistory: [MTLTexture], lampTiles: MTLBuffer?
         let clouds: MTLTexture, cloudDistance: MTLTexture
         let history: [MTLTexture], historyDistance: [MTLTexture]
+        /// The last frame at half resolution for the sea's reflections (seaReflectionSource),
+        /// with mips; only when the frame is drawn into a texture of its own.
+        let reflection: MTLTexture?
     }
     var targets: Targets?
     var historyIndex = 0
@@ -498,6 +510,14 @@ public final class TerrainRenderer {
                                                           field: try device.makeComputePipelineState(function: cirrusField),
                                                           atlas: try device.makeComputePipelineState(function: cirrusAtlas))
         cirrusSun = try TerrainRenderer.cirrusSunTexture(device: device)
+        guard let reflectionSource = library.makeFunction(name: "seaReflectionSource") else {
+            throw RendererError.setup("sea reflection source")
+        }
+        reflectionPipeline = try device.makeComputePipelineState(function: reflectionSource)
+        let blankDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false)
+        blankDesc.usage = .shaderRead
+        guard let blank = device.makeTexture(descriptor: blankDesc) else { throw RendererError.setup("no reflection") }
+        noReflection = blank
 
         let prepassDesc = MTLDepthStencilDescriptor()
         prepassDesc.depthCompareFunction = .less
@@ -1276,11 +1296,20 @@ public final class TerrainRenderer {
               let clouds = reduced(.rgba16Float), let cloudDistance = reduced(.rg32Float),
               let h0 = reduced(.rgba16Float), let h1 = reduced(.rgba16Float),
               let d0 = reduced(.rg32Float), let d1 = reduced(.rg32Float) else { return nil }
+        var reflection: MTLTexture?
+        if color != nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: (width + 1) / 2,
+                                                             height: (height + 1) / 2, mipmapped: true)
+            d.usage = [.shaderRead, .shaderWrite]
+            d.storageMode = .private
+            reflection = device.makeTexture(descriptor: d)
+        }
         return Targets(width: width, height: height, outputWidth: outputWidth, outputHeight: outputHeight,
                        drawableWidth: drawableWidth, drawableHeight: drawableHeight,
                        color: color, motion: motion, upscaled: upscaled, scaler: scaler, resolved: resolved, depth: depth, surface: surface, sun: sun, nearSun: nearSun, lamp: lamp,
                        lampRaw: lampRaw, lampHistory: lampHistory, lampTiles: lampTiles,
-                       clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1])
+                       clouds: clouds, cloudDistance: cloudDistance, history: [h0, h1], historyDistance: [d0, d1],
+                       reflection: reflection)
     }
 
     struct FrameTerrain {
@@ -1575,7 +1604,10 @@ public final class TerrainRenderer {
                              aspect: Double(aspect), terrainParams: terrainParams, detail: detail,
                              pages: frameTerrain.pages, tiles: streamer.tiles)
         // The sea's waves for this moment, its nodes and the sky it reflects.
-        ocean.update(cmd, uniforms: &u, eye: eye, viewProjection: viewProjection, time: clock, skyView: skyView, cloudMap: cloudMap)
+        ocean.update(cmd, uniforms: &u, eye: eye, viewProjection: viewProjection, time: clock, skyView: skyView, cloudMap: cloudMap,
+                     cirrusNoise: cirrusNoise, cirrusSun: cirrusSun)
+        // The last frame for the sea to mirror, if it was drawn from this history.
+        let mirror = seaReflections && historyValid && reflectionValid ? targets.reflection ?? noReflection : noReflection
         stats.oceanNodes = ocean.drawnNodes
         ocean.updateLip(cmd, uniforms: &u, terrainParams: terrainParams, eye: eye, time: clock)
 
@@ -1745,6 +1777,7 @@ public final class TerrainRenderer {
         shade.setFragmentTextures([skyView, cloudMap, targets.history[next], targets.historyDistance[next], cloudShadows],
                                   range: 0..<5)
         ocean.bindSky(shade)
+        shade.setFragmentTexture(mirror, index: 14)
         shade.setFragmentTexture(galaxy, index: 20)
         shade.setFragmentTextures([cirrusNoise, cirrusSun], range: 22..<24)
         shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -1788,6 +1821,7 @@ public final class TerrainRenderer {
                                   range: 0..<5)
         if let sun = targets.sun { shade.setFragmentTexture(sun, index: 5) }
         bindTerrain(shade, frame: frameTerrain)
+        shade.setFragmentTexture(mirror, index: 14)
         ocean.drawShading(shade, uniforms: &u, terrainParams: terrainParams, pages: frameTerrain.pages, tiles: streamer.tiles)
         // Then the breakers' lips and spray over it.
         ocean.drawLip(shade, uniforms: &u)
@@ -1801,6 +1835,26 @@ public final class TerrainRenderer {
             shade.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: visibleLamps.count)
         }
         shade.endEncoding()
+
+        // The sea's reflection source for the next frame: this frame at half resolution, its
+        // tone mapping undone, with mips for rough water's blur. Not when no sea is drawn (indoors,
+        // inland): a frame that comes upon the sea mirrors only the sky environment once.
+        reflectionValid = false
+        if seaReflections, ocean.drawnNodes > 0, let reflection = targets.reflection, let drawn = targets.color,
+           let enc = postCmd.makeComputeCommandEncoder() {
+            enc.label = "reflection source"
+            enc.setComputePipelineState(reflectionPipeline)
+            enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setTextures([drawn, targets.depth, reflection, skyView], range: 0..<4)
+            enc.dispatchThreads(MTLSize(width: reflection.width, height: reflection.height, depth: 1), threadsPerThreadgroup: group)
+            enc.endEncoding()
+            if let blit = postCmd.makeBlitCommandEncoder() {
+                blit.label = "reflection mips"
+                blit.generateMipmaps(for: reflection)
+                blit.endEncoding()
+                reflectionValid = true
+            }
+        }
 
 
         // 5. With upscaling: the frames so far accumulated to the output size, then copied into it.

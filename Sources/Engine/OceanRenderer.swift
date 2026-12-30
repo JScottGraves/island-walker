@@ -400,7 +400,8 @@ final class OceanRenderer {
     /// Picks this frame's sea nodes and runs the waves forward to `time` (seconds), then
     /// rebuilds the sky environment if the sun, the clouds or the camera moved enough.
     func update(_ cmd: MTLCommandBuffer, uniforms: inout TerrainRenderer.Uniforms, eye: SIMD3<Double>,
-                viewProjection m: simd_float4x4, time: Double, skyView: MTLTexture, cloudMap: MTLTexture) {
+                viewProjection m: simd_float4x4, time: Double, skyView: MTLTexture, cloudMap: MTLTexture,
+                cirrusNoise: MTLTexture, cirrusSun: MTLTexture) {
         // Nodes, culled against the plain projection in camera-relative space.
         func row(_ i: Int) -> SIMD4<Double> {
             SIMD4(Double(m.columns.0[i]), Double(m.columns.1[i]), Double(m.columns.2[i]), Double(m.columns.3[i]))
@@ -521,7 +522,7 @@ final class OceanRenderer {
             if rebuild {
                 enc.setComputePipelineState(environmentPipeline)
                 enc.setBytes(&uniforms, length: MemoryLayout<TerrainRenderer.Uniforms>.stride, index: 0)
-                enc.setTextures([skyView, cloudMap, environment], range: 0..<3)
+                enc.setTextures([skyView, cloudMap, environment, cirrusNoise, cirrusSun], range: 0..<5)
                 enc.dispatchThreads(MTLSize(width: environment.width, height: environment.height, depth: 1),
                                     threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
             }
