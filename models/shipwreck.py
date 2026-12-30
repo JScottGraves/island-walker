@@ -118,6 +118,90 @@ def shade(ob):
     me.set_sharp_from_angle(angle=math.radians(ANGLE))
 
 
+# The superstructure's flat walls, roofs and decks: Meshy's plating there is lumpy (triangles
+# leaning up to 50° off the wall), and shaded smooth over the lumps the walls lit up in
+# triangular wedges in the game. Each flat panel is shaded by its own plane instead.
+FLAT_LEAN = 45.0     # degrees: a face this near a wall's axis (±x, ±y, up) belongs to it
+FLAT_AREA = 0.3      # m²: smaller patches (sills, ledges, window posts) keep their shading
+FLAT_REACH = 0.35   # metres: how far round a corner the rest of its faces are blended
+FLAT_TURN = 50.0     # degrees: faces turned further than this from a face aren't blended into it
+FLAT_HALF = 3.1      # metres either side of the centre line: the hull's own sides stay as they are
+
+
+def flat_walls(ob, above):
+    """Shades every flat panel of the superstructure (aft of SUPER_X, over `above`) by its
+    plane: its corners all take the panel's mean normal. Set before the bake, so the normal
+    map is baked against it. Returns the number of panels."""
+    me = ob.data
+    axes = [Vector(a) for a in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1))]
+    lean = math.cos(math.radians(FLAT_LEAN))
+    label = {}
+    for p in me.polygons:
+        c = p.center
+        if c.x > SUPER_X + 0.3 or c.z < above or abs(c.y) > FLAT_HALF:
+            continue
+        k = max(range(len(axes)), key=lambda i: p.normal.dot(axes[i]))
+        if p.normal.dot(axes[k]) > lean:
+            label[p.index] = k
+    by_edge = {}
+    for p in me.polygons:
+        if p.index in label:
+            for e in p.edge_keys:
+                by_edge.setdefault(e, []).append(p.index)
+    normals = [Vector(n.vector) for n in me.corner_normals]
+    seen, panels = set(), 0
+    for start in label:
+        if start in seen:
+            continue
+        group, todo = [], [start]
+        seen.add(start)
+        while todo:
+            f = todo.pop()
+            group.append(f)
+            for e in me.polygons[f].edge_keys:
+                for g in by_edge[e]:
+                    if g not in seen and label[g] == label[start]:
+                        seen.add(g)
+                        todo.append(g)
+        area = sum(me.polygons[f].area for f in group)
+        if area < FLAT_AREA:
+            continue
+        n = sum((me.polygons[f].normal * me.polygons[f].area for f in group), Vector()).normalized()
+        for f in group:
+            for li in me.polygons[f].loop_indices:
+                normals[li] = n
+        panels += 1
+    # The rest (rounded corners, the funnel, coamings): each corner the mean of the faces
+    # round it within FLAT_REACH that face its own way, so the lumps blend out smoothly.
+    from mathutils.kdtree import KDTree
+    own = {}                                  # a panel's faces blend in as the panel
+    for f in seen:
+        n = normals[me.polygons[f].loop_indices[0]]
+        if n != Vector(me.corner_normals[me.polygons[f].loop_indices[0]].vector):
+            own[f] = n
+    flat = set(own)
+    rest = [p for p in me.polygons if p.index not in flat and p.center.x < SUPER_X + 0.3
+            and p.center.z > above and abs(p.center.y) < FLAT_HALF]
+    tree = KDTree(len(me.polygons))
+    for p in me.polygons:
+        tree.insert(p.center, p.index)
+    tree.balance()
+    turn = math.cos(math.radians(FLAT_TURN))
+    for p in rest:
+        for li, vi in zip(p.loop_indices, p.vertices):
+            n = Vector()
+            for _, j, _ in tree.find_range(me.vertices[vi].co, FLAT_REACH):
+                q = me.polygons[j]
+                qn = own.get(j, q.normal)
+                if qn.dot(p.normal) > turn:
+                    n += qn * q.area
+            if n.length > 0:
+                normals[li] = n.normalized()
+    me.normals_split_custom_set(normals)
+    print(f"flat walls: {panels} panels, {len(flat)} faces; {len(rest)} faces blended")
+    return panels
+
+
 # ---- UVs and bake ----
 
 def sheet_of(c, n):
@@ -746,6 +830,10 @@ def build(meshy_blend, out=None):
     lo_ob.name = lo_ob.data.name = f"meshy_{NAME}"
     bpy.context.scene.collection.objects.link(lo_ob)
     shade(lo_ob)
+    # Both: baked from Meshy's lumpy normals, the normal map would carry the lumps back in.
+    deck = levels_of(Probe(lo_ob))["deck"]
+    flat_walls(hi_ob, deck - 0.3)
+    flat_walls(lo_ob, deck - 0.3)
     texel = unwrap(lo_ob)
     paths, depth = hangar.bake(hi_ob, lo_ob, texel, cage=0.05)
     materials(lo_ob, paths, depth)
@@ -762,6 +850,7 @@ def build(meshy_blend, out=None):
     sill = breach(lo_ob, probe, kit.M["steel"])
     plate_ramp = plate(coll, sill, outside, kit.M["steel"])
     wheelhouse(lo_ob, lv["boat"], kit.M["trim"], kit.M["steel"])
+    flat_walls(lo_ob, lv["deck"] - 0.3)      # again: the doorway's cut faces lost theirs
     stairs(kit, coll, lv)
     colliders(kit, Probe(lo_ob), lv, sill, plate_ramp)
     gear = collection("gear")

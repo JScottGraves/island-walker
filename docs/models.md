@@ -379,7 +379,8 @@ hold's sand graded flat and bare (`Sources/IslandGen/Structures/Shipwreck.swift`
     blender -b --factory-startup --python models/shipwreck.py -- ~/JScottGraves/meshy/shipwreck/hull-meshy.blend [--out DIR]
 
 Meshy's 30,000 triangles are the budget, so nothing is decimated: the hull is turned bow to
-+X, scaled to 34 m long, sunk 2.4 m into the sand (`KEEL`), shaded by angle, unwrapped by
++X, scaled to 34 m long, sunk 2.4 m into the sand (`KEEL`), shaded by angle, its
+superstructure's flat panels shaded flat (`flat_walls`, below), unwrapped by
 projection in metres into four 2048² sheets (the two sides, the decks and hold, the
 superstructure; about 1.2 to 1.5 cm a texel) and Meshy's maps baked onto them with
 hangar.py's bake (the relief's height in the metal-rough map's red). Then the way in, all of it
@@ -395,6 +396,14 @@ measured off the fitted hull by ray casts (the constants at the top of the scrip
 - **Wheelhouse.** Meshy's doorway is a slot opening into the wall's cavity: a 1 m doorway is cut
   through both skins forward of it, and the inside (smeared in Meshy's texture) is repainted
   with the kit's paint and rust. The wheel and the telegraph are built here (`helm`).
+- **Flat walls.** Meshy's plating is lumpy (triangles leaning up to 50° off a wall), and
+  shaded smooth over the lumps the wheelhouse and deckhouse lit up in triangular wedges.
+  `flat_walls` gives every flat panel aft of the hold (faces within 45° of ±x, ±y or up,
+  joined, over 0.3 m²) its plane's normal, and blends the rest there (rounded corners, the
+  funnel) over 35 cm. It's set on Meshy's copy too before the bake, or the normal map would
+  carry the lumps back in, and again after the doorway's cut. `ShipwreckTests` checks the
+  wheelhouse walls. Meshy's remesh at 155k triangles was tried and turned down: it melts the
+  railings and window frames, as it can't add detail the 30k model doesn't have.
 - **Colliders.** Floors run on under the walls round them (a floor's edge at a wall's face reads
   to the walker as a ledge to drop off before the wall is met); WALL_ boxes round the hull with
   a gap at the breach, the coaming, the railings and the wheelhouse.

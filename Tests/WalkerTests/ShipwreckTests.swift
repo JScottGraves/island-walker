@@ -63,6 +63,39 @@ final class ShipwreckTests: XCTestCase {
         }
     }
 
+    /// The wheelhouse's flat walls shade flat. Meshy's plating is lumpy (its triangles lean up
+    /// to 50° off the wall), and smooth shading over the lumps lit the walls in triangular
+    /// wedges: every corner on a wall's outside takes the wall's own normal.
+    func testItsWheelhouseWallsShadeFlat() throws {
+        let model = try StructureModel.named("shipwreck")
+        let m = model.mesh
+        let hull = Set(model.textureSets.indices.filter { model.textureSets[$0].name.contains("shipwreck") })
+        let boat = 5.37
+        // (The mesh's frame is Blender's with y turned over.)
+        let walls: [(name: String, lo: SIMD3<Double>, hi: SIMD3<Double>, out: SIMD3<Double>)] = [
+            ("starboard", SIMD3(-12.95, 1.95, boat + 0.05), SIMD3(-8.75, 2.45, boat + 1.2), SIMD3(0, 1, 0)),
+            ("port", SIMD3(-12.95, -2.45, boat + 0.05), SIMD3(-8.75, -1.95, boat + 1.2), SIMD3(0, -1, 0)),
+            ("front", SIMD3(-8.9, -2.0, boat + 0.05), SIMD3(-8.4, 2.0, boat + 1.2), SIMD3(1, 0, 0)),
+        ]
+        for wall in walls {
+            var normals: [SIMD3<Double>] = []
+            for t in stride(from: 0, to: m.indices.count - 2, by: 3) where hull.contains(Int(m.vertices[Int(m.indices[t])].textureSet)) {
+                let v = (0..<3).map { m.vertices[Int(m.indices[t + $0])] }
+                let p = v.map { SIMD3<Double>(Double($0.position.x), Double($0.position.y), Double($0.position.z)) }
+                let c = (p[0] + p[1] + p[2]) / 3
+                guard all(c .> wall.lo) && all(c .< wall.hi) else { continue }
+                let n = v.map { simd_normalize(SIMD3<Double>($0.normal)) }
+                guard simd_dot((n[0] + n[1] + n[2]) / 3, wall.out) > 0.6 else { continue }
+                normals += n
+            }
+            XCTAssertGreaterThan(normals.count, 30, wall.name)
+            let mean = simd_normalize(normals.reduce(.zero, +))
+            let off = normals.map { acos(min(1, simd_dot($0, mean))) * 180 / .pi }.sorted()
+            let p90 = off[off.count * 9 / 10]
+            XCTAssertLessThan(p90, 4, "\(wall.name) wall: 1 corner in 10 shaded \(Int(p90))° or more off the wall")
+        }
+    }
+
     /// Steered from waypoint to waypoint (Blender's x, y; the floor it should be on there).
     func testWalksInAndUpToTheWheelhouse() throws {
         var w = try Self.world()
