@@ -486,12 +486,16 @@ Structures whose model has spot lights light up at night (`Floodlights` in the e
   root of the intensity for dimmer lamps (`Floodlights.range`): the door light at 2 reaches
   about 49 m, so it costs shadow rays only round the shack. Each lamp lights in its own colour;
   how monochrome the summed light is follows the strongest sodium lamp.
-- **Light.** After the sun rays, the `lampLight` pass traces a shadow ray from every pixel's
-  prepass surface to each lamp that reaches it against the buildings (hangar, tank, the pole
-  itself), so the hangar and the tank cast shadows across the apron, and keeps which lamps
-  each pixel sees, one channel per lamp. The rays stop 0.8 m short of the lamp: going into the
-  floodlight's own small, dense parts was most of their cost. The shading passes then light
-  their surfaces from the lamps they see themselves (`lampsSeen`, `lampsOn`: spot cone with a
+- **Light.** After the sun rays, `lampTiles` lists the lamps reaching each 16 px tile of the
+  picture (up to 15), and `lampSample` traces shadow rays from one pixel of each 2×2 block, a
+  different one each frame, against the buildings, the props and the walker's body (not the
+  terrain or the plants): one to the strongest lamp there (four in the soft edge of a bulb's
+  shadow) and at most one more, to a lamp picked from the rest in proportion to its light. The
+  walker's two headlamps share a ray. That gives the share of the lamps' light that gets
+  through, which `lampDenoise` smooths over neighbours and frames, across tiles that list the
+  same lamps. A floodlight's rays stop 0.8 m short of it: going into its own small, dense parts
+  was most of their cost. The shading passes then light their surfaces with every lamp of their
+  tile times that share (`lampsSeen`, `lampsOn`: spot cone with a
   little spill past it, inverse square faded out by 220 m) with their final normals, so
   parallax relief (ground textures and rock, the asphalt's cracks, bark, block joints and
   faces) and normal-mapped detail (the hangar's corrugated doors) show under the lamps as they

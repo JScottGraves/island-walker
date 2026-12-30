@@ -134,9 +134,16 @@ struct LampData {
 };
 
 // The light grid: the lamps reaching each kLampTile × kLampTile pixel tile of the view, as a
-// count and up to kTileLamps indices into the lamp buffer (lampTiles fills it).
-constant uint kLampTile = 16;
-constant uint kTileLamps = 15;
+// count and up to kTileLamps indices into the lamp buffer (lampTiles fills it). The first word
+// holds the count (lampTileCount) under a hash of the list.
+constant uint kLampTile = \(Floodlights.tilePixels);
+constant uint kTileLamps = \(Floodlights.tileLamps);   // one less than a power of two
+constant uint kLampWords = \(Floodlights.maxVisibleLamps / 32);   // a bit per lamp in the buffer
+
+uint lampTileCount(const device uint *tile) { return tile[0] & kTileLamps; }
+
+// One of the walker's eyes (extra.z has 4 only for them).
+bool lampIsHeadlamp(LampData L) { return L.extra.z > 3.5; }
 
 uint lampTileIndex(constant Uniforms &u, float2 pixel) {
     uint across = (uint(u.frame.x) + kLampTile - 1) / kLampTile;
@@ -485,7 +492,7 @@ float tracedSunAt(texture2d<float, access::read> traced, uint2 pixel) {
 // cracks, bark, block joints) shows under the lamps as it does in the sun, its self-shadow
 // marched towards the strongest. The shadows come from the lamp prepass as a ratio per pixel
 // (rgb): the light the buildings and the walker let through over the unshadowed light, which
-// a couple of shadow rays per pixel estimate however many lamps there are (Heitz et al. 2018,
+// a few shadow rays per 2×2 block estimate however many lamps there are (Heitz et al. 2018,
 // "Combining analytic direct illumination and stochastic shadows"), denoised over time.
 
 // Lamp L's light on a point p before the surface's facing: its colour and intensity, the
@@ -497,11 +504,11 @@ float3 lampBeam(LampData L, float3 p, thread float3 &toLamp, thread float &dist)
     dist = sqrt(d2);
     toLamp = l / max(dist, 1e-4);
     // The beam, and a little spill past its edge off the reflector's rim and the glass, so
-    // the ground under the pole isn't cut off black. A headlamp (extra.z ≥ 4, the walker's
+    // the ground under the pole isn't cut off black. A headlamp (the walker's
     // eyes) spills only a faint ring round its beam, nothing to the sides or behind the head.
     float c = dot(-toLamp, L.direction.xyz);
     float cone = smoothstep(L.direction.w, L.position.w, c);
-    bool head = L.extra.z > 3.5;
+    bool head = lampIsHeadlamp(L);
     cone = max(cone, head ? 0.03 * smoothstep(0.3, L.direction.w, c)
                           : 0.08 * smoothstep(-0.3, L.direction.w, c));
     float window = saturate(1.0 - pow(dist / max(L.extra.y, 1e-3), 4.0));
@@ -570,7 +577,7 @@ LampsSeen lampsSeen(constant Uniforms &u, float3 ratio, const device LampData *l
     ls.ratio = ratio;
     ls.lamps = lamps;
     ls.tile = tile;
-    ls.count = min(tile[0], kTileLamps);
+    ls.count = lampTileCount(tile);
     float best = 1e-6;
     for (uint k = 0; k < ls.count; k++) {
         uint i = tile[1 + k];
@@ -593,7 +600,7 @@ LampsSeen lampsSeen(constant Uniforms &u, texture2d<half, access::read> ratios, 
     ls.ratio = float3(r.rgb);
     ls.lamps = lamps;
     ls.tile = tiles + lampTileIndex(u, position) * (kTileLamps + 1);
-    ls.count = min(ls.tile[0], kTileLamps);
+    ls.count = lampTileCount(ls.tile);
     int strongest = int(r.a + 0.5h) - 1;
     if (strongest >= 0 && ls.count > 0) {
         ls.strongest = strongest;

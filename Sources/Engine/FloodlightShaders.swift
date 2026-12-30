@@ -1,5 +1,5 @@
 /// The lamps at night (Floodlights): `lampTiles` lists the lamps reaching each tile of the
-/// screen, `lampSample` traces a couple of shadow rays per pixel for a ratio of the light the
+/// screen, `lampSample` traces a few shadow rays per 2×2 block for a ratio of the light the
 /// buildings let through, `lampDenoise` smooths it over neighbours and frames, and the shading
 /// passes light with every lamp of their tile and their own final normals times that ratio
 /// (TerrainShaders: lampsSeen, lampsOn). `lampGlow` draws a halo round each lamp in the moist air.
@@ -19,7 +19,8 @@ constant float kBulbRadius = 0.04;
 // as lampWeight traces), the nearest (lowest index: the buffer is nearest first) when more do
 // than the list holds. Surfaces seen through the cab's glass are in the prepass too, so lamps
 // lighting the apron beyond count; a floor doesn't list the bulbs of the floor below, nor a
-// room a bulb certainly can't reach (lampReaches).
+// room a bulb certainly can't reach (lampReaches). The list's first word is its count and a
+// hash of its lamps, so tiles with the same lamps have the same word (lampDenoise).
 kernel void lampTiles(constant Uniforms &u [[buffer(0)]],
                       const device LampData *lamps [[buffer(1)]],
                       device uint *tiles [[buffer(2)]],
@@ -32,9 +33,8 @@ kernel void lampTiles(constant Uniforms &u [[buffer(0)]],
                       uint2 tiles2 [[threadgroups_per_grid]],
                       uint t [[thread_index_in_threadgroup]],
                       uint lane [[thread_index_in_simdgroup]],
-                      uint group [[simdgroup_index_in_threadgroup]],
-                      uint groups [[simdgroups_per_threadgroup]]) {
-    threadgroup atomic_uint hit[8];   // a bit per lamp (Floodlights.maxVisibleLamps = 256)
+                      uint lanes [[threads_per_simdgroup]]) {
+    threadgroup atomic_uint hit[kLampWords];   // a bit per lamp
     uint2 size = uint2(surface.get_width(), surface.get_height());
     // An 8×8 group per tile, one pixel of each 2×2 block (the light falls off smoothly, so no lamp
     // reaches a tile only between them).
@@ -42,18 +42,30 @@ kernel void lampTiles(constant Uniforms &u [[buffer(0)]],
     uint2 q = min(g, size - 1u);
     bool valid = all(g < size) && depth.read(q) < 1.0;
     SunSurface s = sunSurface(surface, depth, q);
-    if (t < 8u) atomic_store_explicit(&hit[t], 0u, memory_order_relaxed);
+    if (t < kLampWords) atomic_store_explicit(&hit[t], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint n = min(uint(u.lampLight.w), 256u);
+    uint n = min(uint(u.lampLight.w), kLampWords * 32u);
+    // The box round this SIMD group's surfaces: a lamp out of reach of it is out of reach of
+    // them all. The group shares out that test, so a crowd of lamps elsewhere costs little.
+    float3 lo = simd_min(valid ? s.p : float3(1e30)), hi = simd_max(valid ? s.p : float3(-1e30));
     for (uint w = 0u; w * 32u < n; w++) {
+        uint near = 0u;
+        for (uint b = lane; b < 32u && w * 32u + b < n; b += lanes) {
+            const device LampData &L = lamps[w * 32u + b];
+            float3 away = max(max(lo - L.position.xyz, L.position.xyz - hi), 0.0);
+            if (dot(away, away) < L.extra.y * L.extra.y) near |= 1u << b;
+        }
+        near = simd_or(near);
+        if (near == 0u) continue;
         uint bits = 0u;
         if (valid) {
-            for (uint b = 0u; b < 32u && w * 32u + b < n; b++) {
+            for (uint left = near; left != 0u; left &= left - 1u) {
+                uint b = ctz(left);
                 LampData L = lamps[w * 32u + b];
                 float3 l = L.position.xyz - s.p;
                 float d = length(l);
-                // A headlamp (extra.z ≥ 4) only within its beam and the faint ring round it.
-                bool aimed = L.extra.z < 3.5 || dot(l, L.direction.xyz) < -0.25 * d;
+                // A headlamp only within its beam and the faint ring round it.
+                bool aimed = !lampIsHeadlamp(L) || dot(l, L.direction.xyz) < -0.25 * d;
                 if (d < L.extra.y && aimed && (s.tree || dot(s.n, l) > -0.1 * d) && lampReaches(L, s.p, volumes, cells))
                     bits |= 1u << b;
             }
@@ -65,7 +77,7 @@ kernel void lampTiles(constant Uniforms &u [[buffer(0)]],
     if (t == 0u) {
         device uint *list = tiles + (tile.y * tiles2.x + tile.x) * (kTileLamps + 1u);
         uint m = 0u;
-        for (uint w = 0u; w < 8u && m < kTileLamps; w++) {
+        for (uint w = 0u; w < kLampWords && m < kTileLamps; w++) {
             uint bits = atomic_load_explicit(&hit[w], memory_order_relaxed);
             while (bits != 0u && m < kTileLamps) {
                 uint b0 = ctz(bits);
@@ -73,7 +85,9 @@ kernel void lampTiles(constant Uniforms &u [[buffer(0)]],
                 list[1u + m++] = w * 32u + b0;
             }
         }
-        list[0] = m;
+        uint hash = 2166136261u;   // FNV-1a
+        for (uint k = 0u; k < m; k++) hash = (hash ^ list[1u + k]) * 16777619u;
+        list[0] = m | (hash * (kTileLamps + 1u));
     }
 }
 
@@ -85,7 +99,7 @@ uint2 lampBlockPixel(constant Uniforms &u) {
     return order[k];
 }
 
-// A pixel's random number in [0, 1) this frame (a PCG hash of the pixel and frame).
+// A random number in [0, 1) for each g and salt (a PCG hash).
 float lampHash(uint2 g, uint salt) {
     uint v = g.x * 1664525u + g.y * 1013904223u + salt * 374761393u;
     v = v * 747796405u + 2891336453u;
@@ -93,15 +107,23 @@ float lampHash(uint2 g, uint salt) {
     v = (v >> 22u) ^ v;
     return float(v & 0xffffffu) / 16777216.0;
 }
-// A pixel's random numbers, low-discrepancy over frames: each pixel starts at its own random
-// point and steps by the golden ratio (R2 for two), so the few frames the denoiser blends
-// cover the range evenly rather than clumping as fresh white noise would.
+// Random numbers for pixel g, low-discrepancy over frames: each 2×2 block starts at its own
+// point and steps by the golden ratio (and R2's second for two), so the few frames the denoiser blends
+// cover the range evenly rather than clumping as fresh white noise would. The sequence is the
+// block's, not the pixel's: a block traces another of its pixels each frame, and a pixel's own
+// sequence, seen every fourth frame, would step by four times those ratios, which hardly
+// covers the range. For the one number the blocks start on interleaved gradient noise (Jimenez
+// 2014), which spreads the nine blocks the denoiser averages evenly too. The two are not R2's
+// own pair: its first, 0.7549, is so near 3/4 that a penumbra's four points a quarter apart
+// (lampVisibility) would land on the same four radii of the bulb frame after frame.
 float lampRandom(constant Uniforms &u, uint2 g, uint salt) {
-    return fract(lampHash(g, salt) + float(uint(u.frame.z) % 4096u) * 0.61803398875);
+    float2 block = float2(g / 2u) + 5.588238 * float(salt);
+    return fract(52.9829189 * fract(dot(block, float2(0.06711056, 0.00583715))) +
+                 float(uint(u.frame.z) % 4096u) * 0.61803398875);
 }
 float2 lampRandom2(constant Uniforms &u, uint2 g, uint salt) {
-    return fract(float2(lampHash(g, salt), lampHash(g, salt + 1u)) +
-                 float(uint(u.frame.z) % 4096u) * float2(0.7548776662, 0.5698402910));
+    return fract(float2(lampHash(g / 2u, salt), lampHash(g / 2u, salt + 1u)) +
+                 float(uint(u.frame.z) % 4096u) * float2(0.61803398875, 0.5698402910));
 }
 
 // The weight a lamp's light gets on the prepass's surface for picking which to trace and
@@ -163,7 +185,7 @@ uint4 lampSampleWord(float3 ratio, float near, int strongest, float visible = 1.
 // denoiser fills in the rest and averages them over frames): the light of its tile's lamps
 // the buildings and the walker let through over their whole light. The strongest lamp there
 // is traced, and one other picked in proportion to its light (an unbiased estimate of the
-// rest): two rays however many lamps there are. With it, 1 − depth at that pixel (as 1 /
+// rest): two rays however many lamps there are, or five in a bulb's soft shadow edge. With it, 1 − depth at that pixel (as 1 /
 // distance; 0 for sky, and where no lamp faces the surface) and the strongest lamp (lampSampleWord).
 kernel void lampSample(constant Uniforms &u [[buffer(0)]],
                        const device LampData *lamps [[buffer(1)]],
@@ -184,16 +206,17 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
     float z = depth.read(g);
     if (z >= 1.0) { out.write(lampSampleWord(float3(1.0), 0.0, -1), gid); return; }
     const device uint *tile = tiles + lampTileIndex(u, float2(g)) * (kTileLamps + 1u);
-    uint count = min(tile[0], kTileLamps);
+    uint count = lampTileCount(tile);
     // No lamp reaches the tile (most of the view, with only the headlamps lit): nothing to trace.
     if (count == 0u) { out.write(lampSampleWord(float3(1.0), 1.0 - z, -1), gid); return; }
     SunSurface s = sunSurface(surface, depth, g);
     float3 origin = kBuildingShadows ? float3(buildingOrigin) : float3(0.0);
-    // The whole light, the strongest lamp, and the rest's total.
+    // The whole light, the strongest lamp, and the total of those that may reach here. `skip`
+    // has a bit for each lamp that needs no ray of its own.
     float3 whole = float3(0.0);
     float total = 0.0, top = 0.0;
     int strongest = -1, others = 0;
-    uint hidden = 0u;
+    uint skip = 0u;
     float lum[kTileLamps];
     for (uint k = 0; k < count; k++) {
         float3 toLamp;
@@ -205,7 +228,7 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
         if (l < 1e-6) continue;
         whole += f;
         // A lamp certainly hidden here (lampReaches) lets none through, with no ray.
-        if (!lampReaches(L, s.p, volumes, cells)) { hidden |= 1u << k; continue; }
+        if (!lampReaches(L, s.p, volumes, cells)) { skip |= 1u << k; continue; }
         total += l;
         others++;
         if (l > top) { top = l; strongest = int(k); }
@@ -213,21 +236,38 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
     if (strongest < 0) {
         // Every lamp behind the surface: nothing known of their shadows here, so no distance
         // either (as sky), or this would light the edge of the wall it meets in a corner.
-        out.write(hidden != 0u ? lampSampleWord(float3(0.0), 1.0 - z, -1) : lampSampleWord(float3(0.0), 0.0, -1), gid);
+        out.write(skip != 0u ? lampSampleWord(float3(0.0), 1.0 - z, -1) : lampSampleWord(float3(0.0), 0.0, -1), gid);
         return;
     }
     // The strongest lamp always gets a ray: where it gives most of the light (a room's own
     // bulb) the estimate is then exact but for its own penumbra. The rest get one more ray,
     // with a chance growing with their share (all of it from a third on) and their estimate
-    // scaled by its inverse, to one of them picked in proportion to its light: unbiased, at
-    // most two rays however many lamps.
+    // scaled by its inverse, to one of them picked in proportion to its light: unbiased, and as
+    // many rays however many lamps.
     float3 through = float3(0.0);
     float visible = 1.0;
+    // The walker's two eyes, a few centimetres apart and the same colour, count as one lamp: the
+    // ray goes to either, picked in proportion to its light, and stands for both.
+    int twin = -1;
+    if (lampIsHeadlamp(lamps[tile[1 + strongest]])) {
+        for (uint k = 0; k < count; k++)
+            if (int(k) != strongest && lum[k] >= 1e-6 && lampIsHeadlamp(lamps[tile[1 + k]])) twin = int(k);
+    }
     {
         float3 toLamp;
         float dist;
-        LampData L = lamps[tile[1 + strongest]];
-        float3 f = lampWeight(L, s, toLamp, dist);
+        float3 other = float3(0.0);
+        int traced = strongest;
+        if (twin >= 0) {
+            top += lum[twin];
+            others--;
+            skip |= 1u << uint(twin);
+            int untraced = twin;
+            if (lampRandom(u, g, 11u) * top < lum[twin]) { traced = twin; untraced = strongest; }
+            other = lampWeight(lamps[tile[1 + untraced]], s, toLamp, dist);
+        }
+        LampData L = lamps[tile[1 + traced]];
+        float3 f = lampWeight(L, s, toLamp, dist) + other;
         // In a penumbra, four points of the bulb's disc rather than one: the soft edge of a
         // shade's shadow stays calm. The block keeps a running mean of how much of the
         // strongest lamp it sees (lampSampleWord): partly is a penumbra; all or nothing (where
@@ -245,12 +285,15 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
     }
     float rest = total - top;
     float chance = saturate(rest / (0.33 * total));
-    if (others > 1 && rest > 1e-6 && lampRandom(u, g, 5u) < chance) {
-        float pick = lampRandom(u, g, 3u) * rest;
+    // One number for both choices: two sequences stepping alike would keep in step with each
+    // other, and favour the same lamps in a block for good.
+    float random = lampRandom(u, g, 3u);
+    if (others > 1 && rest > 1e-6 && random < chance) {
+        float pick = random / chance * rest;
         int picked = -1;
         for (uint k = 0; k < count; k++) {
             float l = lum[k];
-            if (int(k) == strongest || (hidden & (1u << k)) != 0u || l < 1e-6) continue;
+            if (int(k) == strongest || (skip & (1u << k)) != 0u || l < 1e-6) continue;
             picked = int(k);
             pick -= l;
             if (pick <= 0.0) break;
@@ -269,8 +312,8 @@ kernel void lampSample(constant Uniforms &u [[buffer(0)]],
 }
 
 // The shadow ratio for every pixel: from the traced pixels of its own and the eight blocks
-// round it in its tile of the light grid, on the same surface (by depth), weighted by how near they are, then blended with
-// last frame's at the same point (reprojected; rejected where that point was something else,
+// round it (in tiles of the light grid with the same lamps) on the same surface (by depth),
+// weighted by how near they are, then blended with last frame's at the same point (reprojected; rejected where that point was something else,
 // at another distance, and clamped to the samples' range so a swinging door or the walker
 // leaves no trail). With it (a) the strongest lamp's index + 1 from the nearest of those
 // samples, for the shading's relief. The history keeps the ratio and the distance from that
@@ -291,7 +334,8 @@ kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
     if (z >= 1.0) { out.write(half4(1.0, 1.0, 1.0, 0.0), g); nextHistory.write(half4(1.0, 1.0, 1.0, 0.0), g); return; }
     // No lamp reaches the tile: the shading lights nothing there, so neither ratio nor history
     // matters (the history is left marked as unknown, at no distance).
-    if (tiles[lampTileIndex(u, float2(g)) * (kTileLamps + 1u)] == 0u) {
+    const device uint *list = tiles + lampTileIndex(u, float2(g)) * (kTileLamps + 1u);
+    if (lampTileCount(list) == 0u) {
         out.write(half4(1.0, 1.0, 1.0, 0.0), g);
         nextHistory.write(half4(1.0, 1.0, 1.0, -1.0), g);
         return;
@@ -307,12 +351,15 @@ kernel void lampDenoise(constant Uniforms &u [[buffer(0)]],
     float3 closest = float3(1.0);
     float closestGap = 1e30;
     uint strongest = 0u;
-    // Only blocks of the same light grid tile: their ratios are over the same lamps.
+    // Only blocks whose light grid tile lists the same lamps (lampTiles: the same first word):
+    // their ratios are over the same light. Stopping at every tile's edge would leave the pixels
+    // there fewer samples, and the noise a grid of 16 px squares.
     int2 tile = int2(g) / int(kLampTile);
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             int2 b = clamp(block + int2(dx, dy), int2(0), blocks - 1);
-            if (any((b * 2) / int(kLampTile) != tile)) continue;
+            if (any((b * 2) / int(kLampTile) != tile) &&
+                tiles[lampTileIndex(u, float2(b * 2)) * (kTileLamps + 1u)] != list[0]) continue;
             uint4 v = raw.read(uint2(b));
             float gap = abs(as_type<float>(v.z) - near) / max(near, 1e-9);
             float3 r = float3(float2(as_type<half2>(v.x)), float(as_type<half2>(v.y).x));
