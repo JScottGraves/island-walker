@@ -109,10 +109,10 @@ enum Snapshots {
     /// breached starboard side), when the island has one: `shipwreck` up the beach from its
     /// starboard quarter, the breach and the plate; `shipwreck-bow` from the sand off its bow;
     /// `shipwreck-breach` at the foot of the plate, up it into the hold; and at eye height on
-    /// each level: `-hold` (forward, aft to the stair and the wheelhouse), `-stair` (the
-    /// flight across the beam from the landing on the coaming), `-walkway` (aft to the
-    /// wheelhouse door), `-wheelhouse` (over the wheel out of its front windows) and `-door`
-    /// (along the walkway at the wheelhouse's hinged door).
+    /// each level: `-hold` (forward, aft to the stair and the superstructure), `-stair` (up the
+    /// flight along the hold's starboard side), `-walkway` (aft along the boat deck past the
+    /// wheelhouse), `-wheelhouse` (over the wheel out of its front windows) and `-door` (from
+    /// beside the funnel at the wheelhouse's hinged door in its aft wall).
     static func shipwreckViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         guard let wreck = IslandSource.bundle()?.structures().first(where: { $0.kind == "shipwreck" }) else { return [] }
         let radians = Double.pi / 180
@@ -126,11 +126,11 @@ enum Snapshots {
             look("shipwreck", from: (16, -30), at: (-2, 0), pitch: 6),
             look("shipwreck-bow", from: (36, -12), at: (0, 0), pitch: 6),
             look("shipwreck-breach", from: (0.2, -11.5), at: (0, -3), pitch: 8),
-            look("shipwreck-hold", from: (5.5, -1.5), at: (-6, 1.5), pitch: 2, floor: 1.57),
-            look("shipwreck-stair", from: (-7.2, 3.2), at: (-7.2, -3), pitch: 8, floor: 4.08),
-            look("shipwreck-walkway", from: (-7.4, -2.9), at: (-12.8, -2.6), pitch: 0, floor: 5.37),
-            look("shipwreck-wheelhouse", from: (-12.2, -1.0), at: (-8.8, 0.3), pitch: -4, floor: 5.37),
-            look("shipwreck-door", from: (-10.0, -3.3), at: (-12.4, -2.0), pitch: -6, floor: 5.37),
+            look("shipwreck-hold", from: (4.8, 1.0), at: (-6, -1.0), pitch: 6, floor: 1.95),
+            look("shipwreck-stair", from: (-1.8, -2.3), at: (-8.3, -2.3), pitch: 16, floor: 1.95),
+            look("shipwreck-walkway", from: (-9.8, -2.6), at: (-13.5, -1.6), pitch: -2, floor: 5.15),
+            look("shipwreck-wheelhouse", from: (-11.6, -0.9), at: (-9.0, 0.4), pitch: -4, floor: 5.18),
+            look("shipwreck-door", from: (-13.0, -1.6), at: (-11.9, 0.2), pitch: -6, floor: 5.15),
         ]
     }
 

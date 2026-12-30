@@ -1,37 +1,39 @@
 """Builds the beached shipwreck from a Meshy model, saves it as models/shipwreck.blend and exports
 it for the engine (Sources/IslandCore/Models/shipwreck.glb).
 
-    blender -b --factory-startup --python models/shipwreck.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/shipwreck/hull-meshy.blend
-    blender -b --factory-startup --python models/shipwreck.py -- ~/JScottGraves/meshy/shipwreck/hull-meshy.blend [--out DIR]
+    blender -b --factory-startup --python models/shipwreck.py -- --source ~/Downloads/MESHY.glb ~/JScottGraves/meshy/shipwreck/hull-ultra.blend
+    blender -b --factory-startup --python models/shipwreck.py -- ~/JScottGraves/meshy/shipwreck/hull-ultra.blend [--out DIR]
 
-The source is Meshy's textured export (meshy-7.5 geometry, meshy-7 texture at 8K: an 8192²
-base colour, 4096² metal-rough and normal; 30,000 triangles): a small rusted coastal freighter,
-a raised forecastle, one open hold amidships with its frames showing, and aft a low deckhouse
-under a hollow wheelhouse (window openings, a side doorway) with a funnel behind it. Then:
+The source is Meshy's textured export at its highest settings (meshy-7.5 Ultra geometry at 4k,
+no remesh: 1,367,710 triangles; meshy-7 texture at 8K: an 8192² base colour, 4096² metal-rough
+and normal): a small rusted coastal freighter, a raised forecastle, one open hold amidships,
+and aft a deckhouse under a boat deck, a wheelhouse on it (windows all round, a doorway in its
+aft wall) and a funnel behind that. Then:
 
   1. `fit()`: its UV-split vertices merged, turned bow to +X, scaled to LOA metres long and
      stood so its keel is KEEL metres under z = 0, the beach's sand (the hull is sunk that deep;
      the structure's elevation is the sand's height at its middle).
-  2. `unwrap()`, `bake()`: new UVs projected in metres, CHUNK-metre islands, in SHEETS (the
-     hull's two sides, the decks and hold, the superstructure), each packed into its own
-     2048² maps, and Meshy's maps baked onto them (hangar.py's bake: base colour, metal-rough
-     with the relief's height in red, tangent-space normal), after shading by angle (the
-     normal map is baked against the final normals). No decimation: Meshy's 30k is the budget.
-  3. `breach()`: a torn hole through the starboard (-Y) side into the hold, its edges the
+  2. `decimate()`: the game's copy reduced to TRIS triangles (Meshy's flat plating merged, then
+     collapsed); the full model kept to bake from.
+  3. `unwrap()`, `bake()`: new UVs projected in metres, CHUNK-metre islands, in SHEETS (the
+     hull's two sides, the decks, the superstructure, the hold), each packed into its own
+     2048² maps, and the full model's maps baked onto them (hangar.py's bake: base colour,
+     metal-rough with the relief's height in red, tangent-space normal), after shading by
+     angle and flat_walls (the normal map is baked against the final normals).
+  4. `breach()`: a torn hole through the starboard (-Y) side into the hold, its edges the
      engine's rusted steel, and a plate peeled out of it down onto the sand: the way in.
-  4. `wheelhouse()`: its side doorway widened for the walker, its inside (Meshy's is smeared,
+  5. `wheelhouse()`: its aft doorway widened for the walker, its inside (Meshy's is smeared,
      never seen in the texturing) repainted with the kit's surfaces: chalky paint on the walls
-     and ceiling, rusted plate underfoot; the boat deck's front railing torn away at the
-     starboard walkway's end, where the deck stair's landing comes in.
-  5. `stairs()`: a steel stair up the hold's port side to a landing on the aft coaming, and
-     from it a long flight across the beam to a landing at the boat deck's starboard walkway,
-     which leads aft to the wheelhouse door.
-  6. `colliders()`: WALL_ boxes round the hull (a gap at the breach), the wheelhouse and the
-     railings; FLOOR_ for the hold, the decks, the walkway and the wheelhouse; RAMP_ for the
-     plate and the stairs.
-  7. Props from models/wreck_props.py's library (Hunyuan3D on the Spark, and a few built
+     and ceiling, rusted plate underfoot.
+  6. `stairs()`: one steel flight up the hold's starboard side, climbing aft, to a landing over
+     the aft bulkhead at the boat deck's open front; aft along the deck past the wheelhouse to
+     its door, between it and the funnel.
+  7. `colliders()`: WALL_ boxes round the hull (a gap at the breach), the bulkheads, the boat
+     deck's railings, the funnel and the wheelhouse; FLOOR_ for the hold, the decks and the
+     wheelhouse; RAMP_ for the plate and the stair.
+  8. Props from models/wreck_props.py's library (Hunyuan3D on the Spark, and a few built
      here), placed by PROPS.
-  8. `door()`: a rusted steel door still on its hinges in the wheelhouse doorway (kit.door),
+  9. `door()`: a rusted steel door still on its hinges in the wheelhouse doorway (kit.door),
      left ajar into it; the walker pushes it.
 
 A full build rebakes the hull's maps (they come out a little different each time), so the door
@@ -70,21 +72,29 @@ KEEL = 2.4           # metres of hull under the sand
 ANGLE = 30.0         # shading: edges sharper than this are hard (plating seams, coamings)
 SIZE = 2048
 CHUNK = 6.0
-SHEETS = ("hull_port", "hull_starboard", "decks", "superstructure")
+SHEETS = ("hull_port", "hull_starboard", "decks", "superstructure", "hold")
 TEX = os.path.join(HERE, "textures")
-# Fitted places (metres, the frame above), read off orthographic views of the fitted hull.
-HOLD = (-6.55, 6.68, -3.85, 3.85)    # the hold's inside faces, x0 x1 y0 y1
-COAMING = -7.0                       # the aft coaming's back (its top 0.27 m over the deck)
-SUPER_X = -8.3                       # the deckhouse's front; the superstructure is aft of it
-WHEELHOUSE = (-12.88, -8.83, -1.97, 1.97)  # its walls' inside faces, x0 x1 y0 y1 (0.21 m thick)
-WALL_T = 0.21
-FUNNEL = (-12.37, 0.75)              # the funnel's casing in the wheelhouse's back: its front, half-width
-WALKWAY = (-12.9, -3.19, -2.18)      # the boat deck's starboard walkway: its aft end, outer and inner edges
-STAIR_X = (-7.8, -6.6)               # the flight across the beam to the walkway: aft and forward edges
-BOAT_FRONT = -7.85                   # the boat deck's front edge (it overhangs the deckhouse's front)
-FRONT_RAIL = (-8.46, -8.29)          # its front railing (a run across each walkway's end), x0 x1
-DOOR = (-12.85, -11.85)              # the widened starboard doorway, x0 x1 (Meshy's slot, aft of it, opens into the wall)
+# Fitted places (metres, the frame above), read off sections and ray casts of the fitted hull.
+HOLD = (-8.95, 5.54, -3.3, 3.3)      # the hold's inside faces, x0 x1 y0 y1 (its sides dished to ±3.5)
+SUPER_X = -9.3                       # the deckhouse's front; the superstructure is aft of it
+WHEELHOUSE = (-11.92, -9.40, -1.64, 1.64)  # its walls' inside faces, x0 x1 y0 y1 (0.12 m thick)
+WALL_T = 0.12
+FUNNEL = (-14.3, 0.75)               # the funnel abaft the wheelhouse: its centre, radius
+BOAT = (-15.85, -9.65)               # the boat deck's aft and front edges (it tapers aft, BOAT_EDGE)
+DOOR = (-0.55, 0.6)                  # the widened doorway in the wheelhouse's aft wall, y0 y1 (Meshy's is 0.7 m)
+STAIR = (-2.85, -1.75, -8.25)         # the hold stair: its outer and inner sides, its head (a landing aft of it)
 BREACH_X = (-1.9, 1.7)               # the hole's ends along the hull
+TRIS = 150_000                       # the game's copy of Meshy's 1.37M (its maps baked from the full model)
+
+
+# The boat deck's half-width (its edge; Meshy's railing 12 cm in from it), measured every 0.5 m.
+BOAT_EDGE = [(-15.6, 1.82), (-15.1, 1.95), (-14.6, 2.1), (-14.1, 2.25), (-13.6, 2.37), (-13.1, 2.52),
+             (-12.6, 2.67), (-12.1, 2.77), (-11.6, 2.87), (-11.1, 2.95), (-10.6, 3.0), (-10.1, 3.1), (-9.6, 3.15)]
+
+
+def boat_edge(x):
+    """The boat deck's half-width at x."""
+    return float(np.interp(x, [a for a, _ in BOAT_EDGE], [b for _, b in BOAT_EDGE]))
 
 
 # ---- Fit ----
@@ -109,6 +119,24 @@ def fit(ob):
             bpy.ops.mesh.customdata_custom_splitnormals_clear()
     print(f"fit: scale {s:.3f}, {(hi.x - lo.x) * s:.2f} x {(hi.y - lo.y) * s:.2f} x {(hi.z - lo.z) * s:.2f} m, "
           f"{len(me.polygons)} faces")
+
+
+def decimate(ob, tris=TRIS):
+    """Meshy's flat plating merged (planar, under half a degree), then collapsed to `tris`."""
+    def apply(mod):
+        with bpy.context.temp_override(object=ob, active_object=ob):
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+    mod = ob.modifiers.new("planar", "DECIMATE")
+    mod.decimate_type, mod.angle_limit = "DISSOLVE", math.radians(0.5)
+    apply(mod)
+    mod = ob.modifiers.new("tri", "TRIANGULATE")
+    apply(mod)
+    n = len(ob.data.polygons)
+    if n > tris:
+        mod = ob.modifiers.new("collapse", "DECIMATE")
+        mod.ratio = tris / n
+        apply(mod)
+    print(f"decimate: {n} after the planar pass, {len(ob.data.polygons)} faces")
 
 
 def shade(ob):
@@ -206,13 +234,13 @@ def flat_walls(ob, above):
 
 def sheet_of(c, n):
     """Which sheet a face belongs to, by its centre and normal."""
-    if c.x < SUPER_X and c.z > 3.95:
+    if c.x < SUPER_X and c.z > 2.8 and abs(c.y) < 3.0:
         return SHEETS.index("superstructure")
     outward = n.y * (1 if c.y > 0 else -1) > 0.25 or n.z < -0.4 or (abs(c.x) > 14 and n.x * c.x > 0.3)
-    inside_hold = HOLD[0] - 0.2 < c.x < HOLD[1] + 0.2 and abs(c.y) < HOLD[3] + 0.05 and c.z > 1.0
+    inside_hold = HOLD[0] - 0.2 < c.x < HOLD[1] + 0.2 and abs(c.y) < HOLD[3] + 0.3 and c.z > 1.0
     if outward and not inside_hold and n.z < 0.6:
         return SHEETS.index("hull_port" if c.y > 0 else "hull_starboard")
-    return SHEETS.index("decks")
+    return SHEETS.index("hold" if inside_hold else "decks")
 
 
 def unwrap(ob):
@@ -334,7 +362,7 @@ def breach(ob, probe, steel):
     outline = jagged(BREACH_X[0], BREACH_X[1], sill, top, seed=11)
     bm = bmesh.new()
     a = [bm.verts.new((x, -6.0, z)) for x, z in outline]
-    b = [bm.verts.new((x, -(HOLD[3] - 0.1), z)) for x, z in outline]
+    b = [bm.verts.new((x, HOLD[2] + 0.15, z)) for x, z in outline]
     bm.faces.new(a)
     bm.faces.new(list(reversed(b)))
     for k in range(len(outline)):
@@ -359,7 +387,7 @@ def plate(coll, sill, outside, steel):
     the hull's skin: a ramp up into the hold. Returns its RAMP_'s ends."""
     x0, x1 = -1.25, 1.25
     thick = 0.03
-    y_top, y_end = -outside + 0.05, -outside - 3.3
+    y_top, y_end = -outside + 0.05, -outside - 4.2
     # Along the plate: a slight sag under its own weight, buckled a few centimetres where it
     # tore, ragged at the far edge where it dug into the sand.
     prof = []
@@ -402,14 +430,14 @@ def plate(coll, sill, outside, steel):
 # ---- The wheelhouse ----
 
 def wheelhouse(ob, deck_z, paint, rust):
-    """Widens the doorway, repaints the inside, takes out the walkway's forward railing."""
+    """Widens the doorway in the aft wall and repaints the inside."""
     wx0, wx1, wy0, wy1 = WHEELHOUSE
-    # The doorway: a box through the starboard wall from the floor to 2.1 m.
+    # The doorway: a box through the aft wall from the floor to 2.1 m.
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=1.0)
     for v in bm.verts:
-        v.co.x = DOOR[0] if v.co.x < 0 else DOOR[1]
-        v.co.y = wy0 - WALL_T - 0.3 if v.co.y < 0 else wy0 + 0.06
+        v.co.x = wx0 - WALL_T - 0.3 if v.co.x < 0 else wx0 + 0.06
+        v.co.y = DOOR[0] if v.co.y < 0 else DOOR[1]
         v.co.z = deck_z + 0.02 if v.co.z < 0 else deck_z + 2.1
     cutter = obj_from_bmesh("door_cutter", bm, [paint], bpy.context.scene.collection)
     mod = ob.modifiers.new("door", "BOOLEAN")
@@ -425,11 +453,11 @@ def wheelhouse(ob, deck_z, paint, rust):
         if m.name not in slots:
             me.materials.append(m)
             slots[m.name] = len(me.materials) - 1
-    centre = Vector(((wx0 + wx1) / 2, (wy0 + wy1) / 2, deck_z + 1.3))
+    centre = Vector(((wx0 + wx1) / 2, (wy0 + wy1) / 2, deck_z + 1.1))
     n_in = 0
     for p in me.polygons:
         c = p.center
-        if not (wx0 - 0.05 < c.x < wx1 + 0.05 and wy0 - 0.05 < c.y < wy1 + 0.05 and deck_z - 0.1 < c.z < deck_z + 2.75):
+        if not (wx0 - 0.05 < c.x < wx1 + 0.05 and wy0 - 0.05 < c.y < wy1 + 0.05 and deck_z - 0.1 < c.z < deck_z + 2.1):
             continue
         n = p.normal
         if n.z > 0.7 and c.z < deck_z + 0.3:
@@ -439,18 +467,7 @@ def wheelhouse(ob, deck_z, paint, rust):
         else:
             continue
         n_in += 1
-
-    # The forward railing at the starboard walkway's end (where the deck stair arrives).
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    x0, x1 = FRONT_RAIL
-    gone = [f for f in bm.faces if all(x0 - 0.04 < v.co.x < x1 + 0.04 and -3.45 < v.co.y < -2.15
-                                       and deck_z - 0.03 < v.co.z < deck_z + 1.2 for v in f.verts)
-            and f.calc_center_median().z > deck_z + 0.03]
-    bmesh.ops.delete(bm, geom=gone, context="FACES")
-    bm.to_mesh(me)
-    bm.free()
-    print(f"wheelhouse: doorway {DOOR[1] - DOOR[0]:.2f} m, {n_in} faces repainted, {len(gone)} railing faces out")
+    print(f"wheelhouse: doorway {DOOR[1] - DOOR[0]:.2f} m, {n_in} faces repainted")
 
 
 # ---- Stairs ----
@@ -547,34 +564,30 @@ def steel_stair(kit, coll, axis, a_low, a_high, b0, b1, z0, z1, treads, rail_sid
 
 
 def stairs(kit, coll, levels):
-    """Hold floor → the aft coaming's top (up the hold's port side, climbing aft), a landing
-    there, and from it a long flight across the beam, over the coaming and forward of the
-    boat deck's overhang, up to a second landing beside the boat deck's starboard walkway (its
-    front railing torn away there). The deck between the coaming and the deckhouse is too
-    shallow under the overhang for a flight of its own."""
+    """One long flight up the hold's starboard side, climbing aft, to a landing over the aft
+    bulkhead at the boat deck's height, which steps off onto the boat deck's open front by
+    the wheelhouse's starboard side."""
     hold, boat = levels["hold"], levels["boat"]
-    top = levels["coaming"] + 0.03              # the landing's plate on the coaming's top
     steel = kit.M["steel"]
-    steel_stair(kit, coll, "x", -2.2, HOLD[0], 2.6, 3.65, hold, top, 14, rail_side="low")
-    # The landing over the coaming at the hold stair's head.
-    x0, x1 = STAIR_X
-    box(kit.unique("wreck_landing"), x0, HOLD[0], 2.45, 3.7, top - 0.04, top, steel, coll)
-    kit.collider("FLOOR", x0 - 0.1, HOLD[0], 2.45, 3.7, top - 0.25, top)
-    K.railing(kit, coll, [(x0, 2.5), (x0, 3.65)], top, mat=steel)
-    # Across the beam to the walkway.
-    steel_stair(kit, coll, "y", 2.45, -2.45, x0, x1, top, boat, 10, rail_side="both")
-    box(kit.unique("wreck_landing"), x0, x1, -3.75, -2.45, boat - 0.04, boat, steel, coll)
-    kit.collider("FLOOR", x0 - 0.1, x1 + 0.06, -3.78, -2.45, boat - 0.25, boat)
-    K.railing(kit, coll, [(x1, -2.5), (x1, -3.72), (x0 + 0.05, -3.72)], boat, mat=steel)
-    # Its legs: two square posts down onto the coaming.
-    for y in (-2.55, -3.65):
-        box(kit.unique("wreck_post"), x1 - 0.1, x1 - 0.02, y - 0.04, y + 0.04, levels["coaming"], boat - 0.04, steel, coll)
+    y0, y1, head = STAIR
+    rise = boat - hold
+    foot = head + rise / math.tan(math.radians(33))
+    steel_stair(kit, coll, "x", foot, head, y0, y1, hold, boat, 16, rail_side="high")
+    # The landing: from the flight's head back over the bulkhead to the boat deck's edge.
+    box(kit.unique("wreck_landing"), BOAT[1] - 0.1, head, y0, y1, boat - 0.04, boat, steel, coll)
+    kit.collider("FLOOR", BOAT[1] - 0.25, head + 0.06, y0, y1, boat - 0.25, boat)
+    K.railing(kit, coll, [(head, y1 - 0.03), (BOAT[1] + 0.05, y1 - 0.03)], boat, mat=steel)
+    K.railing(kit, coll, [(head, y0 + 0.03), (BOAT[1] + 0.05, y0 + 0.03)], boat, mat=steel)
+    # Its legs: square posts down onto the bulkhead's top.
+    for y in (y0 + 0.1, y1 - 0.1):
+        box(kit.unique("wreck_post"), -9.1, -9.0, y - 0.04, y + 0.04, levels["coaming"], boat - 0.04, steel, coll)
+    return foot
 
 
 # ---- Colliders ----
 
-def colliders(kit, probe, levels, sill, plate_ramp):
-    hold, coaming, deck, boat = levels["hold"], levels["coaming"], levels["deck"], levels["boat"]
+def colliders(kit, probe, levels, sill, plate_ramp, foot):
+    hold, coaming, deck, boat, wheel = levels["hold"], levels["coaming"], levels["deck"], levels["boat"], levels["wheel"]
     top = levels["side"]
     t = 0.12
     # Round the hull: thin boxes along each side every 1.5 m, out to its widest between the sand
@@ -587,7 +600,6 @@ def colliders(kit, probe, levels, sill, plate_ramp):
         inner = max(w - 0.6, 0.0)
         for sign in (1, -1):
             if sign < 0 and x1 > BREACH_X[0] + 0.5 and x0 < BREACH_X[1] - 0.5:
-                # Either side of the gap.
                 if x0 < BREACH_X[0] + 0.5:
                     kit.collider("WALL", x0, BREACH_X[0] + 0.5, -w - t, -inner, -0.5, top)
                 if x1 > BREACH_X[1] - 0.5:
@@ -614,97 +626,90 @@ def colliders(kit, probe, levels, sill, plate_ramp):
     ramp = obj_from_bmesh(kit.unique("RAMP_"), bm, [kit.M["concrete"]], kit.colliders)
     ramp.display_type, ramp.hide_render = "WIRE", True
     # Through the breach (the hull wall's thickness) onto the hold floor.
-    kit.collider("FLOOR", BREACH_X[0] + 0.5, BREACH_X[1] - 0.5, y_hi - 0.05, -HOLD[3] + 0.05, sill - 0.3, sill)
-    # The hold.
-    # (Floors run on under the walls round them: a floor's edge at a wall's face reads as a
-    # ledge to drop off before the wall is met.)
-    kit.collider("FLOOR", COAMING, HOLD[1] + 0.5, HOLD[2] - 0.25, HOLD[3] + 0.25, hold - 0.3, hold)
-    kit.collider("WALL", HOLD[1], HOLD[1] + 0.5, HOLD[2], HOLD[3], hold - 0.3, top + 0.5)   # forward bulkhead
-    # The aft coaming: a wall but where the hold stair comes over it.
-    kit.collider("WALL", COAMING, HOLD[0], HOLD[2], 2.55, hold - 0.3, coaming)
-    kit.collider("FLOOR", COAMING, HOLD[0], 2.6, 3.65, coaming - 0.25, coaming)
-    kit.collider("WALL", COAMING, HOLD[0], 3.7, HOLD[3] + 0.3, hold - 0.3, coaming + 1)
-    # The aft deck: the strip before the deckhouse, and the side decks along it to the stern.
-    kit.collider("FLOOR", SUPER_X - 0.1, COAMING, -3.95, 3.95, deck - 0.25, deck)
+    kit.collider("FLOOR", BREACH_X[0] + 0.5, BREACH_X[1] - 0.5, y_hi - 0.05, HOLD[2] + 0.05, sill - 0.3, sill)
+    # The hold. (Floors run on under the walls round them: a floor's edge at a wall's face reads
+    # as a ledge to drop off before the wall is met.)
+    kit.collider("FLOOR", HOLD[0] - 0.3, HOLD[1] + 0.5, HOLD[2] - 0.3, HOLD[3] + 0.3, hold - 0.3, hold)
+    kit.collider("WALL", HOLD[1], HOLD[1] + 0.5, HOLD[2] - 0.3, HOLD[3] + 0.3, hold - 0.3, top + 0.5)   # forward bulkhead
+    kit.collider("WALL", HOLD[0] - 0.35, HOLD[0], HOLD[2] - 0.3, HOLD[3] + 0.3, hold - 0.3, coaming)   # aft bulkhead
+    # The open side decks outboard of the deckhouse, and the stern's deck abaft it.
     for sign in (1, -1):
-        y0, y1 = (3.2, 3.95) if sign > 0 else (-3.95, -3.2)
-        kit.collider("FLOOR", -15.8, SUPER_X, y0, y1, deck - 0.25, deck)
-    kit.collider("FLOOR", -16.3, -14.6, -3.2, 3.2, deck - 0.25, deck)
-    # The deckhouse (closed): its walls from the deck to the boat deck.
-    kit.collider("WALL", -14.6, SUPER_X - 0.15, -3.2, 3.2, deck - 0.25, boat - 0.05)
-    # The boat deck: the starboard walkway to the wheelhouse door, railed outside and at its
-    # aft end (the deck steps down to the after deck there).
+        y0, y1 = (2.9, 3.6) if sign > 0 else (-3.6, -2.9)
+        kit.collider("FLOOR", -15.6, SUPER_X, y0, y1, deck - 0.25, deck)
+    kit.collider("FLOOR", -16.6, -15.6, -2.9, 2.9, deck - 0.25, deck)
+    # The deckhouse (closed): its walls from the deck to the boat deck, tapering aft with it.
+    for x0 in np.arange(BOAT[0], SUPER_X - 0.01, 0.5):
+        x1 = min(x0 + 0.5, SUPER_X)
+        h = boat_edge(x0) - 0.25
+        kit.collider("WALL", x0, x1, -h, h, deck - 0.25, boat - 0.05)
+    # The boat deck: its floor, railed round its sides and aft edge (Meshy's rails) and along
+    # its open front but where the landing comes in.
+    for x0 in np.arange(BOAT[0], BOAT[1] - 0.01, 0.25):
+        x1 = min(x0 + 0.25, BOAT[1])
+        e = max(boat_edge(x0), boat_edge(x1))
+        kit.collider("FLOOR", x0, x1, -e, e, boat - 0.25, boat)
+        for sign in (1, -1):
+            a, b = sorted((sign * (min(boat_edge(x0), boat_edge(x1)) - 0.04), sign * (e + 0.05)))   # Meshy's rails are 12 cm in: the walker may lean on them
+            kit.collider("WALL", x0, x1, a, b, boat - 0.25, boat + 1.1)
+    kit.collider("WALL", BOAT[0] - 0.25, BOAT[0], -boat_edge(BOAT[0]), boat_edge(BOAT[0]), boat - 0.25, boat + 1.1)
+    y0, y1, head = STAIR
+    kit.collider("WALL", BOAT[1] - 0.05, BOAT[1] + 0.2, y1, boat_edge(BOAT[1]), boat - 0.25, boat + 1.1)
+    kit.collider("WALL", BOAT[1] - 0.05, BOAT[1] + 0.2, -boat_edge(BOAT[1]), y0, boat - 0.25, boat + 1.1)
+    # The funnel abaft the wheelhouse.
+    fx, fr = FUNNEL
+    kit.collider("WALL", fx - fr, fx + fr, -fr, fr, boat - 0.25, boat + 3.3)
+    # The wheelhouse: its floor, its walls (the doorway a gap in the aft one).
     wx0, wx1, wy0, wy1 = WHEELHOUSE
-    aft, outer, inner = WALKWAY
-    kit.collider("FLOOR", aft - 0.25, BOAT_FRONT, outer - 0.25, inner, boat - 0.25, boat)
-    kit.collider("WALL", aft - 0.5, FRONT_RAIL[1], outer - 0.25, outer, boat - 0.25, boat + 1.1)
-    # Round the wheelhouse's front to the port walkway, railed alike; the front railing kept
-    # inboard of the gap the landing comes in by.
-    kit.collider("FLOOR", WHEELHOUSE[1] + WALL_T, BOAT_FRONT, inner, -inner, boat - 0.25, boat)
-    kit.collider("FLOOR", aft - 0.25, BOAT_FRONT, -inner, -outer + 0.25, boat - 0.25, boat)
-    kit.collider("WALL", aft - 0.5, FRONT_RAIL[1], -outer, -outer + 0.25, boat - 0.25, boat + 1.1)
-    kit.collider("WALL", aft - 0.25, aft, -inner, -outer, boat - 0.25, boat + 1.1)
-    kit.collider("WALL", FRONT_RAIL[0], FRONT_RAIL[1], -inner, -outer + 0.1, boat - 0.25, boat + 1.1)
-    kit.collider("WALL", BOAT_FRONT - 0.05, BOAT_FRONT + 0.05, -2.2, -outer + 0.1, boat - 0.25, boat + 1.1)
-    kit.collider("WALL", aft - 0.25, aft, outer, wy0, boat - 0.25, boat + 1.1)
-    # The wheelhouse: its floor, its walls (the doorway a gap in the starboard one).
     w = WALL_T
-    kit.collider("FLOOR", wx0 - w, wx1 + w, wy0 - w, wy1 + w, boat - 0.25, boat)
-    kit.collider("WALL", wx1, wx1 + w, wy0 - w, wy1 + w, boat - 0.25, boat + 2.6)
-    kit.collider("WALL", wx0 - w, wx0, wy0 - w, wy1 + w, boat - 0.25, boat + 2.6)
-    kit.collider("WALL", wx0, wx1, wy1, wy1 + w, boat - 0.25, boat + 2.6)
-    kit.collider("WALL", DOOR[1], wx1, wy0 - w, wy0, boat - 0.25, boat + 2.6)
-    kit.collider("WALL", wx0, DOOR[0], wy0 - w, wy0, boat - 0.25, boat + 2.6)
-    # The funnel's casing, in the wheelhouse's aft middle.
-    kit.collider("WALL", wx0, FUNNEL[0], -FUNNEL[1], FUNNEL[1], boat - 0.25, boat + 2.6)
+    kit.collider("FLOOR", wx0 - w, wx1 + w, wy0 - w, wy1 + w, wheel - 0.25, wheel)
+    kit.collider("WALL", wx1, wx1 + w, wy0 - w, wy1 + w, boat - 0.25, wheel + 2.15)
+    kit.collider("WALL", wx0, wx1, wy1, wy1 + w, boat - 0.25, wheel + 2.15)
+    kit.collider("WALL", wx0, wx1, wy0 - w, wy0, boat - 0.25, wheel + 2.15)
+    kit.collider("WALL", wx0 - w, wx0, DOOR[1], wy1 + w, boat - 0.25, wheel + 2.15)
+    kit.collider("WALL", wx0 - w, wx0, wy0 - w, DOOR[0], boat - 0.25, wheel + 2.15)
 
 
 def rooms(kit, lv):
     """The ROOM_ boxes and PORTAL_ openings (docs/models.md) of the two places with an inside: the
-    hold, open to the sky through its hatch, to the beach through the breach and in slivers
-    through the rusted sides, and the wheelhouse. The openings are Meshy's, read off rays shot
-    through the walls, with room to spare; everything else of the wreck is outside."""
-    hold, boat = lv["hold"], lv["boat"]
+    hold, open to the sky and to the beach through the breach, and the wheelhouse, windowed all
+    round, its door aft. Everything else of the wreck is outside."""
+    hold, wheel = lv["hold"], lv["wheel"]
     x0, x1, y0, y1 = HOLD
-    hatch = 4.0                              # just under the coaming's lowest edge
-    # Its bulkheads and plating are dished: up to 20 cm deeper than the measured faces.
-    kit.room("hold", x0, x1, y0, y1, hold, hatch - 0.05, into=0.2)
+    hatch = 3.7                              # just under the sides' lowest edge
+    # Its sides are dished: up to 20 cm wider than the measured faces.
+    kit.room("hold", x0, x1, y0, y1, hold, hatch - 0.05, into=0.25)
     kit.portal("hatch", x0, x1, y0, y1, hatch, hatch + 0.2)
     kit.portal("breach", BREACH_X[0] - 0.3, BREACH_X[1] + 0.3, y0 - 0.8, y0, hold, hatch - 0.1)
-    for a, b in ((y0 - 0.45, y0), (y1, y1 + 0.45)):
-        kit.portal("tears", x0, x1, a, b, 2.8, 3.3)
     x0, x1, y0, y1 = WHEELHOUSE
     w = WALL_T
-    sill, head = boat + 1.2, boat + 2.45     # the windows' band
-    kit.room("wheelhouse", x0, x1, y0, y1, boat, boat + 2.5)
-    kit.portal("front", x1, x1 + w, -1.8, 1.8, sill, head)
-    for a, b in ((-1.9, -1.1), (1.1, 1.9)):
+    sill, head = wheel + 1.05, wheel + 1.85  # the windows' band
+    kit.room("wheelhouse", x0, x1, y0, y1, wheel, wheel + 2.1)
+    kit.portal("front", x1, x1 + w, y0 + 0.1, y1 - 0.1, sill, head)
+    for a, b in ((y0 + 0.1, DOOR[0]), (DOOR[1], y1 - 0.1)):
         kit.portal("back", x0 - w, x0, a, b, sill, head)
+    kit.portal("doorway", x0 - w, x0, DOOR[0], DOOR[1], wheel, wheel + 2.05)
     for a, b in ((y0 - w, y0), (y1, y1 + w)):
-        kit.portal("doorway", x0, DOOR[1] + 0.05, a, b, boat, head)
-        kit.portal("side", -11.0, x1, a, b, sill, head)
+        kit.portal("side", x0 + 0.1, x1 - 0.1, a, b, sill, head)
 
 
 # ---- The wheelhouse door ----
 
-DOOR_OPEN = 70.0                     # left ajar into the wheelhouse (degrees, counter-clockwise from above)
+DOOR_OPEN = -70.0                    # left ajar into the wheelhouse (degrees, counter-clockwise from above)
 
 
-def door(kit, coll, boat, mat):
-    """The wheelhouse's steel door (kit.door), hung in the starboard doorway on its aft jamb (as
-    far in from it as the tower's, so its handles clear the wall), in the middle of the wall:
-    it swings in against the funnel's side, out of the way to the wheel, or out over the
-    walkway's end; rusted."""
-    wy0 = WHEELHOUSE[2]
-    ob = K.door(kit, coll, "wheelhouse", "x", wy0 - WALL_T / 2, DOOR[0] + 0.09, DOOR[1] - 0.02, boat,
-                swing=(-90, 90), opened=DOOR_OPEN, mat=mat)
-    return ob
+def door(kit, coll, wheel, mat):
+    """The wheelhouse's steel door (kit.door), hung in the aft doorway on its starboard jamb (as
+    far in from it as the tower's, so its handles clear the wall): it swings in along the aft
+    wall, or out towards the funnel; rusted."""
+    x = WHEELHOUSE[0] - WALL_T / 2
+    return K.door(kit, coll, "wheelhouse", "y", x, DOOR[0] + 0.09, DOOR[1] - 0.02, wheel,
+                  swing=(-90, 90), opened=DOOR_OPEN, mat=mat)
 
 
 def add_door():
     """Hangs the door on the saved model (models/shipwreck.blend, open) and exports it again."""
     lo_ob = bpy.data.objects[f"meshy_{NAME}"]
-    boat = levels_of(Probe(lo_ob))["boat"]
+    boat = levels_of(Probe(lo_ob))["wheel"]
     for ob in [o for o in bpy.data.objects if o.name.startswith("DOOR_")]:
         bpy.data.objects.remove(ob)
 
@@ -722,10 +727,11 @@ def add_door():
 def levels_of(probe):
     lv = {
         "hold": probe.down(0.0, 0.0),
-        "coaming": probe.down((HOLD[0] + COAMING) / 2 - 0.08, 0.0),
-        "deck": probe.down(SUPER_X + 0.6, 2.0),
-        "boat": probe.down((WHEELHOUSE[0] + WHEELHOUSE[1]) / 2 + 1.0, -1.0, 7.5),
-        "side": probe.down(0.0, -(HOLD[3] + 0.25)),
+        "coaming": probe.down(HOLD[0] - 0.05, 0.0, 4.5),       # the aft bulkhead's top
+        "deck": probe.down(-12.0, -3.2, 4.9),                   # the side decks by the deckhouse
+        "boat": probe.down(-10.5, -2.3, 6.9),
+        "wheel": probe.down((WHEELHOUSE[0] + WHEELHOUSE[1]) / 2, 0.0, 6.9),
+        "side": probe.down(0.0, HOLD[2] - 0.25, 6.0),           # the sides' top
     }
     print("levels: " + ", ".join(f"{k} {v:.2f}" for k, v in lv.items()))
     return lv
@@ -739,29 +745,29 @@ def levels_of(probe):
 # from the breach to its stair, the stairs, the landing, the walkway, the doorway) stays clear.
 PROPS = [
     # The hold: drums stood in its forward starboard corner, one fallen and rolled aft; crates
-    # to port, one aft; a toolbox left by the stair.
-    ("drum", 6.0, -3.2, "hold", 10, 0, True),
-    ("drum", 5.25, -3.3, "hold", 50, 0, True),
-    ("drum", 5.7, -2.5, "hold", 0, 0, True),
-    ("drum", 3.6, -1.3, "hold", 35, 90, True),
-    ("crate", 5.6, 2.9, "hold", 8, 0, True),
-    ("crate", 4.3, 3.05, "hold", -12, 0, True),
-    ("crate", -5.6, -2.9, "hold", -24, 0, True),
-    ("toolbox", -4.6, 1.85, "hold", 15, 0, True),
-    # The aft deck and the boat deck.
-    ("drum", -10.5, 3.55, "deck", 0, 0, True),
-    ("drum", -11.2, 3.55, "deck", 30, 0, True),
-    ("lifering", -10.9, -2.38, "boat+0.75", 0, -90, False),
+    # to port, one aft; a toolbox left mid-hold.
+    ("drum", 4.8, -2.8, "hold", 10, 0, True),
+    ("drum", 4.1, -2.95, "hold", 50, 0, True),
+    ("drum", 4.6, -2.15, "hold", 0, 0, True),
+    ("drum", 2.6, -1.0, "hold", 35, 90, True),
+    ("crate", 4.5, 2.75, "hold", 8, 0, True),
+    ("crate", 3.2, 2.9, "hold", -12, 0, True),
+    ("crate", -7.6, 2.6, "hold", -24, 0, True),
+    ("toolbox", -4.6, 1.6, "hold", 15, 0, True),
+    # The side deck to port, and the wheelhouse's starboard side.
+    ("drum", -11.9, 3.25, "deck", 0, 0, True),
+    ("drum", -12.6, 3.2, "deck", 30, 0, True),
+    ("lifering", -10.6, -1.97, "wheel+0.7", 0, -90, False),
     # The wheelhouse (the wheel and the telegraph are helm()'s): a lantern and a toolbox on
     # the floor.
-    ("lantern", -9.2, 1.55, "boat", 20, 0, False),
-    ("toolbox", -11.9, 1.6, "boat", 80, 0, True),
+    ("lantern", -9.75, 1.35, "wheel", 20, 0, False),
+    ("toolbox", -11.55, 1.3, "wheel", 80, 0, True),
     # The foredeck's windlass.
-    ("winch", 12.6, 0.0, "fore", -90, 0, True),
+    ("winch", 7.6, 0.0, "fore", -90, 0, True),
     # The beach: what washed out of the breach.
-    ("crate", -5.8, -7.6, "sand", 68, 0, True),
-    ("drum", 6.8, -6.9, "sand", -20, 90, True),
-    ("lifering", 3.4, -8.2, "sand", 40, 0, False),
+    ("crate", -5.8, -7.9, "sand", 68, 0, True),
+    ("drum", 6.8, -7.2, "sand", -20, 90, True),
+    ("lifering", 3.6, -8.6, "sand", 40, 0, False),
 ]
 
 
@@ -798,7 +804,7 @@ def props(kit, coll, probe, lv):
         full = os.path.join(HERE, path)
         if os.path.exists(full):
             lib.update(K.props(full))
-    levels = dict(lv, sand=0.0, fore=probe.down(12.6, 0.0))
+    levels = dict(lv, sand=0.0, fore=probe.down(7.6, 0.0))
     placed = 0
     for name, x, y, level, yaw, tip, collide in PROPS:
         if name not in lib:
@@ -829,6 +835,8 @@ def build(meshy_blend, out=None):
     lo_ob.data = hi_ob.data.copy()
     lo_ob.name = lo_ob.data.name = f"meshy_{NAME}"
     bpy.context.scene.collection.objects.link(lo_ob)
+    decimate(lo_ob)
+    shade(hi_ob)
     shade(lo_ob)
     # Both: baked from Meshy's lumpy normals, the normal map would carry the lumps back in.
     deck = levels_of(Probe(lo_ob))["deck"]
@@ -849,15 +857,15 @@ def build(meshy_blend, out=None):
     outside = probe.half_width(0.0, lv["hold"] - 0.3)
     sill = breach(lo_ob, probe, kit.M["steel"])
     plate_ramp = plate(coll, sill, outside, kit.M["steel"])
-    wheelhouse(lo_ob, lv["boat"], kit.M["trim"], kit.M["steel"])
+    wheelhouse(lo_ob, lv["wheel"], kit.M["trim"], kit.M["steel"])
     flat_walls(lo_ob, lv["deck"] - 0.3)      # again: the doorway's cut faces lost theirs
-    stairs(kit, coll, lv)
-    colliders(kit, Probe(lo_ob), lv, sill, plate_ramp)
+    foot = stairs(kit, coll, lv)
+    colliders(kit, Probe(lo_ob), lv, sill, plate_ramp, foot)
     gear = collection("gear")
-    helm(kit, gear, WHEELHOUSE[1] - 0.5, 0.0, lv["boat"])
+    helm(kit, gear, WHEELHOUSE[1] - 0.5, 0.0, lv["wheel"])
     props(kit, gear, Probe(lo_ob), lv)
     rooms(kit, lv)
-    door(kit, gear, lv["boat"], kit.M["steel"])
+    door(kit, gear, lv["wheel"], kit.M["steel"])
     kit.finish()
     for im in bpy.data.images:
         im.filepath = bpy.path.relpath(im.filepath, start=out or HERE)
