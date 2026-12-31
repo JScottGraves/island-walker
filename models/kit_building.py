@@ -23,10 +23,12 @@ from mathutils import Matrix, Vector
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kit as K  # noqa: E402
-from avgas_tank import box, prism  # noqa: E402
+from avgas_tank import box  # noqa: E402
 from barracks_kit import BAY, DOORWAY, PIER, PITCH, RISE, SPAN, WALL_H, WALL_T, WINDOW  # noqa: E402
 
-SINK = 0.01                    # walls and piers stand this far down into the slab (no shared face)
+SINK = 0.01                    # the long walls stand this far down into the slab (no shared face);
+STAGGER = 0.005                # the end walls and partitions that much deeper, the piers twice that
+                               # (no bottoms or tops in one plane where they meet)
 BEAM_H = 0.3                   # the ring beam over the walls' tops
 FOOTING = -0.4
 OUT = SPAN / 2                 # 3.15: the piers' outer face across the building
@@ -61,6 +63,18 @@ def put(kit, coll, lib_ob, m, name):
     ob["meshy"] = True
     coll.objects.link(ob)
     return ob
+
+
+def block(kit, coll, lib, name, x0, x1, y0, y1, z0, z1, along="x", yaw=0.0):
+    """A kit part (its box x ±W/2, y ±D/2, z 0..H) stretched into the box x0..x1, y0..y1,
+    z0..z1, its length along `along` ("x" or "y"); `yaw` (degrees, a multiple of 180 along
+    its length) turns it end for end or face for face, so the repeats don't line up."""
+    W, D, H = lib[name]["size"]
+    lx, ly = (x1 - x0, y1 - y0) if along == "x" else (y1 - y0, x1 - x0)
+    turn = math.radians(yaw + (0 if along == "x" else 90))
+    m = (Matrix.Translation(((x0 + x1) / 2, (y0 + y1) / 2, z0)) @ Matrix.Rotation(turn, 4, "Z")
+         @ Matrix.Diagonal((lx / W, ly / D, (z1 - z0) / H, 1.0)))
+    return put(kit, coll, lib[name], m, name)
 
 
 class Plan:
@@ -105,7 +119,7 @@ class Plan:
     def wall_matrix(self, axis, at, centre, outward):
         """A panel's frame (x along it, front -Y) onto a wall line: along `axis` at `at`, its
         middle at `centre` along the line, its front looking `outward` (±1 across the line)."""
-        z = self.floor - SINK
+        z = self.floor - SINK - (0 if axis == "x" else STAGGER)
         if axis == "x":
             rot = Matrix.Identity(4) if outward < 0 else Matrix.Rotation(math.pi, 4, "Z")
             return Matrix.Translation((centre, at, z)) @ rot
@@ -126,15 +140,31 @@ class Plan:
 
     # ---- Building it ----
 
-    def slab_and_steps(self, kit, coll):
-        """The concrete slab the walls stand on, its top `floor` over the ground, and a step at
-        each outside door."""
+    def slab_and_steps(self, kit, coll, lib):
+        """The concrete slab the walls stand on, its top `floor` over the ground: a kit tile
+        under each bay's half (the joints under the piers and down the middle), every other
+        one 10 cm over its neighbours (their generated edges are chipped) and 2 mm higher (no
+        shared face); a kit step at each
+        outside door."""
         hx, f = self.hx, self.floor
-        x0, x1 = -hx - PIER / 2 - SLAB_OVER, hx + PIER / 2 + SLAB_OVER
-        y0, y1 = -HY - PIER / 2 - SLAB_OVER, HY + PIER / 2 + SLAB_OVER
-        box("slab", x0, x1, y0, y1, FOOTING, f, kit.M["concrete"], coll)
+        edge_out = PIER / 2 + SLAB_OVER
+        x0, x1 = -hx - edge_out, hx + edge_out
+        y0, y1 = -HY - edge_out, HY + edge_out
+        for i in range(self.bays):
+            for j in range(2):
+                a0, a1 = -hx + i * BAY, -hx + (i + 1) * BAY
+                b0, b1 = (y0, 0.0) if j == 0 else (0.0, y1)
+                a0, a1 = (x0 if i == 0 else a0), (x1 if i == self.bays - 1 else a1)
+                top = f
+                if (i + j) % 2:                      # (over the others' chipped edges)
+                    a0 -= 0.1 if i > 0 else 0
+                    a1 += 0.1 if i < self.bays - 1 else 0
+                    b0, b1 = (b0, b1 + 0.1) if j == 0 else (b0 - 0.1, b1)
+                    top += 0.002
+                block(kit, coll, lib, "slab", a0, a1, b0, b1, FOOTING, top, yaw=180.0 * ((i * 3 + j) % 2))
         kit.collider("FLOOR", x0, x1, y0, y1, f - 0.3, f)
         edge = {"front": y0, "back": y1, "west": x0, "east": x1}
+        turn = {"front": 0.0, "back": 180.0, "west": -90.0, "east": 90.0}
         for line, k, axis, at, a0, a1, _, _, part in self.openings():
             if part != "walldoor" or not self.outside(line):
                 continue
@@ -142,13 +172,16 @@ class Plan:
             e = edge[line]
             out = -1 if line in ("front", "west") else 1
             s0, s1 = sorted((e - out * 0.01, e + out * 0.4))
-            if axis == "x":
-                box(kit.unique("step"), c - 0.75, c + 0.75, s0, s1, FOOTING, f / 2, kit.M["concrete"], coll)
-                if self.step_floors:
+            W, D, _ = lib["step"]["size"]
+            # The step's front (-Y) out from the wall.
+            m = (Matrix.Translation((c, (s0 + s1) / 2, FOOTING) if axis == "x" else ((s0 + s1) / 2, c, FOOTING))
+                 @ Matrix.Rotation(math.radians(turn[line]), 4, "Z")
+                 @ Matrix.Diagonal((1.5 / W, (s1 - s0) / D, (f / 2 - FOOTING) / lib["step"]["size"][2], 1.0)))
+            put(kit, coll, lib["step"], m, "step")
+            if self.step_floors:
+                if axis == "x":
                     kit.collider("FLOOR", c - 0.75, c + 0.75, *sorted((e, e + out * 0.4)), FOOTING, f / 2)
-            else:
-                box(kit.unique("step"), s0, s1, c - 0.75, c + 0.75, FOOTING, f / 2, kit.M["concrete"], coll)
-                if self.step_floors:
+                else:
                     kit.collider("FLOOR", *sorted((e, e + out * 0.4)), c - 0.75, c + 0.75, FOOTING, f / 2)
 
     def walls(self, kit, coll, lib):
@@ -163,21 +196,36 @@ class Plan:
                 if j == 1 and x not in xs and abs(x) != self.hx:
                     continue                       # no pier out in a room
                 # Each turned its own way, so the repeats don't line up.
-                put(kit, coll, lib["pier"], Matrix.Translation((x, y, self.floor - SINK)) @
+                put(kit, coll, lib["pier"], Matrix.Translation((x, y, self.floor - SINK - 2 * STAGGER)) @
                     Matrix.Rotation(math.pi / 2 * ((i * 3 + j) % 4), 4, "Z"), "pier")
 
-    def ring_beam(self, kit, coll):
+    def ring_beam(self, kit, coll, lib):
         """The concrete ring beam over the walls and piers (it hides the panels' ragged tops),
-        a little wider than the piers (their tops run up into it: no face shared): the long
-        sides full length, the ends and partitions between them."""
+        kit beam segments a little wider than the piers (their tops run up into it: no face
+        shared): a segment on each bay of the long sides, the corners on the end ones; two on
+        each end and partition between them, half a centimetre lower (the gables stand in
+        them) and 2 cm into the long sides. Every other segment 2 cm over its neighbours'
+        ends, 1.5 mm proud of their faces and 2 mm under their tops (no face shared)."""
         z0, z1 = self.eaves - BEAM_H, self.eaves
         h = PIER / 2 + 0.012
         hx = self.hx
-        box(kit.unique("beam"), -hx - h, hx + h, -HY - h, -HY + h, z0, z1, kit.M["concrete"], coll)
-        box(kit.unique("beam"), -hx - h, hx + h, HY - h, HY + h, z0, z1, kit.M["concrete"], coll)
+
+        def segment(k, n, a0, a1, b, along, top):
+            lo, hi, w, dz = a0, a1, h, 0.0
+            if k % 2:
+                lo, hi = lo - (0.02 if k > 0 else 0), hi + (0.02 if k < n - 1 else 0)
+                w, dz = h + 0.0015, 0.002
+            if along == "x":
+                block(kit, coll, lib, "beam", lo, hi, b - w, b + w, z0 - dz, top - dz, yaw=180.0 * (k // 2 % 2))
+            else:
+                block(kit, coll, lib, "beam", b - w, b + w, lo, hi, z0 - dz, top - dz, along="y", yaw=180.0 * (k // 2 % 2))
+        for y in (-HY, HY):
+            for k in range(self.bays):
+                a0, a1 = -hx + k * BAY, -hx + (k + 1) * BAY
+                segment(k, self.bays, a0 - (h if k == 0 else 0), a1 + (h if k == self.bays - 1 else 0), y, "x", z1)
         for x in (-hx, hx, *self.partition_xs()):
-            # Between the long sides, a centimetre lower so no face is shared where they meet.
-            box(kit.unique("beam"), x - h, x + h, -HY + h, HY - h, z0, z1 - 0.01, kit.M["concrete"], coll)
+            segment(0, 2, -HY + h - 0.02, 0.0, x, "y", z1 - 0.005)
+            segment(1, 2, 0.0, HY - h + 0.02, x, "y", z1 - 0.005)
 
     def gables(self, kit, coll, lib):
         """A gable on each end wall and over each partition, on the ring beam (sunk into it a
@@ -216,16 +264,20 @@ class Plan:
                     (xa.z, d.z, n.z, o.z),
                     (0, 0, 0, 1)))
                 put(kit, coll, lib["roof"], m, "roof")
-        # The ridge cap: a rusted sheet bent over the ridge, a centimetre over the corrugations'
-        # tops, each half a plate down its slope (crossing the other at the top: no shared face).
-        lift = lib["roof"]["top"] + 0.01 + (rise if self.bays > 1 else 0.0)
-        w, t = 0.25, 0.012
-        for side in (-1, 1):
-            def at(a, b, side=side):
-                return (side * (a * math.cos(p) + b * math.sin(p)), ridge - a * math.sin(p) + b * math.cos(p))
-            prism(kit.unique("ridge_cap"), [at(-0.08, lift), at(w, lift), at(w, lift + t), at(-0.08, lift + t)],
-                  -hx - over - (0.01 if side > 0 else 0), hx + over + (0.01 if side > 0 else 0), kit.M["steel"], coll)
-            # (one plate a centimetre longer: where they cross their ends aren't in one plane)
+        # The ridge cap: a kit cap on each bay a centimetre over the corrugations' tops (the
+        # end ones out over the gables), every other one 6 mm higher and lapped 2 cm further
+        # over its neighbours' ends.
+        lift = (lib["roof"]["top"] + 0.01 + (rise if self.bays > 1 else 0.0)) / math.cos(p)
+        Wc = lib["ridge"]["size"][0]
+        for k in range(self.bays):
+            x0, x1 = -hx + k * BAY, -hx + (k + 1) * BAY
+            x0, x1 = x0 - (over if k == 0 else 0) - 0.03, x1 + (over if k == self.bays - 1 else 0) + 0.03
+            up = 0.0
+            if k % 2:
+                x0, x1, up = x0 - 0.02, x1 + 0.02, 0.006
+            m = (Matrix.Translation(((x0 + x1) / 2, 0, ridge + lift + up)) @ Matrix.Rotation(math.pi * (k // 2 % 2), 4, "Z")
+                 @ Matrix.Diagonal(((x1 - x0) / Wc, 1.0, 1.0, 1.0)))
+            put(kit, coll, lib["ridge"], m, "ridge")
 
     def door_frame(self, kit, coll, axis, at, c):
         """The steel frame round a doorway centred at c: two jambs and a head between them (no
@@ -309,9 +361,9 @@ class Plan:
 
     def build(self, kit, lib):
         """The whole shell: slab and steps, walls, beam, gables, roof, doors, colliders, rooms."""
-        self.slab_and_steps(kit, kit.coll("slab"))
+        self.slab_and_steps(kit, kit.coll("slab"), lib)
         self.walls(kit, kit.coll("walls"), lib)
-        self.ring_beam(kit, kit.coll("beam"))
+        self.ring_beam(kit, kit.coll("beam"), lib)
         self.gables(kit, kit.coll("gables"), lib)
         self.roof(kit, kit.coll("roof"), lib)
         self.hang_doors(kit, kit.coll("doors"), lib)

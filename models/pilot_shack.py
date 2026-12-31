@@ -141,7 +141,8 @@ def furniture(kit, coll, tower):
 
     def P(name, x, yaw=0.0):
         size = tower[name]["size"]
-        K.place(kit, coll, tower, name, x, back - size[1] / 2, FLOOR, yaw=yaw)
+        # (3 mm into the floor: its generated top is a few millimetres either side of FLOOR.)
+        K.place(kit, coll, tower, name, x, back - size[1] / 2, FLOOR - 0.003, yaw=yaw)
 
     P("radio", -1.95)
     P("desk", 0.45)

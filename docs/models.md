@@ -179,16 +179,26 @@ leaf); and furniture (`bunk`, `footlocker`, `locker`, `stove`). For each the bui
   millimetres apart), which turn to slivers and holes when decimated. Instead rays on a 2.5 cm
   lattice measure the part's front and back, the two reliefs are joined round their outline
   and openings into one closed solid exactly on the module's lines, then decimated to the
-  part's budget (400 to 2,200 triangles; the whole barracks is about 83,000, which costs about
-  1.5 ms a frame at 1440p where it's in view). The roof's holes are filled (rain and sun came
+  part's budget (400 to 2,200 triangles; the whole barracks is about 99,000: its worst view at
+  1440p is 24.4 ms). The roof's holes are filled (rain and sun came
   through them), and small pinholes in the walls too. A part TRELLIS made at an angle is
   **squared up** first (the doubled-angle mean of its faces' horizontal normals); a window or
   doorway is found as runs that bridge its bars and frame; a wall whose back came out a blank
   smudge is **mirrored** from its front. Furniture, which isn't slab-like, is thickened 16 mm
   (a shell thinner than the voxels breaks into holes), remeshed on 12 mm voxels and decimated.
-- **bakes** every part into one of two shared 2048² sheets, `models/textures/barracks-shell-*`
-  and `barracks-fit-*` (colour, metal-rough and a normal map from the full model): the engine
-  keeps every texture layer at 2048², so parts sharing a sheet cost one layer, not one each.
+- the concrete and the ridge (`beam`, a 3 m ring beam segment; `slab`, a 3 m square floor tile
+  0.7 m deep; `step`; `ridge`, a cap 3 m long) are **blocks** and a **ridge**: scaled to their
+  box by robust extents, the slab's and step's walked-on top (and the beam's, the walls' tops are
+  just under it) pressed to within 4 mm of its height. They aren't cut: a cut's cap has no map
+  and bakes black, and the full part's surface past the box is what the bake gives the game
+  copy's ends. The beam's game copy is a relief; the slab and step are remeshed (a relief's sides
+  are curtains off its outline, streaked in the bake), keeping only the outer surface (TRELLIS's
+  double skin remeshes hollow). The ridge cap was generated as a corrugated sheet: levelled (a fit
+  of z to 1, x, y, x²), then each side sheared down to the roof's pitch.
+- **bakes** every part into one of three shared 2048² sheets, `models/textures/barracks-shell-*`,
+  `barracks-fit-*` and `barracks-base-*` (the concrete and ridge) (colour, metal-rough and a
+  normal map from the full model): the engine keeps every texture layer at 2048², so parts
+  sharing a sheet cost one layer, not one each.
 
     blender -b --factory-startup --python models/barracks_kit.py -- [SOURCES] [--only a,b]
 
@@ -198,10 +208,15 @@ timeout (502s, and the timed-out job still holds the queue): start it with
 
 `models/kit_building.py` puts a building together from it, part by part on the grid: a `Plan`
 is a block building two bays deep (the gable spans 6.3 m) and any number of bays long, its
-wall lines (a panel per bay, a pier at every joint), partitions, a 0.3 m slab with a step at
-each outside door, a concrete ring beam on the walls, the gables on it (sunk a centimetre: their
-bottom edges are ragged), the roof bays on each slope (every other bay lapped 8 mm over its
-neighbours: butted edge to edge, the seams let the sun through) and a ridge cap; hinged doors
+wall lines (a panel per bay, a pier at every joint; the long walls 1 cm down into the slab, the
+end walls and partitions 5 mm deeper and the piers 1 cm deeper, so no bottoms or tops share a
+plane), partitions, the slab (a kit tile under each bay's half, every other one 10 cm over its
+neighbours' chipped edges and 2 mm higher) with a kit step at each outside door, the ring beam
+(kit segments, every other one 2 cm over its neighbours' ends, 1.5 mm proud and 2 mm lower), the
+gables on it (sunk a centimetre: their bottom edges are ragged), the roof bays on each slope
+(every other bay lapped 8 mm over its neighbours: butted edge to edge, the seams let the sun
+through) and the kit's ridge cap on each bay (every other one 6 mm higher, lapped over its
+neighbours). The steel door frames are still boxes (thin profiles the generators can't make); hinged doors
 (the kit's leaf) in steel frames that line the generated walls' ragged reveals, each leaf half a
 centimetre clear of its frame; WALL_ colliders with a gap at each doorway. Rooms reach 9 cm into
 their 20 cm walls (the generated block faces are uneven) and under the roof are 96 strips 6 cm
