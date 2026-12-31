@@ -373,6 +373,29 @@ class Plan:
         self.rooms(kit)
 
 
+def pendant(kit, coll, plan, tower, name, x, y, drop=2.6, energy=40.0):
+    """A working pendant lamp (the tower's, models/tower_props.py) hung from the ridge on a rod,
+    its bulb's middle `drop` m above the floor at (x, y), and its point light LAMP_NAME under
+    the bulb (the engine lights the room from it at night)."""
+    import bmesh
+    from avgas_tank import obj_from_bmesh
+    bottom = plan.floor + drop
+    K.place(kit, coll, tower, "lamp", x, y, bottom, collide=False)
+    top = tower["lamp"]["size"][2] + bottom
+    box(f"lamp_rod_{name}", x - 0.006, x + 0.006, y - 0.006, y + 0.006, top - 0.01, plan.ridge, kit.M["galv"], coll)
+    glass = K.material("lamp_bulb", (1.0, 0.85, 0.6), 0.1)
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=0.037)
+    bmesh.ops.translate(bm, vec=(x, y, bottom + 0.03), verts=bm.verts)
+    obj_from_bmesh(f"lamp_bulb_{name}", bm, [glass], coll, smooth_angle=80)
+    light = bpy.data.lights.new(f"LAMP_{name}", "POINT")
+    light.color = (1.0, 0.8, 0.55)
+    light.energy = energy
+    ob = bpy.data.objects.new(f"LAMP_{name}", light)
+    ob.location = (x, y, bottom - 0.04)
+    coll.objects.link(ob)
+
+
 def turn(degrees):
     """Turns everything built about Z (each mesh's points and each object's place; doors keep
     their origin on their hinge and lights their aim)."""

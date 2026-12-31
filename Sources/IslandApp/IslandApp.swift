@@ -367,9 +367,11 @@ final class Coordinator: NSObject, MTKViewDelegate {
         let landmark = landmarks[i]
         let structures = IslandSource.structures()
         let first = structures.first { $0.kind == landmark.kind }?.id
-        let viewName = Self.landmarkViews[landmark.kind] ?? landmark.kind
+        // The kind's own view, else a kit building's generic `NAME-front` (KitBuildings).
+        let names = [Self.landmarkViews[landmark.kind] ?? landmark.kind, "\(landmark.kind)-front"]
+        let views = Snapshots.structureViews().filter { $0.eye == nil }
         if landmark.members.first == first,
-           let view = Snapshots.structureViews().first(where: { $0.name == viewName && $0.eye == nil }) {
+           let view = names.lazy.compactMap({ n in views.first { $0.name == n } }).first {
             teleport(x: view.camera.x, y: view.camera.y, yaw: view.camera.yaw, pitch: view.camera.pitch)
         } else {
             let spot = Landmarks.approach(to: landmark, among: structures, ground: { [weak self] x, y in

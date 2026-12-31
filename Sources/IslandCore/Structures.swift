@@ -149,6 +149,11 @@ public struct Structure: Codable, Sendable, Equatable {
     public var gradedHalfWidth: Double { zones.filter(\.graded).map(\.halfWidth).max() ?? 0 }
 
     /// Radius of a circle around the centre holding every zone, metres.
+    /// Whether nothing woody grows on its cut and fill banks (`embankment` round the graded
+    /// zones): a runway's are kept mown. A small structure with `banks: local` (Grading.localReach,
+    /// a hut's yard) leaves its short, gentle banks to the forest.
+    public var banksKeptToGrass: Bool { properties["banks"] != "local" }
+
     public var radius: Double {
         zones.map { ($0.halfLength * $0.halfLength + $0.halfWidth * $0.halfWidth).squareRoot() }.max() ?? 0
     }
@@ -232,7 +237,7 @@ public struct StructureMap: Sendable {
             }
         }
         // The cut or fill slope around each structure's graded zones grows grass only.
-        for (k, s) in structures.enumerated() where s.embankment > 0 && s.gradedHalfLength > 0 {
+        for (k, s) in structures.enumerated() where s.embankment > 0 && s.gradedHalfLength > 0 && s.banksKeptToGrass {
             let (u, v) = s.local(x: x, y: y)
             let du = abs(u) - s.gradedHalfLength, dv = abs(v) - s.gradedHalfWidth
             if du <= s.embankment, dv <= s.embankment {

@@ -22,6 +22,10 @@ public struct SiteContext {
     public var seaDistance: Grid
     /// Seeds per-island choices (ties, variants).
     public var seed: UInt64
+    /// Moisture availability (mm/yr) and crest exposure (0…1), as the bake's vegetation step
+    /// made them: how thick the runtime grows a forest's trees. Nil where unknown.
+    public var mai: Grid?
+    public var exposure: Grid?
     /// Structures already placed, which later ones must keep clear of.
     public var placed: [Structure] = []
 
@@ -77,7 +81,7 @@ public protocol StructureKind {
 
 public enum SitePlanner {
     /// The structure types every island gets, in any order (sorted by priority).
-    public static var standardKinds: [StructureKind] { [Airstrip(), Shipwreck()] }
+    public static var standardKinds: [StructureKind] { [Airstrip(), Shipwreck(), ResearchHut()] }
 
     /// Places every kind in priority order and grades the ground under them into `context.fine`.
     /// Returns the structures and the graded heights.
@@ -127,8 +131,12 @@ public enum Grading {
         // edge into a sawtooth of graded and natural cells: every bank spans at least this
         // far, gentler than 1:3 where the cut is shallow.
         let minBank = 2.5 * cell
-        // The deepest cut or fill sets how far out the slopes can reach.
-        let reachLimit = Swift.max(60.0 * run, minBank + cell)
+        // The deepest cut or fill sets how far out the slopes can reach. Each point is graded
+        // on its own against the 1:3 cone round the zones, so ground farther out that pokes
+        // through the cone (a hillside across a valley) is cut down too: a small structure
+        // with `banks: local` reaches only as far as its own deepest cut needs.
+        var reachLimit = Swift.max(60.0 * run, minBank + cell)
+        if s.properties["banks"] == "local" { reachLimit = Swift.min(reachLimit, localReach(s, height, minBank: minBank)) }
         let r = (hl + reachLimit) * (hl + reachLimit) + (hw + reachLimit) * (hw + reachLimit)
         let reach = r.squareRoot()
         let x0 = Swift.max(0, Int((s.x - reach) / cell)), x1 = Swift.min(height.width - 1, Int((s.x + reach) / cell) + 1)
@@ -165,6 +173,27 @@ public enum Grading {
         }
         height = out
         s.embankment = Swift.max(s.embankment, (embankment + 5).rounded())
+    }
+
+    /// How far a small structure's banks need: its deepest cut or fill at the graded zones'
+    /// edge (within a cell of it) at 1:3, its toe's rounding, and at least the shallow bank's width.
+    static func localReach(_ s: Structure, _ height: Grid, minBank: Double) -> Double {
+        let hl = s.gradedHalfLength, hw = s.gradedHalfWidth, cell = height.cellSize
+        let r = (hl + cell) * (hl + cell) + (hw + cell) * (hw + cell)
+        let reach = r.squareRoot()
+        let x0 = Swift.max(0, Int((s.x - reach) / cell)), x1 = Swift.min(height.width - 1, Int((s.x + reach) / cell) + 1)
+        let y0 = Swift.max(0, Int((s.y - reach) / cell)), y1 = Swift.min(height.height - 1, Int((s.y + reach) / cell) + 1)
+        var deepest = 0.0
+        if x0 <= x1, y0 <= y1 {
+            for j in y0...y1 {
+                for i in x0...x1 {
+                    let (u, v) = s.local(x: (Double(i) + 0.5) * cell, y: (Double(j) + 0.5) * cell)
+                    guard abs(u) <= hl + cell, abs(v) <= hw + cell else { continue }
+                    deepest = Swift.max(deepest, abs(Double(height[i, j]) - s.gradeHeight(u: u)))
+                }
+            }
+        }
+        return Swift.max(deepest * run + 1.5 * run, minBank) + cell
     }
 
     /// min(a, limit) with the corner rounded over ±knee (a, limit ≥ 0): smooth in a.

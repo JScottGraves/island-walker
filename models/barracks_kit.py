@@ -100,8 +100,13 @@ PARTS = {
     "footlocker": dict(kind="prop", size=(0.8, None, None), tris=800, sheet="fit"),
     "locker": dict(kind="prop", size=(None, None, 1.83), tris=900, sheet="fit"),
     "stove": dict(kind="prop", size=(None, None, 1.35), tris=1800, sheet="fit"),     # its pipe stub too
+    # The research hut's (its own sheet, so adding them didn't re-bake the barracks' furniture).
+    "labbench": dict(kind="prop", size=(None, None, 0.95), tris=2500, sheet="lab"),   # microscope, jars on top
+    "specimenshelf": dict(kind="prop", size=(None, None, 1.85), tris=3000, sheet="lab"),
+    # (Its picture's foreshortening made it come out short and tall: an army cot's own size.)
+    "cot": dict(kind="prop", size=(1.9, 0.68, 0.5), tris=1800, sheet="lab"),         # its blanket roll too
 }
-SHEETS = ("shell", "fit", "base")
+SHEETS = ("shell", "fit", "base", "lab")
 
 
 # ---- Loading ----
@@ -1055,6 +1060,10 @@ def keep_rest(library, rebuilt):
         if ob is not None:
             bpy.context.scene.collection.objects.link(ob)
             print(f"{ob.name}: kept from {os.path.basename(library)}")
+    # (Appending leaves the file listed as a library, and Blender won't save over a library in use.)
+    for lib in list(bpy.data.libraries):
+        if os.path.samefile(bpy.path.abspath(lib.filepath), library):
+            bpy.data.libraries.remove(lib)
 
 
 def build(sources, only=None):

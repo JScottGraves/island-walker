@@ -433,6 +433,44 @@ final class StructureModelTests: XCTestCase {
         XCTAssertEqual(plan.problems, [])
     }
 
+    func testResearchHutModel() throws {
+        // Built from the building kit (models/research_hut.py): two bays by two, 6.3 m square
+        // over its piers, its door in the front's (+v) west bay.
+        let model = try StructureModel.named("research-hut")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 15000)
+        XCTAssertLessThan(model.mesh.triangleCount, 90000)
+        XCTAssertGreaterThanOrEqual(model.textureSets.count, 3)     // shell, base, the lab's props (+ the fit sheet's)
+        let walls = model.boxes.filter { $0.kind == .wall }
+        let wlo = walls.map(\.lo).reduce(SIMD3(repeating: Double.infinity)) { pointwiseMin($0, $1) }
+        let whi = walls.map(\.hi).reduce(SIMD3(repeating: -Double.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(whi.x - wlo.x, 6.3, accuracy: 0.05)
+        XCTAssertEqual(whi.y - wlo.y, 6.3, accuracy: 0.05)
+        // One bulb hanging in the middle of the room, lit at night.
+        XCTAssertEqual(model.lamps.map(\.name), ["LAMP_lab"])
+        let lamp = model.lamps[0]
+        XCTAssertTrue(model.isBulb(lamp))
+        XCTAssertEqual(lamp.position.z, 2.86, accuracy: 0.1)
+        XCTAssertLessThan(abs(lamp.position.x), 0.5)
+        // The door: in the front wall's west bay.
+        XCTAssertEqual(model.doors.map(\.name), ["DOOR_lab"])
+        if let d = model.doors.first {
+            XCTAssertLessThan(d.hinge.x, 0)
+            XCTAssertEqual(d.hinge.y, 3.0, accuracy: 0.1)
+        }
+        // The bench, shelf, cot and footlocker: four solid boxes, all inside the walls.
+        let props = model.boxes.filter { $0.kind == .solid && $0.lo.z > 0.2 }
+        XCTAssertGreaterThanOrEqual(props.count, 4)
+        for b in props {
+            XCTAssertGreaterThan(b.lo.x, wlo.x + 0.2)
+            XCTAssertLessThan(b.hi.x, whi.x - 0.2)
+            XCTAssertGreaterThan(b.lo.y, wlo.y + 0.2)
+            XCTAssertLessThan(b.hi.y, whi.y - 0.2)
+        }
+        let plan = try XCTUnwrap(model.plan)
+        XCTAssertEqual(plan.rooms.map(\.name), ["lab"])
+        XCTAssertEqual(plan.problems, [])
+    }
+
     /// The chocks and tow bar left on the apron, as built by models/chocks_towbar.py: small,
     /// flat on the floor, and with no colliders (the walker steps over them).
     func testChocksAndTowBarModel() throws {
