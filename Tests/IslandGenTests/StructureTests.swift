@@ -317,6 +317,59 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(shack.elevation, runway.gradeHeight(u: runway.local(x: shack.x, y: shack.y).u), accuracy: 1e-6)
     }
 
+    /// The barracks (models/barracks.py, built from the building kit): beside the control tower
+    /// along the apron's back edge, its back in line with the tower's, its front and doors
+    /// facing the runway, a few metres clear of the tower and well clear of the cargo yard,
+    /// on a concrete pad on the grade line.
+    func testBarracksBesideTheControlTower() throws {
+        var p = Airstrip.Params()
+        p.spacing = 300
+        p.refineCount = 8
+        let (structures, _) = SitePlanner.plan(context(), kinds: [Airstrip(params: p)], log: { _ in })
+        let runway = structures.first { $0.kind == "airstrip" }!
+        let apron = try XCTUnwrap(structures.first { $0.kind == "apron" })
+        let tower = try XCTUnwrap(structures.first { $0.kind == "control-tower" })
+        let barracks = try XCTUnwrap(structures.first { $0.kind == "barracks" })
+        XCTAssertEqual(barracks.id, "barracks-1")
+        XCTAssertEqual(barracks.properties["model"], "barracks")
+        let model = try XCTUnwrap(try StructureModel(barracks))
+        let towerModel = try XCTUnwrap(try StructureModel(tower))
+        func corners(_ m: StructureModel) -> [SIMD2<Double>] {
+            m.colliders.flatMap { [$0.lo, $0.hi, SIMD2($0.lo.x, $0.hi.y), SIMD2($0.hi.x, $0.lo.y)] }
+        }
+        // The tower's reach round its middle (its catwalk), in the apron's frame.
+        let t = apron.local(x: tower.x, y: tower.y)
+        let towerReach = corners(towerModel).map { max(abs($0.x), abs($0.y)) }.max()!
+        let b = apron.local(x: barracks.x, y: barracks.y)
+        var backMost = 0.0
+        for c in corners(model) + model.mesh.vertices.map({ SIMD2(Double($0.position.x), Double($0.position.y)) }) {
+            let w = barracks.world(u: c.x, v: c.y)
+            let a = apron.local(x: w.x, y: w.y)
+            XCTAssertLessThan(abs(a.u), apron.zones[0].halfLength - 2)
+            XCTAssertLessThan(abs(a.v), apron.zones[0].halfWidth - 2)
+            // Clear of the tower's catwalk by 3 m or more, and on the tower's -u side.
+            XCTAssertGreaterThan(t.u - a.u, towerReach + 3, "barracks \(c) by the tower")
+            backMost = max(backMost, abs(a.v))
+            for c in structures where c.kind == "cargo" {
+                let d = ((w.x - c.x) * (w.x - c.x) + (w.y - c.y) * (w.y - c.y)).squareRoot()
+                XCTAssertGreaterThan(d, 8, "barracks \(c) by the cargo yard")
+            }
+        }
+        // Beside it: on the same side of the apron, within 25 m along, its back in line with the tower's.
+        XCTAssertGreaterThan(b.v * t.v, 0)
+        XCTAssertLessThan(t.u - b.u, 25)
+        XCTAssertEqual(backMost, abs(t.v) + towerReach, accuracy: 1.0)
+        // Its front (+v: the doors) faces the runway.
+        let front = barracks.world(u: 0, v: 5), back = barracks.world(u: 0, v: -5)
+        XCTAssertLessThan(abs(runway.local(x: front.x, y: front.y).v), abs(runway.local(x: back.x, y: back.y).v))
+        // Its pad: concrete, on the runway's grade line.
+        let map = StructureMap(structures)
+        let pad = map.sample(x: barracks.x, y: barracks.y)
+        XCTAssertEqual(pad.surface, .concrete)
+        XCTAssertEqual(pad.structure.map { structures[$0].kind }, "barracks")
+        XCTAssertEqual(barracks.elevation, runway.gradeHeight(u: runway.local(x: barracks.x, y: barracks.y).u), accuracy: 1e-6)
+    }
+
     /// The cargo yard: the container, crates and pallets on the apron's open half, level on
     /// its grade line, the top crate of the stack on the one below, clear of the buildings.
     func testCargoYardOnTheApron() throws {

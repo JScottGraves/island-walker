@@ -107,6 +107,11 @@ public struct Airstrip: StructureKind {
         /// catwalk, its door facing the runway. nil for none.
         public var controlTowerModel: String? = "control-tower"
         public var controlTowerInset = 12.0
+        /// The barracks (put together from the building kit's parts: models/barracks.py):
+        /// beside the control tower on its −u side, this far clear of the tower's catwalk, its
+        /// back in line with the tower's, its doors facing the runway. nil for none.
+        public var barracksModel: String? = "barracks"
+        public var barracksGap = 4.0
         public init() {}
     }
 
@@ -246,6 +251,53 @@ public struct Airstrip: StructureKind {
             + extinguisherCart(on: apron, runway: runway, u: pick.u, pole: pole.first)
             + cargoYard(on: apron, runway: runway, side: pick.side, u: pick.u)
             + controlTower(on: apron, runway: runway, side: pick.side, u: pick.u)
+            + barracks(on: apron, runway: runway, side: pick.side, u: pick.u)
+    }
+
+    /// The reach of a model round its origin: the farthest its colliders go along x or y.
+    static func reach(of model: StructureModel) -> (lo: SIMD2<Double>, hi: SIMD2<Double>)? {
+        guard var lo = model.colliders.first?.lo, var hi = model.colliders.first?.hi else { return nil }
+        for c in model.colliders { lo = pointwiseMin(lo, c.lo); hi = pointwiseMax(hi, c.hi) }
+        return (lo, hi)
+    }
+
+    /// The barracks (`Params.barracksModel`) beside the control tower along the apron's back
+    /// edge: on the tower's −u side, `barracksGap` clear of its catwalk, its back in line with
+    /// the tower's, its front (+v in the model) and doors facing the runway. Where there's no
+    /// tower, in the corner the tower would have. Its pad is a concrete zone round its colliders.
+    func barracks(on apron: Structure, runway: Structure, side: Double, u apronU: Double) -> [Structure] {
+        let p = params
+        guard let name = p.barracksModel, let slab = apron.zones.first else { return [] }
+        let model: StructureModel
+        do { model = try StructureModel.named(name) } catch {
+            print("structures: no barracks: \(error)")
+            return []
+        }
+        guard let (lo, hi) = Self.reach(of: model) else { return [] }
+        // The tower's catwalk: its corner's line along the apron's back.
+        var towerReach = 0.0
+        if let tower = p.controlTowerModel, let m = try? StructureModel.named(tower), let r = Self.reach(of: m) {
+            towerReach = Swift.max(-r.lo.x, r.hi.x, -r.lo.y, r.hi.y)
+        }
+        let towerAlong = slab.halfLength - p.controlTowerInset - towerReach
+        let halfLength = Swift.max(-lo.x, hi.x)
+        let along = towerReach > 0 ? towerAlong - towerReach - p.barracksGap - halfLength
+                                   : slab.halfLength - p.controlTowerInset - halfLength
+        // Its back (−v in the model) on the line of the tower's.
+        let across = side * (slab.halfWidth - p.controlTowerInset + lo.y)
+        let halfWidth = Swift.max(-lo.y, hi.y)
+        guard abs(along) + halfLength < slab.halfLength - 2, abs(across) + halfWidth < slab.halfWidth - 2 else {
+            print("structures: no room for the barracks on the apron")
+            return []
+        }
+        let flip = side > 0
+        let (x, y) = apron.world(u: along, v: across)
+        return [Structure(id: "barracks", kind: "barracks", x: x, y: y,
+                          heading: (runway.heading + (flip ? 180 : 0)).truncatingRemainder(dividingBy: 360),
+                          elevation: runway.gradeHeight(u: apronU + along), slope: flip ? -runway.slope : runway.slope,
+                          zones: [StructureZone(name: "barracks pad", halfLength: halfLength + 0.6, halfWidth: halfWidth + 0.6,
+                                                surface: .concrete, plants: .none, graded: true)],
+                          properties: ["condition": apron.properties["condition"] ?? "abandoned", "model": name])]
     }
 
     /// The control tower (`Params.controlTowerModel`) in the apron's back corner at its +u end,

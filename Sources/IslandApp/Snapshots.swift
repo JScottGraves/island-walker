@@ -100,7 +100,7 @@ enum Snapshots {
     /// `fuel-dispenser` and `fuel-farm` at the fuel tank beside it; `floodlight…` at the floodlight pole;
     /// `pilot-shack…` at the pilot shack; `chocks…` at the chocks; `extinguisher-cart…` at the
     /// extinguisher cart by the floodlight; `cargo…` at the cargo yard the walker climbs;
-    /// `control-tower…` at the control tower and inside it.
+    /// `control-tower…` at the control tower and inside it; `barracks…` at the barracks beside it.
     static func structureViews() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         airstripViews() + shipwreckViews()
     }
@@ -272,6 +272,25 @@ enum Snapshots {
             views.append(look("control-tower-cab", from: (0.5, -2.5), at: (0, 6), pitch: -6, floor: 9.15))
             views.append(look("control-tower-console", from: (-0.8, 2.6), at: (0.75, 4), pitch: -10, floor: 8.65))
             views.append(look("control-tower-catwalk", from: (-4.6, -3.5), at: (-4.6, 6), pitch: -4, floor: 9.15))
+        }
+        if let barracks = IslandSource.bundle()?.structures().first(where: { $0.kind == "barracks" }) {
+            // The barracks (models/barracks.py, from the building kit; u its x, v its front,
+            // minus its y): `barracks` out on the apron in front of it; `barracks-tower` further
+            // off, the control tower beside it; `barracks-door` at its front door; inside at eye
+            // height on its floor: `-dorm` along the bunks to the west end, `-roof` up at the
+            // roof's underside, `-nco` from the dormitory through the partition's door.
+            func look(_ name: String, from: (u: Double, v: Double), at: (u: Double, v: Double), pitch: Double,
+                      floor: Double? = nil) -> (name: String, camera: GroundView.Camera, eye: Double?) {
+                let a = barracks.world(u: from.u, v: from.v), b = barracks.world(u: at.u, v: at.v)
+                return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
+                                                pitch: pitch * radians), floor.map { $0 + 1.6 })
+            }
+            views.append(look("barracks", from: (7, 16), at: (0, 0), pitch: 7))
+            views.append(look("barracks-tower", from: (-6, 30), at: (10, 0), pitch: 6))
+            views.append(look("barracks-door", from: (-1.5, 7.5), at: (-1.5, 0), pitch: 3))
+            views.append(look("barracks-dorm", from: (0.5, 0.5), at: (-5, 0.3), pitch: -8, floor: 0.3))
+            views.append(look("barracks-roof", from: (1.5, 0.2), at: (-4, 0), pitch: 28, floor: 0.3))
+            views.append(look("barracks-nco", from: (1.4, 1.8), at: (5, 0.5), pitch: -6, floor: 0.3))
         }
         if let chocks = IslandSource.bundle()?.structures().first(where: { $0.kind == "chocks" }),
            let hangar = IslandSource.bundle()?.structures().first(where: { $0.kind == "hangar" }),

@@ -315,6 +315,34 @@ final class StructureModelTests: XCTestCase {
         }
     }
 
+    /// The barracks, put together by models/barracks.py from the building kit's parts
+    /// (models/barracks_kit.py): a 12 by 6 m block hut on a raised slab under a pitched
+    /// corrugated roof, a dormitory and an NCO's room, one bulb hanging in the dormitory.
+    func testBarracksModel() throws {
+        let model = try StructureModel.named("barracks")
+        XCTAssertGreaterThan(model.mesh.triangleCount, 20_000)
+        XCTAssertLessThan(model.mesh.triangleCount, 150_000)
+        // The kit's parts textured from its two shared sheets (the shell's and the door's).
+        XCTAssertGreaterThanOrEqual(model.textureSets.count, 2)
+        XCTAssertTrue(model.mesh.vertices.contains { $0.material == .textured })
+        XCTAssertEqual(model.lamps.map(\.name), ["LAMP_dorm"])
+        XCTAssertEqual(model.lamps[0].position.z, 2.85, accuracy: 0.2)
+        // About 12.6 by 6.6 m over its piers, the ridge up at about 4.8 m.
+        let p = model.mesh.vertices.map(\.position)
+        let lo = p.reduce(SIMD3<Float>(repeating: .infinity)) { pointwiseMin($0, $1) }
+        let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
+        XCTAssertEqual(Double(hi.x - lo.x), 13.4, accuracy: 0.8)
+        XCTAssertEqual(Double(hi.y - lo.y), 7.4, accuracy: 0.8)
+        XCTAssertEqual(Double(hi.z), 4.6, accuracy: 0.4)
+        // Floors: the slab (its top 0.3 m up) and the two steps.
+        let floors = model.boxes.filter { $0.kind == .floor }
+        XCTAssertTrue(floors.contains { abs($0.top - 0.3) < 0.02 && $0.hi.x - $0.lo.x > 12 })
+        // The walls' colliders (one a wall line, gaps at its doorways) reach the eaves.
+        let walls = model.boxes.filter { $0.kind == .wall }
+        XCTAssertEqual(walls.count, 8)
+        for w in walls { XCTAssertEqual(w.top, 3.05, accuracy: 0.05) }
+    }
+
     /// The pilot shack, as built by models/pilot_shack.py: a block hut with a lean-to roof, its
     /// door at the front (+v) under one caged bulkhead lamp, a radio mast on the roof.
     func testPilotShackModel() throws {
