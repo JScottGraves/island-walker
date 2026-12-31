@@ -2615,31 +2615,85 @@ float buildingSun(primitive_acceleration_structure buildings, float3 buildingOri
     return 0.5 * lit;
 }
 
-// The buildings' sun at a pass 1 pixel from the pass 0 pixels of the 2×2 blocks touching it,
-// or −1 where they don't settle it: one of them unknown (a crown pass 0 left, or one the
-// terrain shadows, which never traced the buildings), on another surface, or the four
-// disagreeing or in a penumbra (a shadow's edge, which the pixel traces for itself).
 // sunShadow's blue for a pixel whose terrain ray was skipped because a building hides the sun.
 constant float kTerrainSkipped = 0.25;
 
+// The buildings' sun at a pass 1 pixel from the pass 0 pixels of the 2×2 blocks touching it
+// (buildingSunPass's), or −1 where they don't settle it: one of them with no building near,
+// on another surface, or the four disagreeing or in a penumbra (a shadow's edge, which the
+// pixel traces for itself).
+
 float sharedBuildingSun(texture2d<uint, access::read> surface, depth2d<float, access::read> depth,
-                        texture2d<float, access::read_write> out, SunSurface s, uint2 g, uint2 size, float distance) {
-    uint2 base = g & ~1u;
-    uint2 off = (g & 1u) * 2u;
-    uint2 last = (size - 1u) & ~1u;
+                        texture2d<float, access::read_write> out, SunSurface s, uint2 g, uint2 size, float distance,
+                        uint spacing) {
+    uint2 base = g & ~(spacing - 1u);
+    uint2 off = select(uint2(0u), uint2(spacing), (g & (spacing - 1u)) != 0u);
+    uint2 last = (size - 1u) & ~(spacing - 1u);
     uint2 corners[4] = { min(base, last), min(base + uint2(off.x, 0u), last), min(base + uint2(0u, off.y), last),
                          min(base + off, last) };
     float first = -1.0;
     for (int k = 0; k < 4; k++) {
-        float4 c = out.read(corners[k]);
-        bool skipped = c.b > 0.125 && c.b < 0.5;
-        if (c.b >= 0.5 || (c.r <= 0.0 && !skipped) || (c.a > 0.0 && c.a < 1.0)) return -1.0;
-        if (k == 0) first = c.a;
-        else if (c.a != first) return -1.0;
+        float c = out.read(corners[k]).r;
+        if (c < 0.0 || (c > 0.0 && c < 1.0)) return -1.0;
+        if (k == 0) first = c;
+        else if (c != first) return -1.0;
         SunSurface t = sunSurface(surface, depth, corners[k]);
-        if (t.sky || length(t.p - s.p) > 0.01 * distance + 0.05 || dot(t.n, s.n) < 0.9) return -1.0;
+        // (Not by normal: the kit's bumpy walls and the ground's relief would trace nearly
+        // every pixel, and the buildings' shadow doesn't depend on it; the corners agreeing
+        // already keeps a shadow's edge.)
+        if (t.sky || length(t.p - s.p) > 0.01 * distance + 0.05 || dot(t.n, s.n) < 0.0) return -1.0;
+    }
+    // From the 4×4 grid, the twelve around those must agree too: in a wide penumbra the two
+    // rays' dither leaves runs of four alike, which would spread into dark 4×4 blotches.
+    if (spacing == 4u) {
+        int2 hi = int2(last);
+        for (int j = -1; j <= 2; j++) {
+            for (int i = -1; i <= 2; i++) {
+                uint2 q = uint2(clamp(int2(base) + int2(i, j) * 4, int2(0), hi));
+                if (out.read(q).r != first) return -1.0;
+            }
+        }
     }
     return first;
+}
+
+// The buildings' sun for every pixel near one (buildingRayLength), before sunShadow reads it:
+// −1 where no building is near, else the share of the sun's disc they let through. A kernel
+// of its own because a ray in sunShadow cost as much without geometry as with (9 ms inside
+// the research hut at 1440p): that kernel's terrain march and tree maps leave room for few
+// threads, too few to hide the wait for each ray. One pixel per 2×2 block first (pass 0),
+// then the rest shared from those where the four around agree (sharedBuildingSun).
+kernel void buildingSunPass(constant Uniforms &u [[buffer(0)]],
+                            primitive_acceleration_structure buildings [[buffer(4)]],
+                            const device uchar *structures [[buffer(20)]],
+                            constant packed_float3 &buildingOrigin [[buffer(5)]],
+                            constant uint &pass [[buffer(2)]],
+                            texture2d<uint, access::read> surface [[texture(0)]],
+                            depth2d<float, access::read> depth [[texture(1)]],
+                            texture2d<float, access::read_write> out [[texture(2)]],
+                            texture2d_array<float, access::read> horizons [[texture(3)]],
+                            texture2d<float> cloudShadows [[texture(4)]],
+                            texture2d<float, access::read> meshHeights [[texture(5)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    // Pass 0 one pixel per 4×4 block, pass 1 the rest of the 2×2 grid, pass 2 the rest.
+    uint step = 4u >> pass;
+    uint2 g = gid * step;
+    uint2 size = uint2(out.get_width(), out.get_height());
+    if (any(g >= size)) return;
+    if (pass > 0u && all((g & (2u * step - 1u)) == 0u)) return;
+    SunSurface s = sunSurface(surface, depth, g);
+    float3 l = normalize(u.sunDirection);
+    // Not where sunShadow's cheap test already puts it in shadow (facing away, under thick
+    // cloud, behind a ridge): it never asks there. Those count as unknown to neighbours.
+    bool crown = s.tree && !s.sky && s.p.z > shadowMeshHeight(meshHeights, s.p.xy, u.cloudLayer.w) + 1.0;
+    float reach = s.sky || sunWithoutRays(u, s, crown, l, horizons, cloudShadows) == 0.0 ? 0.0
+        : buildingRayLength(structures, s, l);
+    if (reach <= 0.0) {
+        out.write(float4(-1.0), g);
+        return;
+    }
+    float shared = pass > 0u ? sharedBuildingSun(surface, depth, out, s, g, size, length(u.cameraPosition - s.p), 2u * step) : -1.0;
+    out.write(float4(shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5)), g);
 }
 
 // ---- The walker's body in the sun and the lamps (WalkerShadowCaster) ----
@@ -2833,9 +2887,7 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
                       texture2d<float, access::read> meshHeights [[texture(5)]],
                       constant TreeShadows &trees [[buffer(3), function_constant(kTreeShadows)]],
                       depth2d_array<float> treeMaps [[texture(6), function_constant(kTreeShadows)]],
-                      primitive_acceleration_structure buildings [[buffer(4), function_constant(kBuildingShadows)]],
-                      const device uchar *structures [[buffer(20), function_constant(kBuildingShadows)]],
-                      constant packed_float3 &buildingOrigin [[buffer(5), function_constant(kBuildingShadows)]],
+                      texture2d<float, access::read> buildingSuns [[texture(8), function_constant(kBuildingShadows)]],
                       constant WalkerRays &walker [[buffer(7)]],
                       instance_acceleration_structure walkerBody [[buffer(8)]],
                       texture2d<float, access::read> nearSun [[texture(7)]],
@@ -2907,10 +2959,9 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     // it is skipped (most of an indoor frame at 17:30). Such pixels mark blue 0.25: their red
     // is no terrain answer, so neighbours don't share it, but the buildings' zero is shared.
     float built = -1.0;
-    float reach = kBuildingShadows && !s.sky ? buildingRayLength(structures, s, l) : 0.0;
-    if (visibility < 0.0 && reach > 0.0) {
-        float shared = pass == 1u ? sharedBuildingSun(surface, depth, out, s, g, size, distance) : -1.0;
-        built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
+    float buildingsSun = kBuildingShadows && !s.sky ? buildingSuns.read(g).r : -1.0;
+    if (visibility < 0.0 && buildingsSun >= 0.0) {
+        built = buildingsSun;
         if (built <= 0.0) {
             out.write(float4(0.0, 1.0, kTerrainSkipped, 0.0), g);
             return;
@@ -2934,14 +2985,8 @@ kernel void sunShadow(constant Uniforms &u [[buffer(0)]],
     if (kTreeShadows && visibility > 0.0 && !s.sky && !s.impostor) {
         leaves = treeSunlight(u, trees, treeMaps, s.p, s.tree ? l : s.n, distance, float2(g) + 0.5);
     }
-    // The buildings' own shadows: traced at one pixel per 2×2 block in pass 0, then in pass 1
-    // shared where the four traced around a pixel agree (all lit or all in shadow, on the same
-    // surface) and traced again only at their edges. Each ray is cheap but a pixel near the
-    // hangar needs two at full resolution: 15 ms on the apron beside it at 1440p.
-    if (built < 0.0 && visibility > 0.0 && reach > 0.0) {
-        float shared = pass == 1u ? sharedBuildingSun(surface, depth, out, s, g, size, distance) : -1.0;
-        built = shared >= 0.0 ? shared : buildingSun(buildings, float3(buildingOrigin), s, l, reach, float2(g) + 0.5);
-    }
+    // The buildings' own shadows (buildingSunPass), where the terrain lets the sun through.
+    if (built < 0.0 && visibility > 0.0) built = buildingsSun;
     built = max(built, 0.0) + (built < 0.0 ? 1.0 : 0.0);
     // The walker's body, per pixel (with the trees' share: the buildings' is shared over blocks).
     if (visibility > 0.0 && !s.sky) leaves *= walkerVisibility(walkerBody, walker, s.p + s.n * 0.02, l, 300.0);
