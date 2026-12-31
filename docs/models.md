@@ -157,6 +157,59 @@ depth, rails are thinner than posts, slab and ceiling edges run halfway into the
 model with `models/zfight_check.py FILE.blend` (needs `shapely`; names the objects, exits 1 if
 any) and `ZFightTests` keeps the kit's buildings clean in the test suite.
 
+## The generated building kit: the barracks
+
+`models/barracks_kit.py` builds `models/barracks-kit.blend`, a kit of building parts on a 3 m
+module, from 3D models generated on the DGX Spark: reference pictures from ComfyUI (Krea,
+`~/genimage.py`), then TRELLIS.2 (its highest-detail model, `~/toggle3d.sh trellis
+1536_cascade`) for each picture. The full models (about a million triangles each) are kept on
+the Mac in `~/JScottGraves/meshy/barracks/NAME.glb`, their pictures in `ref/` beside them.
+The parts: `wall`, `wallwin` (a window, its glass gone), `walldoor` (a doorway) panels 3 m
+long, 2.7 m high, 0.2 m thick; `gable` (the 6.3 m triangle on a 25° roof); `pier` (0.3 m
+square); `roof` (a 3 m bay of corrugated iron on two purlins, down one slope); `door` (the
+leaf); and furniture (`bunk`, `footlocker`, `locker`, `stove`). For each the builder:
+
+- **fits** the model to the module: scaled to its outline (1% quantiles, so stray bits don't
+  count), its thickness from the two peaks of the area-weighted heights of its faces square to
+  the wall (TRELLIS's normals can't be trusted), its opening found by rays and moved onto the
+  kit's (`DOORWAY`, `WINDOW`), and cropped at the module's planes. The roof's outline is measured
+  across the middle of the sheets (the purlins stick out past them), its underside at the
+  commonest height of the faces looking down.
+- makes a **relief** game copy: TRELLIS's surfaces are thin closed shells (two skins
+  millimetres apart), which turn to slivers and holes when decimated. Instead rays on a 2.5 cm
+  lattice measure the part's front and back, the two reliefs are joined round their outline
+  and openings into one closed solid exactly on the module's lines, then decimated to the
+  part's budget (400 to 2,200 triangles; the whole barracks is about 83,000, which costs about
+  1.5 ms a frame at 1440p where it's in view). The roof's holes are filled (rain and sun came
+  through them), and small pinholes in the walls too. A part TRELLIS made at an angle is
+  **squared up** first (the doubled-angle mean of its faces' horizontal normals); a window or
+  doorway is found as runs that bridge its bars and frame; a wall whose back came out a blank
+  smudge is **mirrored** from its front. Furniture, which isn't slab-like, is thickened 16 mm
+  (a shell thinner than the voxels breaks into holes), remeshed on 12 mm voxels and decimated.
+- **bakes** every part into one of two shared 2048² sheets, `models/textures/barracks-shell-*`
+  and `barracks-fit-*` (colour, metal-rough and a normal map from the full model): the engine
+  keeps every texture layer at 2048², so parts sharing a sheet cost one layer, not one each.
+
+    blender -b --factory-startup --python models/barracks_kit.py -- [SOURCES] [--only a,b]
+
+TRELLIS's 1536_cascade takes 4 to 10 minutes a model, past the NIM's 300 s default request
+timeout (502s, and the timed-out job still holds the queue): start it with
+`NIM_TRITON_REQUEST_TIMEOUT=1500000000` (its compose file passes it through).
+
+`models/barracks.py` puts the barracks together from it by hand, part by part on the grid:
+12 by 6 m (four bays by two), on a 0.3 m slab with a step at each outside door, a concrete
+ring beam on the walls, the gables on it, the roof bays on each slope (every other bay lapped
+8 mm over its neighbours: butted edge to edge, the seams let the sun through) and a ridge cap.
+A dormitory (three bays: bunks, footlockers, lockers, a stove, one bulb, LAMP_dorm) and the
+NCO's room through a partition (a bunk, the tower's desk and cabinet, a locker). Three hinged
+doors (the kit's leaf) in steel frames that line the generated walls' ragged reveals, each leaf half a centimetre clear of its frame: the front, the west end and the partition's. Rooms ROOM_dorm and
+ROOM_nco reach 9 cm into their 20 cm walls (the generated block faces are uneven) and under
+the roof are 24 narrow strips, each up to the sheets' underside at its higher edge, so the
+roof's underside and the gables' tops are inside. `Airstrip.barracks` stands it beside the
+control tower on its −u side, 4 m clear of the catwalk, its back in line with the tower's, its
+front (Blender's −Y) facing the runway. Views `barracks`, `barracks-tower`, `barracks-door`,
+`barracks-dorm`, `barracks-roof`, `barracks-nco`. `BarracksTests` walks in through each door.
+
 ## Textures
 
 Any glTF model can be drawn with its own look: a material that names no engine material and
