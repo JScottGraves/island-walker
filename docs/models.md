@@ -221,10 +221,14 @@ runway. Views `barracks`, `barracks-tower`, `barracks-door`, `barracks-dorm`, `b
 
 `models/pilot_shack.py`: the pilot shack, one bay by two, turned so its gable end, with the
 door and a window, faces the runway (6.3 by 3.3 m over its piers); a window in each side but
-the mast's and in the back. Kept from the old hut: the caged bulkhead over the door
-(LAMP_door, an outdoor light: its step has no FLOOR_, so the lamp isn't over the building's
-floors, `StructureModel.inside`), the meter box and its conduit, the radio mast clear of the
-eaves. The roof is no longer climbed (WALL_ colliders, as the barracks'). Inside, the tower's
+the mast's and in the back. The caged bulkhead over the door and the meter box on the side
+wall are generated (`models/shack_props.py` → `models/shack-props.blend`: pictures from ComfyUI,
+meshes and paint from Hunyuan3D 2.1 on the Spark, sources in `~/JScottGraves/meshy/shack/`;
+Hunyuan makes no normal map, so the high model gets a flat one and the bake gives the low one
+its shape). The lamp's glass globe is a small lamp-material ellipsoid inside the cage, so it
+glows at night; LAMP_door is an outdoor light (its step has no FLOOR_, so the lamp isn't over
+the building's floors, `StructureModel.inside`). The conduit and the radio mast (thin rods the
+generators can't make) are still Blender's. The roof is no longer climbed (WALL_ colliders, as the barracks'). Inside, the tower's
 radio bench, desk and cabinet against the back wall. `PilotShackTests` walks in.
 
 ## Textures

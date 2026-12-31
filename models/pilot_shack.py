@@ -64,54 +64,49 @@ HALF_L, HALF_D = B.HY, PLAN.hx         # 3.0, 1.5: the walls' centre lines
 IX, IY = HALF_L - WALL_T / 2, HALF_D - WALL_T / 2   # the walls' inner faces
 DOOR_X = BAY / 2                      # the doorway's middle (the window's at -DOOR_X)
 FACE = -HALF_D - 0.2                  # just out from the front wall's face, its lintel and the beam
-LAMP_Z = 2.62                         # the bulkhead's base, over the door frame's head
+LAMP_Z = 2.62                         # the bulkhead's middle, over the door frame's head
+GLOBE_OUT = 0.075                     # the globe's middle in from the lamp's outer end
+GLOBE = (0.042, 0.04, 0.07)           # its radii
 LAMP_TILT = 35.0                      # its beam tipped this far out from straight down (degrees)
 EAVES_OUT = 3.5                       # the roof's eaves past the side walls
 MAST_X, MAST_Y, MAST_TOP = -EAVES_OUT - 0.2, 0.6, 7.2
 
 
-def bulkhead(kit, coll):
-    """The caged jelly-jar bulkhead over the door, and its spot light."""
-    fixture = K.material("paint_charcoal", (0.10, 0.105, 0.11), 0.5)
+def bulkhead(kit, coll, props):
+    """The caged bulkhead over the door (Hunyuan's, shack_props), the glass globe inside its
+    cage drawn as a lamp (lit at night), and its spot light."""
+    x, back = DOOR_X, FACE + 0.03
+    depth, height = props["lamp"]["size"][1], props["lamp"]["size"][2]
+    base = LAMP_Z - 0.12
+    K.place(kit, coll, props, "lamp", x, back - depth / 2, base, collide=False)
+    # The globe: the cage's glass, a little in from its bars (the bake's glass is only a colour).
+    gy, gz = back - depth + GLOBE_OUT, base + height / 2
     glass = K.material("lamp_glass", (1.0, 0.85, 0.6), 0.05)
-    x, y_wall = DOOR_X, FACE
-    # The cast back box on a wall plate, the glass jar hanging under it in a wire cage.
-    box("lamp_plate", x - 0.08, x + 0.08, y_wall - 0.015, y_wall + 0.03, LAMP_Z - 0.04, LAMP_Z + 0.1, fixture, coll)
-    box("lamp_body", x - 0.065, x + 0.065, y_wall - 0.17, y_wall - 0.015, LAMP_Z, LAMP_Z + 0.1, fixture, coll)
-    jy = y_wall - 0.1
-    cylinder("lamp_collar", (x, jy, LAMP_Z - 0.025), "z", 0.068, 0.025, fixture, coll, segments=12)
-    cylinder("lamp_jar", (x, jy, LAMP_Z - 0.165), "z", 0.055, 0.14, glass, coll, segments=12)
-    # The guard: four bars round the jar and a ring at its foot.
-    for k in range(4):
-        a = math.pi / 4 + k * math.pi / 2
-        bx, by = x + 0.072 * math.cos(a), jy + 0.072 * math.sin(a)
-        box(f"cage_bar{k}", bx - 0.005, bx + 0.005, by - 0.005, by + 0.005, LAMP_Z - 0.19, LAMP_Z - 0.02,
-            kit.M["galv"], coll)
-    ring = bmesh.new()
-    bmesh.ops.create_cone(ring, cap_ends=False, segments=12, radius1=0.077, radius2=0.077, depth=0.012)
-    bmesh.ops.translate(ring, verts=ring.verts, vec=(x, jy, LAMP_Z - 0.19))
-    obj_from_bmesh("cage_ring", ring, [kit.M["galv"]], coll, smooth_angle=40)
-    # The bulb's light, a few cm under the glass, tipped out from the wall over the step.
+    globe = bmesh.new()
+    bmesh.ops.create_uvsphere(globe, u_segments=12, v_segments=8, radius=1.0)
+    bmesh.ops.scale(globe, verts=globe.verts, vec=GLOBE)
+    bmesh.ops.translate(globe, verts=globe.verts, vec=(x, gy, gz))
+    obj_from_bmesh("lamp_globe", globe, [glass], coll, smooth_angle=80)
+    # The bulb's light, just under the globe, tipped out from the wall over the step.
     light = bpy.data.lights.new("LAMP_door", "SPOT")
     light.spot_size = math.radians(150)
     light.spot_blend = 0.6
     light.color = (1.0, 0.78, 0.52)
     light.energy = 60
     ob = bpy.data.objects.new("LAMP_door", light)
-    ob.location = (x, jy - 0.03, LAMP_Z - 0.21)
+    ob.location = (x, gy, gz - GLOBE[2] - 0.02)
     ob.rotation_euler = (math.radians(-LAMP_TILT), 0, 0)   # its -Z (the beam) down and out to the front (-Y)
     coll.objects.link(ob)
 
 
-def meter(kit, coll):
-    """The meter box on the east side wall, its conduit up under the beam and along the front
-    to the lamp."""
+def meter(kit, coll, props):
+    """The meter box on the east side wall (Hunyuan's, shack_props, its dial facing out), its
+    conduit up under the beam and along the front to the lamp."""
     xr = HALF_L + 0.08
-    grey = kit.M["grey"]
-    box("meter_box", xr, xr + 0.14, -1.25, -0.85, FLOOR + 1.1, FLOOR + 1.6, grey, coll)
+    K.place(kit, coll, props, "meter", xr + props["meter"]["size"][1] / 2, -1.05, FLOOR + 1.1, yaw=90, collide=False)
     zc = LAMP_Z + 0.0
     pipe("lamp_conduit", [(xr + 0.07, -1.05, FLOOR + 1.6), (xr + 0.07, -1.05, zc), (xr + 0.07, FACE - 0.07, zc),
-                          (DOOR_X + 0.03, FACE - 0.07, zc), (DOOR_X + 0.03, FACE - 0.07, LAMP_Z + 0.05)],
+                          (DOOR_X + 0.07, FACE - 0.07, zc), (DOOR_X + 0.07, FACE + 0.02, zc)],
          0.012, kit.M["galv"], coll, resolution=1)
 
 
@@ -160,12 +155,14 @@ def build():
     PLAN.build(kit, lib)
     B.remove_libraries(lib)
     B.turn(TURN)
-    tower = K.props(os.path.join(HERE, "tower-props.blend"))   # (after the turn: it would turn them too)
-    bulkhead(kit, kit.coll("door lamp"))
-    meter(kit, kit.coll("meter"))
+    # (The props after the turn: it would turn them too.)
+    tower = K.props(os.path.join(HERE, "tower-props.blend"))
+    props = K.props(os.path.join(HERE, "shack-props.blend"))
+    bulkhead(kit, kit.coll("door lamp"), props)
+    meter(kit, kit.coll("meter"), props)
     mast(kit, kit.coll("radio mast"))
     furniture(kit, kit.coll("furniture"), tower)
-    B.remove_libraries(tower)
+    B.remove_libraries(tower, props)
     kit.finish()
 
 
