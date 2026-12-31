@@ -192,6 +192,7 @@ def colliders(kit):
         for k, part in enumerate(parts):
             if part == "walldoor":
                 c = start + (k + 0.5) * BAY
+                # The kit's doorway, 3 cm past the frame's jambs: room for a leaf swung square.
                 o0, o1 = c + DOORWAY[0], c + DOORWAY[1]
                 K._wall_collider(kit, axis, at, h, a, o0, FLOOR, EAVES)
                 a = o1
@@ -241,8 +242,15 @@ def rooms(kit):
             kit.portal(part, at - h, at + h, a0, a1, z0, z1)
 
 
+# A steel frame lines each doorway: the generated wall's reveal is ragged and splays out to
+# 1.3 m wide and 2.18 m high at its faces, so the frame reaches past that into the wall and the
+# leaf fits inside it, half a centimetre clear.
+FRAME_OUT, FRAME_HEAD_OUT, FRAME_BAR, FRAME_DEPTH = 0.66, 2.19, 0.09, 0.26
+FRAME_IN, FRAME_HEAD_IN = FRAME_OUT - FRAME_BAR, FRAME_HEAD_OUT - FRAME_BAR    # 1.14 by 2.10 m inside
+CLEAR = 0.005
+
 # Doors on their hinges: (name, axis, wall line, the doorway's middle along it, swing, open).
-# Hung on the doorway's + jamb, 3 cm in, the leaf reaching to 1 cm off the other.
+# Hung on the frame's + jamb, the leaf reaching to it on the other side.
 DOORS = [
     ("front", "x", -HY, -HX + 1.5 * BAY, (-90, 90), -20.0),
     ("west", "y", -HX, -HY + 0.5 * BAY, (-90, 90), 0.0),
@@ -250,10 +258,28 @@ DOORS = [
 ]
 
 
+def door_frame(kit, coll, axis, at, c):
+    """The steel frame round a doorway centred at c: two jambs and a head between them (no
+    faces shared), as deep as the wall and its ragged reveal."""
+    h = FRAME_DEPTH / 2
+
+    def bar(a0, a1, z0, z1):
+        name = kit.unique("doorframe")
+        if axis == "x":
+            box(name, c + a0, c + a1, at - h, at + h, FLOOR + z0, FLOOR + z1, kit.M["steel"], coll)
+        else:
+            box(name, at - h, at + h, c + a0, c + a1, FLOOR + z0, FLOOR + z1, kit.M["steel"], coll)
+
+    bar(-FRAME_OUT, -FRAME_IN, -0.02, FRAME_HEAD_OUT)
+    bar(FRAME_IN, FRAME_OUT, -0.02, FRAME_HEAD_OUT)
+    bar(-FRAME_IN + 0.002, FRAME_IN - 0.002, FRAME_HEAD_IN, FRAME_HEAD_OUT - 0.003)
+
+
 def doors(kit, coll, lib):
     for name, axis, at, c, swing, opened in DOORS:
-        K.door(kit, coll, name, axis, at, c + DOORWAY[1] - 0.03, c + DOORWAY[0] + 0.01, FLOOR, swing=swing,
-               opened=opened, model=lib["door"])
+        door_frame(kit, coll, axis, at, c)
+        K.door(kit, coll, name, axis, at, c + FRAME_IN - CLEAR, c - FRAME_IN + CLEAR, FLOOR, swing=swing,
+               opened=opened, model=lib["door"], height=FRAME_HEAD_IN - CLEAR)
 
 
 def furniture(kit, coll, lib, tower):

@@ -39,9 +39,10 @@ final class BarracksTests: XCTestCase {
         let (_, doors) = try Self.parts()
         XCTAssertEqual(doors.doors.count, 3)
         for d in doors.doors {
-            // Each leaf about 1.15 m wide and 2 m high, standing on the floor.
-            XCTAssertEqual(d.along.upperBound - d.along.lowerBound, 1.15, accuracy: 0.08)
-            XCTAssertEqual(d.top - d.bottom, 2.05, accuracy: 0.1)
+            // Each leaf fills its steel frame (1.14 by 2.10 m inside), half a centimetre clear
+            // each side and at the head, standing on the floor.
+            XCTAssertEqual(d.along.upperBound - d.along.lowerBound, 1.13, accuracy: 0.01)
+            XCTAssertEqual(d.top, Self.floor + 2.095, accuracy: 0.01)
             XCTAssertEqual(d.bottom, Self.floor, accuracy: 0.03)
         }
         // The front door in the front wall, the west one in the west end, one in the partition.

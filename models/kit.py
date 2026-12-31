@@ -424,10 +424,12 @@ def debris(kit, coll, x0, x1, y0, y1, z, count, seed, mat=None, largest=0.25):
             v.co.z += tip * dx
 
 
-def door(kit, coll, name, axis, at, hinge, far, z0, swing=(-90, 90), opened=0.0, mat=None, model=None):
+def door(kit, coll, name, axis, at, hinge, far, z0, swing=(-90, 90), opened=0.0, mat=None, model=None,
+         height=None):
     """A hinged steel door (DOOR_name): a leaf in the plane of the wall at `at` (along x for
     axis "x"), from `hinge` to `far` along the wall, standing on z0 + 1 cm under the frame's
-    head; its origin on the hinge line, so the engine turns it there (StructureModel.Door).
+    head (or reaching `height` above z0); its origin on the hinge line, so the engine turns it
+    there (StructureModel.Door).
     Custom properties: how far it swings each way and where it stands open (degrees,
     counter-clockwise seen from above). One mesh: leaf, a kick plate, three hinge knuckles and
     a lever handle each side."""
@@ -437,7 +439,7 @@ def door(kit, coll, name, axis, at, hinge, far, z0, swing=(-90, 90), opened=0.0,
     length = abs(far - hinge)
     s = 1.0 if far > hinge else -1.0
     half_t = 0.0225
-    top = DOOR_H - 0.07
+    top = DOOR_H - 0.07 if height is None else height + 0.006   # the leaf's top: top - 0.006
     bm = bmesh.new()
 
     def piece(a0, a1, c0, c1, h0, h1):

@@ -202,7 +202,7 @@ ring beam on the walls, the gables on it, the roof bays on each slope (every oth
 8 mm over its neighbours: butted edge to edge, the seams let the sun through) and a ridge cap.
 A dormitory (three bays: bunks, footlockers, lockers, a stove, one bulb, LAMP_dorm) and the
 NCO's room through a partition (a bunk, the tower's desk and cabinet, a locker). Three hinged
-doors (the kit's leaf): the front, the west end and the partition's. Rooms ROOM_dorm and
+doors (the kit's leaf) in steel frames that line the generated walls' ragged reveals, each leaf half a centimetre clear of its frame: the front, the west end and the partition's. Rooms ROOM_dorm and
 ROOM_nco reach 9 cm into their 20 cm walls (the generated block faces are uneven) and under
 the roof are 24 narrow strips, each up to the sheets' underside at its higher edge, so the
 roof's underside and the gables' tops are inside. `Airstrip.barracks` stands it beside the
