@@ -85,7 +85,8 @@ def high_material(src):
 
 
 def plate_towards_back(ob):
-    """The lamp's wall plate (the wider end along Y) turned to +Y."""
+    """The lamp's wall plate turned to +Y: the cage is the end with the larger cross-section
+    (the plate is thin and the arm narrow), so that end goes to -Y."""
     co = np.array([v.co[:] for v in ob.data.vertices])
     lo, hi = co[:, 1].min(), co[:, 1].max()
     band = (hi - lo) * 0.08
@@ -93,7 +94,7 @@ def plate_towards_back(ob):
     def spread(sel):
         p = co[sel]
         return (p[:, 0].max() - p[:, 0].min()) * (p[:, 2].max() - p[:, 2].min())
-    if spread(co[:, 1] < lo + band) > spread(co[:, 1] > hi - band):
+    if spread(co[:, 1] > hi - band) > spread(co[:, 1] < lo + band):
         ob.data.transform(Matrix.Diagonal((-1.0, -1.0, 1.0, 1.0)))
         print("lamp: turned round, plate to +Y")
 
