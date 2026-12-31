@@ -162,8 +162,10 @@ var placeStructures = true
 func planStructures(fine: Grid, coarse: Grid, seaLevel: Float, drainage: Grid?, clouds: Grid?,
                     vegetation: Vegetation.Result, windDirection: Double, seed: UInt64,
                     out: URL?) throws -> (structures: [Structure], height: Grid) {
-    let context = SiteContext(fine: fine, coarse: coarse, seaLevel: seaLevel, drainage: drainage, clouds: clouds,
+    var context = SiteContext(fine: fine, coarse: coarse, seaLevel: seaLevel, drainage: drainage, clouds: clouds,
                               communities: vegetation.weights, windDirection: windDirection, seed: seed)
+    context.mai = vegetation.mai
+    context.exposure = vegetation.exposure
     let (structures, graded) = SitePlanner.plan(context)
     for s in structures {
         print(String(format: "  %@ at (%.0f, %.0f) m, heading %.0f°, %@ m, elevation %.1f m, grade %.2f%%, %@",

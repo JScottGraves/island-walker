@@ -3,7 +3,7 @@
 /// it stands on the island, `NAME-front` and `NAME-in` snapshot views. tools/new_building.py
 /// adds a new building here.
 public enum KitBuildings {
-    public static let names = ["barracks", "pilot-shack"]
+    public static let names = ["barracks", "pilot-shack", "research-hut"]
 
     /// Generic views of a kit building, in its model's coordinates (Blender's x and y): `front`
     /// out in front of it, looking at its middle; `in` at eye height on its floor in the

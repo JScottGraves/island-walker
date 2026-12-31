@@ -115,6 +115,13 @@ def pictures(out, jobs, batch):
     print(f"pictures in {new}: pick one of each and pass it to `meshes`")
 
 
+def start_runner(jobs):
+    """The command that starts the job runner on the Spark, detached: with any stream left
+    open ssh waits for the whole run."""
+    args = " ".join(shlex.quote(f"{n}={os.path.basename(p)}") for n, p in jobs)       # (in JOBS)
+    return f"cd {JOBS} && rm -f log && nohup python3 runner.py {args} > log 2>&1 < /dev/null &"
+
+
 def meshes(out, jobs, model):
     for _, path in jobs:
         if not os.path.exists(os.path.expanduser(path)):
@@ -125,8 +132,7 @@ def meshes(out, jobs, model):
     # (A long request timeout: the NIM's default 300 s is shorter than a 1536_cascade job,
     # which then fails and still holds the queue.)
     switch(f"trellis {model}", "NIM_TRITON_REQUEST_TIMEOUT=1500000000 ")
-    args = " ".join(shlex.quote(f"{n}={os.path.basename(p)}") for n, p in jobs)       # (in JOBS)
-    ssh(f"cd {JOBS} && rm -f log && nohup python3 runner.py {args} > log 2>&1 &")
+    ssh(start_runner(jobs))
     print(f"{len(jobs)} meshes running on the Spark (4 to 10 minutes each)")
     seen = 0
     while True:

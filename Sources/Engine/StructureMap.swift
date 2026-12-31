@@ -111,7 +111,7 @@ public struct StructureLookup: Sendable {
             let z = structures[k].zones[i]
             zones.append(zone(k, z.halfLength, z.halfWidth, z.surface, z.plants, z.graded))
         }
-        for (k, s) in structures.enumerated() where s.embankment > 0 && s.gradedHalfLength > 0 {
+        for (k, s) in structures.enumerated() where s.embankment > 0 && s.gradedHalfLength > 0 && s.banksKeptToGrass {
             zones.append(zone(k, s.gradedHalfLength + s.embankment, s.gradedHalfWidth + s.embankment, .natural, .grassOnly, false))
         }
         for s in structures {

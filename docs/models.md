@@ -284,6 +284,20 @@ the building's floors, `StructureModel.inside`). The conduit and the radio mast 
 generators can't make) are still Blender's. The roof is no longer climbed (WALL_ colliders, as the barracks'). Inside, the tower's
 radio bench, desk and cabinet against the back wall. `PilotShackTests` walks in.
 
+`models/research_hut.py`: a field station's research hut out in the wet forest, the first
+building made with `tools/new_building.py` (two bays by two, 6.3 m square over its piers, the
+door in the front's west bay). Inside: a lab bench with a microscope and specimen jars under
+the back windows, a shelf of specimen jars and field books on the west wall, a camp cot on the
+east wall with the barracks' footlocker at its foot, and one pendant bulb (`LAMP_lab`,
+`kit_building.pendant`). The bench, shelf and cot are kit parts on their own sheet, `lab`
+(sources `~/JScottGraves/meshy/barracks/{labbench,specimenshelf,cot}.glb`), so adding them
+didn't re-bake the barracks' furniture. `ResearchHut` (`Sources/IslandGen/Structures/`) places
+it: the densest wet forest where a yard 3 m round the hut levels with the least earth moved
+(at most 1.5 m anywhere, ground round it no steeper than 0.3, 60 m or more above the sea), bare
+earth in the yard and grass for 5 m round it, the door looking down the slope. Views
+`research-hut-front`, `research-hut-in`; the landmark menu (L) lands on `NAME-front` for any
+kit building without a view of its own.
+
 ## Textures
 
 Any glTF model can be drawn with its own look: a material that names no engine material and
