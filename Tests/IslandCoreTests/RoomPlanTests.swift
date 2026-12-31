@@ -129,11 +129,9 @@ final class RoomPlanTests: XCTestCase {
             // Eyes: in each room, over the whole of it but close to its walls (the wreck's box
             // reaches 0.2 m into them, and the near plane mustn't into the sealed hull behind);
             // and round the building.
-            // The shack's walls are thinner (19 cm): kept as far off them as the near plane's corners
-            // reach. Its room is three boxes stepping down under the roof's fall, each too shallow to
-            // keep that off its walls on its own: its eyes are kept off the whole room's instead.
-            // The barracks' rooms are a box to the ring beam and strips stepping up under the
-            // roof's slopes: kept off the whole room's walls the same way.
+            // The kit buildings' rooms (the shack's, the barracks') are a box to the ring beam and
+            // strips stepping up under the roof's slopes, each too shallow to keep the near plane
+            // off its walls on its own: their eyes are kept off the whole room's walls instead.
             let stepped = name == "pilot-shack" || name == "barracks"
             let clear = name == "shipwreck" ? 0.7 : stepped ? 0.5 : 0.4
             var eyes: [(String, SIMD3<Double>)] = []
@@ -195,10 +193,13 @@ final class RoomPlanTests: XCTestCase {
             }
             XCTAssertEqual(wrong.values.reduce(0, +), 0, "\(name): of \(rays) rays; \(wrong.keys.sorted().prefix(12).joined(separator: "\n"))")
             print("\(name): \(culled) of \(views) views leave a room out")
-            // (One room is drawn from inside it whatever: the shack culls only seen from outside.
-            // The barracks' two rooms each have windows on three sides: from round it both are
-            // nearly always in view, and it leaves one out only from inside.)
-            let share = name == "barracks" ? 5 : 3
+            // (One room is drawn from inside it whatever: the shack culls only seen from outside,
+            // and its one room has the door and windows on three sides: from round it the room is
+            // nearly always in view through one, and it's left out only now and then, from
+            // behind the blank side. The barracks' two rooms each have windows on three sides:
+            // from round it both are nearly always in view, and it leaves one out only from
+            // inside.)
+            let share = name == "barracks" ? 5 : name == "pilot-shack" ? 16 : 3
             XCTAssertGreaterThan(culled, (plan.rooms.count > 1 ? views : views - inRooms) / share, "\(name) hardly culls")
         }
     }

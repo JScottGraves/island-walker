@@ -32,6 +32,7 @@ from their shape). Library objects are meshy_barracks-NAME, in the frame describ
 above, with a "size" property (their box) for kit.prop_mesh.
 """
 
+import itertools
 import math
 import os
 import sys
@@ -64,6 +65,11 @@ ROOF_LEN = ROOF_RUN / math.cos(math.radians(PITCH))  # the same along the slope
 PROUD = 0.08                   # sills and frames may stand this far out of a wall's faces
 # The kit's openings, (x0, x1, z0, z1) on a panel: a doorway for the walker (kit.DOOR_W by
 # kit.DOOR_H, clear inside its frame) and a window over a sill it can't hop (1.1 m).
+BEAM_W = PIER + 0.024          # the ring beam: a little wider than the piers
+BEAM_H = 0.3
+SLAB_H = 0.7                   # the slab: from its footing, 0.4 m down, to the floor 0.3 m up
+STEP = (1.5, 0.41, 0.55)       # a doorstep: its top half the floor's height
+RIDGE_W = 0.46                 # the ridge cap across the ridge (horizontally)
 DOORWAY = (-0.6, 0.6, 0.0, 2.1)
 WINDOW = (-0.55, 0.55, 1.1, 2.15)
 
@@ -78,13 +84,20 @@ PARTS = {
     "gable": dict(kind="gable", size=(SPAN, WALL_T, RISE), tris=1400, sheet="shell"),
     "pier": dict(kind="pier", size=(PIER, PIER, WALL_H), tris=400, sheet="shell"),
     "roof": dict(kind="roof", size=(BAY, ROOF_LEN, None), tris=1500, sheet="shell"),
+    # The concrete and the ridge (their own sheet, so the walls keep their detail): a beam
+    # segment and a slab tile a bay long, cut square at their ends; a doorstep; the ridge cap
+    # bent to the roof's pitch, its underside's apex at z = 0.
+    "beam": dict(kind="block", size=(BAY, BEAM_W, BEAM_H), tris=400, sheet="base", cut=(0, 1, 2), flat=True),
+    "slab": dict(kind="block", size=(BAY, BAY, SLAB_H), tris=800, sheet="base", cut=(0, 1), flat=True, voxel=0.02),
+    "step": dict(kind="block", size=STEP, tris=500, sheet="base", cut=(0,), flat=True, thicken=0),
+    "ridge": dict(kind="ridge", size=(BAY + 0.06, RIDGE_W, None), tris=900, sheet="base", voxel=0.008, thicken=0.01),
     "door": dict(kind="prop", size=(1.0, 0.05, 2.0), tris=1500, sheet="fit", relief=True),
     "bunk": dict(kind="prop", size=(None, None, 1.55), tris=2200, sheet="fit"),
     "footlocker": dict(kind="prop", size=(0.8, None, None), tris=800, sheet="fit"),
     "locker": dict(kind="prop", size=(None, None, 1.83), tris=900, sheet="fit"),
     "stove": dict(kind="prop", size=(None, None, 1.35), tris=1800, sheet="fit"),     # its pipe stub too
 }
-SHEETS = ("shell", "fit")
+SHEETS = ("shell", "fit", "base")
 
 
 # ---- Loading ----
@@ -415,6 +428,119 @@ def fit_roof(ob, p):
     print(f"roof: sheets' underside at 0, from z {co[:, 2].min():.3f} to {co[:, 2].max():.3f}")
 
 
+def long_on_x(ob):
+    """Squared up, then its longer side along X."""
+    square_up(ob)
+    co = coords(ob.data)
+    a, b = robust(co[:, 0], 0.01), robust(co[:, 1], 0.01)
+    if b[1] - b[0] > a[1] - a[0]:
+        ob.data.transform(Matrix.Rotation(math.pi / 2, 4, "Z"))
+
+
+def fit_block(ob, p):
+    """A concrete block (beam segment, slab tile, step): long side on X, scaled to its size
+    by its robust extents, stood on z = 0; cut flat at its ends (and its sides, top and
+    bottom, as `cut` says, in its game copy). `flat`: its top (the face walked on) pressed to
+    within a few millimetres of its height (the beam's too: the walls' tops are just under it)."""
+    W, D, H = p["size"]
+    long_on_x(ob)
+    me = ob.data
+    co = coords(me)
+    for i, s in ((0, W), (1, D)):
+        a, b = robust(co[:, i], 0.01)
+        co[:, i] = (co[:, i] - (a + b) / 2) * (s / (b - a))
+    z0, z1 = robust(co[:, 2], 0.01)
+    if p.get("flat"):
+        # The top: the commonest height of the level faces in its upper half, area weighted
+        # (either way up: generated normals aren't to be trusted).
+        set_coords(me, co)
+        n, c, a = face_data(me)
+        level = (np.abs(n[:, 2]) > 0.7) & (c[:, 2] > (z0 + z1) / 2)
+        hist, edges = np.histogram(c[level, 2], bins=200, weights=a[level])
+        z1 = (edges[hist.argmax()] + edges[hist.argmax() + 1]) / 2
+    co[:, 2] = (co[:, 2] - z0) * (H / (z1 - z0))
+    if p.get("flat"):
+        # (No dip deeper than 4 mm: what stands on it stands 1 cm down into it.)
+        near = co[:, 2] > H - 0.08
+        co[near, 2] = np.maximum(H - 0.004, H + (co[near, 2] - H) * 0.1)
+    set_coords(me, co)
+    # Not cut: the game copy is measured within the part's box anyway, and the full part's
+    # surface past it is what the bake gives the game copy's ends (a cut's cap has no map:
+    # it bakes black).
+
+
+def largest_piece(ob):
+    """Only the mesh's largest connected piece (TRELLIS.2 leaves loose scraps)."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    seen, pieces = set(), []
+    for f in bm.faces:
+        if f.index in seen:
+            continue
+        stack, piece = [f], []
+        seen.add(f.index)
+        while stack:
+            g = stack.pop()
+            piece.append(g)
+            for e in g.edges:
+                for h in e.link_faces:
+                    if h.index not in seen:
+                        seen.add(h.index)
+                        stack.append(h)
+        pieces.append(piece)
+    if len(pieces) > 1:
+        keep = max(pieces, key=lambda q: sum(f.calc_area() for f in q))
+        keep_set = set(keep)
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f not in keep_set], context="FACES")
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+        print(f"{ob.name}: kept the largest of {len(pieces)} pieces")
+    bm.to_mesh(ob.data)
+    bm.free()
+
+
+def fit_ridge(ob, p):
+    """The ridge cap: long side on X, levelled, its fold (if any) up, scaled across to
+    RIDGE_W, each side bent to the roof's pitch (a shear: the sheet keeps its thickness and its dents), the underside's
+    apex at z = 0 (its game copy cut square at its ends)."""
+    W, D, _ = p["size"]
+    largest_piece(ob)
+    long_on_x(ob)
+    me = ob.data
+    co = coords(me)
+    a, b = robust(co[:, 0], 0.01)
+    co[:, 0] = (co[:, 0] - (a + b) / 2) * (W / (b - a))
+    a, b = robust(co[:, 1], 0.01)
+    k = D / (b - a)
+    co[:, 1] = (co[:, 1] - (a + b) / 2) * k
+    co[:, 2] *= k
+    # Levelled: any tilt across and along and any bow along it taken out (a fit of z to 1, x,
+    # y, x², which a fold, even in y, doesn't feed).
+    A = np.stack([np.ones(len(co)), co[:, 0], co[:, 1], co[:, 0] ** 2], axis=1)
+    sol = np.linalg.lstsq(A, co[:, 2], rcond=None)[0]
+    co[:, 2] -= A[:, 1:] @ sol[1:]
+    # Fold up: the middle higher than the edges.
+    mid = np.abs(co[:, 1]) < D * 0.1
+    edge = np.abs(co[:, 1]) > D * 0.35
+    if np.median(co[mid, 2]) < np.median(co[edge, 2]):
+        co[:, 2] = -co[:, 2]
+        co[:, 1] = -co[:, 1]
+    # Its sides' slope now (the underside, the low envelope along |y|), then sheared to PITCH.
+    ay = np.abs(co[:, 1])
+    bins = np.linspace(0, D / 2, 12)
+    ys, zs = [], []
+    for y0, y1 in itertools.pairwise(bins):
+        m = (ay >= y0) & (ay < y1)
+        if m.sum() > 20:
+            ys.append((y0 + y1) / 2)
+            zs.append(np.quantile(co[m, 2], 0.05))
+    slope = -np.polyfit(ys, zs, 1)[0]
+    co[:, 2] += ay * (slope - math.tan(math.radians(PITCH)))
+    under = np.quantile(co[:, 2] + ay * math.tan(math.radians(PITCH)), 0.02)
+    co[:, 2] -= under
+    set_coords(me, co)
+    print(f"ridge: sides sloped {math.degrees(math.atan(slope)):.1f}°, bent to {PITCH:.0f}°")
+
+
 def fit_prop(ob, p):
     turn(ob, p.get("turn", 0))
     size = T.sizes(ob, p["size"])
@@ -423,7 +549,8 @@ def fit_prop(ob, p):
     return size
 
 
-FITS = {"panel": fit_panel, "gable": fit_gable, "pier": fit_pier, "roof": fit_roof}
+FITS = {"panel": fit_panel, "gable": fit_gable, "pier": fit_pier, "roof": fit_roof, "block": fit_block,
+        "ridge": fit_ridge}
 
 
 def box_of(ob):
@@ -447,6 +574,16 @@ def planes_of(p):
     if k == "roof":
         W, L, _ = p["size"]
         return [(0, -W / 2), (0, W / 2), (1, -L / 2), (1, L / 2)]
+    if k == "block":
+        W, D, H = p["size"]
+        out = [(2, 0.0)]
+        out += [(0, -W / 2), (0, W / 2)] if 0 in p["cut"] else []
+        out += [(1, -D / 2), (1, D / 2)] if 1 in p["cut"] else []
+        out += [(2, H)] if 2 in p["cut"] or p.get("flat") else []
+        return out
+    if k == "ridge":
+        W = p["size"][0]
+        return [(0, -W / 2), (0, W / 2)]
     return []
 
 
@@ -648,6 +785,11 @@ def relief_of(hi, name, p):
         co = coords(hi.data)
         return relief_mesh(hi, name, (-W / 2, W / 2), (-L / 2, L / 2), R, (float(co[:, 2].min()), float(co[:, 2].max())),
                            axes=(0, 1, 2), fill=True)
+    if k == "block" and name.endswith("beam"):
+        # (The slab and the step are remeshed instead: a relief's sides are curtains off its
+        # outline, streaked in the bake, and their sides show.)
+        W, D, H = p["size"]
+        return relief_mesh(hi, name, (-W / 2, W / 2), (0.0, H), R, (-D / 2 - 0.02, D / 2 + 0.02))
     if p.get("relief"):
         co = coords(hi.data)
         return relief_mesh(hi, name, (float(co[:, 0].min()), float(co[:, 0].max())),
@@ -667,17 +809,22 @@ def low(hi_ob, name, p):
         ob.name = ob.data.name = f"meshy_barracks-{name}"
         bpy.context.scene.collection.objects.link(ob)
         # Thickened first: a shell thinner than the voxels falls apart into holes.
-        sol = ob.modifiers.new("thick", "SOLIDIFY")
-        sol.thickness = p.get("thicken", 0.016)
-        sol.offset = 0.0
-        with bpy.context.temp_override(object=ob, active_object=ob):
-            bpy.ops.object.modifier_apply(modifier=sol.name)
+        if p.get("thicken", 0.016):
+            sol = ob.modifiers.new("thick", "SOLIDIFY")
+            sol.thickness = p.get("thicken", 0.016)
+            sol.offset = 0.0
+            with bpy.context.temp_override(object=ob, active_object=ob):
+                bpy.ops.object.modifier_apply(modifier=sol.name)
         mod = ob.modifiers.new("remesh", "REMESH")
         mod.mode = "VOXEL"
         mod.voxel_size = p.get("voxel", 0.012)
         mod.use_smooth_shade = False
         with bpy.context.temp_override(object=ob, active_object=ob):
             bpy.ops.object.modifier_apply(modifier=mod.name)
+        if p["kind"] in ("block", "ridge"):
+            # Only its outer surface: TRELLIS.2's double skin remeshes into a hollow block, an
+            # inner surface nobody sees (and inside it isn't inside, to a ray).
+            largest_piece(ob)
     while C.tris(ob) > p["tris"] * 1.05:
         n = C.tris(ob)
         mod = ob.modifiers.new("dec", "DECIMATE")
@@ -907,6 +1054,8 @@ def build(sources, only=None):
                 mirror_front(hi)
             lo_, hi_ = box_of(hi)
             size = tuple(float(x) for x in hi_ - lo_)
+            if p["kind"] in ("block", "ridge"):      # (not cut to it: see fit_block)
+                size = tuple(float(p["size"][i]) if p["size"][i] is not None else size[i] for i in range(3))
         outward(hi)
         lo = low(hi, name, p)
         lo["size"] = list(size)
