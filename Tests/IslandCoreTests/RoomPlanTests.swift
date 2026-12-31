@@ -95,7 +95,7 @@ final class RoomPlanTests: XCTestCase {
     }
 
     func testRoomsAndPortalsAreReadAndNeverDrawn() throws {
-        for name in ["control-tower", "shipwreck", "pilot-shack", "barracks"] {
+        for name in ["control-tower", "shipwreck"] + KitBuildings.names {
             let model = try StructureModel.named(name)
             let plan = try XCTUnwrap(model.plan, name)
             XCTAssertEqual(plan.problems, [], name)
@@ -112,7 +112,7 @@ final class RoomPlanTests: XCTestCase {
     /// triangles of cells the view draws, and leave the building only through the part of the
     /// picture it says shows outdoors.
     func testNothingSeenIsCulledInTheRealBuildings() throws {
-        for name in ["control-tower", "shipwreck", "pilot-shack", "barracks"] {
+        for name in ["control-tower", "shipwreck"] + KitBuildings.names {
             let model = try StructureModel.named(name)
             let plan = try XCTUnwrap(model.plan)
             let mesh = model.meshWithoutDoors
@@ -132,7 +132,7 @@ final class RoomPlanTests: XCTestCase {
             // The kit buildings' rooms (the shack's, the barracks') are a box to the ring beam and
             // strips stepping up under the roof's slopes, each too shallow to keep the near plane
             // off its walls on its own: their eyes are kept off the whole room's walls instead.
-            let stepped = name == "pilot-shack" || name == "barracks"
+            let stepped = KitBuildings.names.contains(name)
             let clear = name == "shipwreck" ? 0.7 : stepped ? 0.5 : 0.4
             var eyes: [(String, SIMD3<Double>)] = []
             for room in plan.rooms {
@@ -199,7 +199,9 @@ final class RoomPlanTests: XCTestCase {
             // behind the blank side. The barracks' two rooms each have windows on three sides:
             // from round it both are nearly always in view, and it leaves one out only from
             // inside.)
-            let share = name == "barracks" ? 5 : name == "pilot-shack" ? 16 : 3
+            // (How much a building can cull is down to its windows: a new kit building, until
+            // it's judged, is only checked for culling nothing it shows.)
+            guard let share = ["barracks": 5, "pilot-shack": 16, "control-tower": 3, "shipwreck": 3][name] else { continue }
             XCTAssertGreaterThan(culled, (plan.rooms.count > 1 ? views : views - inRooms) / share, "\(name) hardly culls")
         }
     }

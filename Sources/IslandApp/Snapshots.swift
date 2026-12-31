@@ -50,8 +50,10 @@ enum Snapshots {
         return args.indices.filter { args[$0] == name && $0 + 1 < args.count }.map { args[$0 + 1] }
     }
 
-    /// Views given with `--camera [NAME=]X,Y,YAW,PITCH`, or `--camera airstrip` (and the
-    /// other structureViews by name).
+    /// Views given with `--camera [NAME=]X,Y,YAW,PITCH[,EYE]`, or `--camera airstrip` (and the
+    /// other structureViews by name), or by a structure's own model coordinates:
+    /// `--camera [NAME=]STRUCTURE:FROMX,FROMY,ATX,ATY,PITCH[,EYE]` (STRUCTURE its id or kind, the
+    /// points Blender's x and y in its model: standing at one, looking at the other).
     static func cameras() -> [(name: String, camera: GroundView.Camera, eye: Double?)] {
         options("--camera").enumerated().compactMap { k, value in
             if !value.contains(","), let view = structureViews().first(where: { $0.name == value }) { return view }
@@ -59,6 +61,16 @@ enum Snapshots {
             if let eq = value.firstIndex(of: "=") {
                 name = String(value[..<eq])
                 spec = value[value.index(after: eq)...]
+            }
+            if let colon = spec.firstIndex(of: ":") {
+                let id = String(spec[..<colon]), v = spec[spec.index(after: colon)...].split(separator: ",").compactMap { Double($0) }
+                guard v.count == 5 || v.count == 6,
+                      let s = IslandSource.bundle()?.structures().first(where: { $0.id == id || $0.kind == id }) else {
+                    print("ignoring --camera \(value): expected STRUCTURE:FROMX,FROMY,ATX,ATY,PITCH[,EYE] for a structure on the island")
+                    return nil
+                }
+                let c = s.look(from: (v[0], v[1]), at: (v[2], v[3]))
+                return (name, GroundView.Camera(x: c.x, y: c.y, z: 0, yaw: c.yaw, pitch: v[4] * .pi / 180), v.count == 6 ? v[5] : nil)
             }
             let v = spec.split(separator: ",").compactMap { Double($0) }
             guard v.count == 4 || v.count == 5 else {
@@ -118,9 +130,8 @@ enum Snapshots {
         let radians = Double.pi / 180
         func look(_ name: String, from: (x: Double, y: Double), at: (x: Double, y: Double), pitch: Double,
                   floor: Double? = nil) -> (name: String, camera: GroundView.Camera, eye: Double?) {
-            let a = wreck.world(u: from.x, v: -from.y), b = wreck.world(u: at.x, v: -at.y)
-            return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
-                                            pitch: pitch * radians), floor.map { $0 + 1.6 })
+            let c = wreck.look(from: from, at: at)
+            return (name, GroundView.Camera(x: c.x, y: c.y, z: 0, yaw: c.yaw, pitch: pitch * radians), floor.map { $0 + 1.6 })
         }
         return [
             look("shipwreck", from: (16, -30), at: (-2, 0), pitch: 6),
@@ -331,6 +342,14 @@ enum Snapshots {
             }
             views.append(look("cargo", from: (10, -14), at: (2, 0), pitch: 2))
             views.append(look("cargo-close", from: (8.5, -4.5), at: (4.5, 0), pitch: -2))
+        }
+        // Every kit building on the island (KitBuildings): `NAME-front` and `NAME-in`.
+        for s in IslandSource.bundle()?.structures() ?? [] where KitBuildings.names.contains(s.kind) {
+            for v in KitBuildings.views {
+                let c = s.look(from: v.from, at: v.at)
+                views.append(("\(s.kind)-\(v.suffix)", GroundView.Camera(x: c.x, y: c.y, z: 0, yaw: c.yaw, pitch: v.pitch * radians),
+                              v.eye))
+            }
         }
         return views
     }

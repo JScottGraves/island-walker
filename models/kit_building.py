@@ -26,6 +26,8 @@ import kit as K  # noqa: E402
 from avgas_tank import box  # noqa: E402
 from barracks_kit import BAY, DOORWAY, PIER, PITCH, RISE, SPAN, WALL_H, WALL_T, WINDOW  # noqa: E402
 
+LAP = 0.25                     # every other slab tile reaches this far over its neighbours
+                               # (their chipped edges left pinholes at 10 cm)
 SINK = 0.01                    # the long walls stand this far down into the slab (no shared face);
 STAGGER = 0.005                # the end walls and partitions that much deeper, the piers twice that
                                # (no bottoms or tops in one plane where they meet)
@@ -143,7 +145,7 @@ class Plan:
     def slab_and_steps(self, kit, coll, lib):
         """The concrete slab the walls stand on, its top `floor` over the ground: a kit tile
         under each bay's half (the joints under the piers and down the middle), every other
-        one 10 cm over its neighbours (their generated edges are chipped) and 2 mm higher (no
+        one LAP over its neighbours (their generated edges are chipped) and 2 mm higher (no
         shared face); a kit step at each
         outside door."""
         hx, f = self.hx, self.floor
@@ -157,9 +159,9 @@ class Plan:
                 a0, a1 = (x0 if i == 0 else a0), (x1 if i == self.bays - 1 else a1)
                 top = f
                 if (i + j) % 2:                      # (over the others' chipped edges)
-                    a0 -= 0.1 if i > 0 else 0
-                    a1 += 0.1 if i < self.bays - 1 else 0
-                    b0, b1 = (b0, b1 + 0.1) if j == 0 else (b0 - 0.1, b1)
+                    a0 -= LAP if i > 0 else 0
+                    a1 += LAP if i < self.bays - 1 else 0
+                    b0, b1 = (b0, b1 + LAP) if j == 0 else (b0 - LAP, b1)
                     top += 0.002
                 block(kit, coll, lib, "slab", a0, a1, b0, b1, FOOTING, top, yaw=180.0 * ((i * 3 + j) % 2))
         kit.collider("FLOOR", x0, x1, y0, y1, f - 0.3, f)
@@ -265,7 +267,7 @@ class Plan:
                     (0, 0, 0, 1)))
                 put(kit, coll, lib["roof"], m, "roof")
         # The ridge cap: a kit cap on each bay a centimetre over the corrugations' tops (the
-        # end ones out over the gables), every other one 6 mm higher and lapped 2 cm further
+        # end ones out over the gables), every other one 12 mm higher and lapped 2 cm further
         # over its neighbours' ends.
         lift = (lib["roof"]["top"] + 0.01 + (rise if self.bays > 1 else 0.0)) / math.cos(p)
         Wc = lib["ridge"]["size"][0]
@@ -274,7 +276,7 @@ class Plan:
             x0, x1 = x0 - (over if k == 0 else 0) - 0.03, x1 + (over if k == self.bays - 1 else 0) + 0.03
             up = 0.0
             if k % 2:
-                x0, x1, up = x0 - 0.02, x1 + 0.02, 0.006
+                x0, x1, up = x0 - 0.02, x1 + 0.02, 0.012
             m = (Matrix.Translation(((x0 + x1) / 2, 0, ridge + lift + up)) @ Matrix.Rotation(math.pi * (k // 2 % 2), 4, "Z")
                  @ Matrix.Diagonal(((x1 - x0) / Wc, 1.0, 1.0, 1.0)))
             put(kit, coll, lib["ridge"], m, "ridge")
