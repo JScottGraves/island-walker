@@ -238,14 +238,14 @@ enum Snapshots {
                 return (name, GroundView.Camera(x: a.x, y: a.y, z: 0, yaw: atan2(b.x - a.x, b.y - a.y),
                                                 pitch: pitch * radians), eye)
             }
-            views.append(look("pilot-shack", from: (7, 14), at: (-1, 0), pitch: 8))
-            views.append(look("pilot-shack-door", from: (2.2, 5.5), at: (0.9, 1.5), pitch: 6))
+            views.append(look("pilot-shack", from: (8, 15), at: (-1, 0), pitch: 8))
+            views.append(look("pilot-shack-door", from: (2.8, 5.5), at: (1.5, 1.6), pitch: 6))
             // `pilot-shack-wall` off the front's window end, along the blockwork past the window.
-            views.append(look("pilot-shack-wall", from: (-2.9, 3.0), at: (0.5, 1.5), pitch: 0))
-            // Inside, at eye height on its floor: `pilot-shack-inside` just in the door, at the
-            // desk and the radio; `pilot-shack-out` from the cabinet's corner out of the door.
-            views.append(look("pilot-shack-inside", from: (1.0, 1.0), at: (0.2, -1.3), pitch: -12, eye: 1.72))
-            views.append(look("pilot-shack-out", from: (-1.6, -0.7), at: (0.9, 1.5), pitch: -6, eye: 1.72))
+            views.append(look("pilot-shack-wall", from: (-3.8, 3.0), at: (0.5, 1.6), pitch: 0))
+            // Inside, at eye height on its floor (0.3 m up): `pilot-shack-inside` just in the
+            // door, at the desk and the radio; `pilot-shack-out` from by the radio out of the door.
+            views.append(look("pilot-shack-inside", from: (1.6, 1.0), at: (-0.2, -1.3), pitch: -12, eye: 2.0))
+            views.append(look("pilot-shack-out", from: (-1.9, -0.7), at: (1.5, 1.6), pitch: -6, eye: 2.0))
             // The hangar's side of the shack (it stands on either, as the apron is turned).
             let toward: Double = (IslandSource.bundle()?.structures().first { $0.kind == "hangar" })
                 .map { shack.local(x: $0.x, y: $0.y).u < 0 ? 1 : -1 } ?? 1

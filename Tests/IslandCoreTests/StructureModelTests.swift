@@ -361,70 +361,57 @@ final class StructureModelTests: XCTestCase {
     /// The pilot shack, as built by models/pilot_shack.py: a block hut with a lean-to roof, its
     /// door at the front (+v) under one caged bulkhead lamp, a radio mast on the roof.
     func testPilotShackModel() throws {
+        // Built from the building kit (models/pilot_shack.py, models/kit_building.py): one bay
+        // by two under a gable, its gable end with the door and a window to the front (+v).
         let model = try StructureModel.named("pilot-shack")
-        XCTAssertGreaterThan(model.mesh.triangleCount, 300)
-        XCTAssertLessThan(model.mesh.triangleCount, 5000)
-        XCTAssertTrue(Set(model.mesh.vertices.map(\.material))
-            .isSuperset(of: [.concrete, .block, .steel, .galvanised, .paint, .lamp]))
-        // One lamp over the door: a little above head height, just out from the front wall,
-        // looking down and out at the step.
+        XCTAssertGreaterThan(model.mesh.triangleCount, 10000)
+        XCTAssertLessThan(model.mesh.triangleCount, 60000)
+        XCTAssertGreaterThanOrEqual(model.textureSets.count, 2)
+        XCTAssertTrue(model.mesh.vertices.contains { $0.material == .textured })
+        XCTAssertTrue(Set(model.mesh.vertices.map(\.material)).isSuperset(of: [.galvanised, .lamp, .rubber]))
+        // One lamp over the door: under the ring beam, just out from the front wall, looking
+        // down and out at the step.
         XCTAssertEqual(model.lamps.map(\.name), ["LAMP_door"])
         let lamp = model.lamps[0]
-        XCTAssertEqual(lamp.position.z, 2.45, accuracy: 0.2)
-        XCTAssertGreaterThan(lamp.position.y, 1.5)
-        XCTAssertLessThan(lamp.position.y, 1.9)
+        XCTAssertEqual(lamp.position.z, 2.45, accuracy: 0.15)
+        XCTAssertGreaterThan(lamp.position.y, 1.8)
+        XCTAssertLessThan(lamp.position.y, 2.0)
         XCTAssertLessThan(lamp.direction.z, -0.6)
         XCTAssertGreaterThan(lamp.direction.y, 0.2)
         XCTAssertGreaterThan(lamp.outerCone, 60 * Double.pi / 180)
-        // The door below it, in the front wall's paint (the fascia over it is paint too).
-        let door = model.mesh.vertices.filter {
-            $0.material == .paint && $0.normal.y > 0.9 && $0.position.y > 1.4 && $0.position.z < 2.3
-        }
-        XCTAssertFalse(door.isEmpty)
-        let doorU = door.map { Double($0.position.x) }
-        XCTAssertEqual((doorU.min()! + doorU.max()!) / 2, lamp.position.x, accuracy: 0.15)
-        // Small: about 4 by 3 m, and the mast stands well over the roof.
+        // The mast stands well over the ridge.
         let p = model.mesh.vertices.map(\.position)
         let hi = p.reduce(SIMD3<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) }
         XCTAssertGreaterThan(hi.z, 6)
         XCTAssertLessThan(hi.z, 8.5)
-        // Colliders: the walls (about 4.2 by 3 m, up to the roof's low edge), the front one in
-        // two either side of the doorway, and the roof over them in four strips, eaves and all,
-        // stepping down from the front (+v) to the back.
-        let walls = model.boxes.filter { $0.kind == .solid && $0.bottom < 0.1 }
-        XCTAssertEqual(walls.count, 5)
+        // Colliders: the walls 6.3 by 3.3 m over the piers, up to the ring beam's top, the
+        // front one in two either side of the doorway (under the lamp).
+        let walls = model.boxes.filter { $0.kind == .wall }
         let wlo = walls.map(\.lo).reduce(SIMD3(repeating: Double.infinity)) { pointwiseMin($0, $1) }
         let whi = walls.map(\.hi).reduce(SIMD3(repeating: -Double.infinity)) { pointwiseMax($0, $1) }
-        XCTAssertEqual(whi.x - wlo.x, 4.2, accuracy: 0.3)
-        XCTAssertEqual(whi.y - wlo.y, 3.0, accuracy: 0.3)
-        for w in walls { XCTAssertEqual(w.top, 2.45, accuracy: 0.1) }
-        // Thin walls round a hollow inside, a gap in the front one under the lamp: the doorway.
-        for w in walls { XCTAssertLessThan(min(w.hi.x - w.lo.x, w.hi.y - w.lo.y), 0.3) }
-        let front = walls.filter { $0.lo.y > 1.2 }.sorted { $0.lo.x < $1.lo.x }
+        XCTAssertEqual(whi.x - wlo.x, 6.3, accuracy: 0.05)
+        XCTAssertEqual(whi.y - wlo.y, 3.3, accuracy: 0.05)
+        for w in walls { XCTAssertEqual(w.top, 3.05, accuracy: 0.05) }
+        let front = walls.filter { $0.lo.y > 1.3 }.sorted { $0.lo.x < $1.lo.x }
         XCTAssertEqual(front.count, 2)
         if front.count == 2 {
             XCTAssertGreaterThan(front[1].lo.x - front[0].hi.x, 1.15)
             XCTAssertEqual((front[0].hi.x + front[1].lo.x) / 2, lamp.position.x, accuracy: 0.05)
         }
-        let roof = model.boxes.filter { $0.bottom > 2 }.sorted { $0.lo.y > $1.lo.y }
-        XCTAssertEqual(roof.count, 4)
-        XCTAssertEqual(roof[0].top, 2.92, accuracy: 0.05)
-        for (a, b) in zip(roof, roof.dropFirst()) { XCTAssertLessThan(b.top, a.top) }
-        for r in roof { XCTAssertGreaterThan(r.hi.x - r.lo.x, whi.x - wlo.x) }
-        // A floor inside to stand on, a step up from the apron, within the walls.
+        // The slab to stand on, 0.3 m up (the step up to the door is only drawn: the lamp over
+        // it would count as inside the hut over a floor).
         let floors = model.boxes.filter { $0.kind == .floor }
         XCTAssertEqual(floors.count, 1)
-        XCTAssertEqual(floors.first?.top ?? 0, 0.12, accuracy: 0.01)
-        XCTAssertGreaterThan(floors.first?.lo.x ?? 0, wlo.x)
-        XCTAssertLessThan(floors.first?.hi.y ?? 9, whi.y)
+        XCTAssertEqual(floors.first?.top ?? 0, 0.3, accuracy: 0.01)
+        XCTAssertFalse(model.isBulb(lamp))
         // Its door hangs in the doorway: hinged on the jamb away from the window, left ajar.
         XCTAssertEqual(model.doors.map(\.name), ["DOOR_front"])
         if let d = model.doors.first {
-            XCTAssertEqual(d.hinge.x, front.last?.lo.x ?? 0, accuracy: 0.1)
-            XCTAssertEqual(d.hinge.y, 1.4, accuracy: 0.05)
+            XCTAssertGreaterThan(d.hinge.x, lamp.position.x)
+            XCTAssertEqual(d.hinge.y, 1.5, accuracy: 0.05)
             XCTAssertNotEqual(d.open, 0)
         }
-        // A room inside, seen into through the doorway.
+        // A room inside, seen into through the doorway and the windows.
         let plan = try XCTUnwrap(model.plan)
         XCTAssertEqual(plan.rooms.map(\.name), ["shack"])
         XCTAssertEqual(plan.problems, [])

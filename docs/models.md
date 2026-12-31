@@ -4,7 +4,8 @@ Props and small buildings can be modelled in Blender and placed on the island as
 The first one was the airstrip's avgas tank beside the hangar (since rebuilt from Meshy, below); the apron floodlight (a solar
 pole with two sodium floodlights, `models/floodlight_pole.py`) is the first with lamps, and
 the pilot shack beside the hangar (`models/pilot_shack.py`: a block hut with a radio mast and
-a caged incandescent safety light over its door) the second.
+a caged incandescent safety light over its door, since rebuilt from the generated building kit,
+below) the second.
 The wheel chocks and tow bar (`models/chocks_towbar.py`) are the first loose props: left on the
 concrete in front of the hangar's door, flat on the floor, with no colliders.
 The wheeled fire extinguisher cart by the floodlight pole (`models/extinguisher_cart.py`) is
@@ -126,9 +127,8 @@ few-centimetre gaps are sealed for the bounced light, which has too few rays for
 own traced light still shows through). `ISLAND_SWING_DOOR=k` swings the k-th door, to look at it. Keep the swing clear of walls and
 furniture, the hinge 9 cm in from the jamb's edge so the handles clear the wall (`DoorsTests`
 checks the tower's, `PilotShackTests` and `ShipwreckTests` theirs). Hung so far: the tower's
-seven (Meshy's leaf), the pilot shack's front door (`models/pilot_shack.py`, the kit's leaf in
-its teal paint; the shack is hollow now, one room with a desk, the radio, a chair and a
-cabinet) and the wreck's wheelhouse door (`models/shipwreck.py --add-door`, rusted, hung on the
+seven (Meshy's leaf), the pilot shack's front door (`models/pilot_shack.py`, the generated
+kit's leaf in a steel frame; one room with the tower's radio bench, desk and cabinet) and the wreck's wheelhouse door (`models/shipwreck.py --add-door`, rusted, hung on the
 saved model so the hull's maps aren't baked again).
 
 **Rooms.** `ROOM_name` boxes (`ROOM_name.001`, … join them into one room) and `PORTAL_…` boxes,
@@ -196,19 +196,36 @@ TRELLIS's 1536_cascade takes 4 to 10 minutes a model, past the NIM's 300 s defau
 timeout (502s, and the timed-out job still holds the queue): start it with
 `NIM_TRITON_REQUEST_TIMEOUT=1500000000` (its compose file passes it through).
 
-`models/barracks.py` puts the barracks together from it by hand, part by part on the grid:
-12 by 6 m (four bays by two), on a 0.3 m slab with a step at each outside door, a concrete
-ring beam on the walls, the gables on it, the roof bays on each slope (every other bay lapped
-8 mm over its neighbours: butted edge to edge, the seams let the sun through) and a ridge cap.
-A dormitory (three bays: bunks, footlockers, lockers, a stove, one bulb, LAMP_dorm) and the
-NCO's room through a partition (a bunk, the tower's desk and cabinet, a locker). Three hinged
-doors (the kit's leaf) in steel frames that line the generated walls' ragged reveals, each leaf half a centimetre clear of its frame: the front, the west end and the partition's. Rooms ROOM_dorm and
-ROOM_nco reach 9 cm into their 20 cm walls (the generated block faces are uneven) and under
-the roof are 24 narrow strips, each up to the sheets' underside at its higher edge, so the
-roof's underside and the gables' tops are inside. `Airstrip.barracks` stands it beside the
-control tower on its −u side, 4 m clear of the catwalk, its back in line with the tower's, its
-front (Blender's −Y) facing the runway. Views `barracks`, `barracks-tower`, `barracks-door`,
-`barracks-dorm`, `barracks-roof`, `barracks-nco`. `BarracksTests` walks in through each door.
+`models/kit_building.py` puts a building together from it, part by part on the grid: a `Plan`
+is a block building two bays deep (the gable spans 6.3 m) and any number of bays long, its
+wall lines (a panel per bay, a pier at every joint), partitions, a 0.3 m slab with a step at
+each outside door, a concrete ring beam on the walls, the gables on it (sunk a centimetre: their
+bottom edges are ragged), the roof bays on each slope (every other bay lapped 8 mm over its
+neighbours: butted edge to edge, the seams let the sun through) and a ridge cap; hinged doors
+(the kit's leaf) in steel frames that line the generated walls' ragged reveals, each leaf half a
+centimetre clear of its frame; WALL_ colliders with a gap at each doorway. Rooms reach 9 cm into
+their 20 cm walls (the generated block faces are uneven) and under the roof are 96 strips 6 cm
+wide, each up to the sheets' underside over its middle: the roof's underside and the gables'
+tops touch the room but hardly any of the sheets' top faces lie wholly in it (a triangle wholly
+in one room is drawn only with it, and from outside that bit of the roof would be culled).
+PORTAL_s are 8 cm bigger than the kit's openings all round (the reveals splay out). `turn`
+rotates the finished building (its doors' origins stay on their hinges).
+
+`models/barracks.py`: the barracks, four bays by two (12 by 6 m). A dormitory (three bays:
+bunks, footlockers, lockers, a stove, one bulb, LAMP_dorm) and the NCO's room through a
+partition (a bunk, the tower's desk and cabinet, a locker); three doors: the front, the west
+end and the partition's. `Airstrip.barracks` stands it beside the control tower on its −u side,
+4 m clear of the catwalk, its back in line with the tower's, its front (Blender's −Y) facing the
+runway. Views `barracks`, `barracks-tower`, `barracks-door`, `barracks-dorm`, `barracks-roof`,
+`barracks-nco`. `BarracksTests` walks in through each door.
+
+`models/pilot_shack.py`: the pilot shack, one bay by two, turned so its gable end, with the
+door and a window, faces the runway (6.3 by 3.3 m over its piers); a window in each side but
+the mast's and in the back. Kept from the old hut: the caged bulkhead over the door
+(LAMP_door, an outdoor light: its step has no FLOOR_, so the lamp isn't over the building's
+floors, `StructureModel.inside`), the meter box and its conduit, the radio mast clear of the
+eaves. The roof is no longer climbed (WALL_ colliders, as the barracks'). Inside, the tower's
+radio bench, desk and cabinet against the back wall. `PilotShackTests` walks in.
 
 ## Textures
 
