@@ -300,7 +300,10 @@ def furniture(kit, coll, lib, tower):
         P("locker", -HX + WALL_T / 2 + 0.3, y, f, yaw=-90)
     P("stove", 1.7, 1.4, f, yaw=200)
     P("locker", PARTITION + WALL_T / 2 + 0.3, 2.3, f, yaw=-90)
-    K.place(kit, coll, tower, "desk", HX - BAY / 2 + 0.25, -y_in + 0.4, f, yaw=180)   # clear of the door's swing
+    # Against the end wall in the room's south-east corner, facing the door: 5 cm off the
+    # wall's inner face and 8 cm off the front wall's (the blocks are uneven), clear of the
+    # door's swing and the way in.
+    K.place(kit, coll, tower, "desk", HX - WALL_T / 2 - 0.77, -y_in + 0.83, f, yaw=90)
     K.place(kit, coll, tower, "cabinet", HX - WALL_T / 2 - 0.36, 0.3, f, yaw=90)
 
 

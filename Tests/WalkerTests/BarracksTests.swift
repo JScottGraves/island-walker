@@ -69,8 +69,10 @@ final class BarracksTests: XCTestCase {
         let b = Self.walk(from: SIMD2(-8.5, -1.5), to: SIMD2(-4.5, -1.5), walls: walls, doors: &doors)
         XCTAssertGreaterThan(b.position.x, -5.0, "stopped at \(b.position)")
         XCTAssertEqual(b.position.z, Self.floor, accuracy: 0.03, "not on the floor: \(b.position)")
-        let across = Self.walk(from: SIMD2(1.6, -1.5), to: SIMD2(4.6, -1.5), walls: walls, doors: &doors)
-        XCTAssertGreaterThan(across.position.x, 4.0, "stopped at \(across.position)")
+        // Through the partition's door (its frame's inner face at x 3.13) and into the room, up
+        // to the desk against the end wall.
+        let across = Self.walk(from: SIMD2(1.6, -1.5), to: SIMD2(3.8, -1.5), walls: walls, doors: &doors)
+        XCTAssertGreaterThan(across.position.x, 3.6, "stopped at \(across.position)")
         XCTAssertEqual(across.position.z, Self.floor, accuracy: 0.03, "not on the floor: \(across.position)")
     }
 

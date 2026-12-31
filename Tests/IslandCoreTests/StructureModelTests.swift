@@ -318,6 +318,21 @@ final class StructureModelTests: XCTestCase {
     /// The barracks, put together by models/barracks.py from the building kit's parts
     /// (models/barracks_kit.py): a 12 by 6 m block hut on a raised slab under a pitched
     /// corrugated roof, a dormitory and an NCO's room, one bulb hanging in the dormitory.
+    /// The barracks' furniture stands inside its rooms: no prop's box reaches into the outer
+    /// walls (inner faces at u ±5.9, v ±2.9) or across the partition (u 2.9 to 3.1).
+    func testBarracksFurnitureStaysInsideTheWalls() throws {
+        let model = try StructureModel.named("barracks")
+        let props = model.boxes.filter { $0.kind == .solid }
+        XCTAssertFalse(props.isEmpty)
+        for b in props {
+            XCTAssertGreaterThanOrEqual(b.lo.x, -5.9, "\(b)")
+            XCTAssertLessThanOrEqual(b.hi.x, 5.9, "\(b)")
+            XCTAssertGreaterThanOrEqual(b.lo.y, -2.9, "\(b)")
+            XCTAssertLessThanOrEqual(b.hi.y, 2.9, "\(b)")
+            XCTAssertTrue(b.hi.x <= 2.9 || b.lo.x >= 3.1, "across the partition: \(b)")
+        }
+    }
+
     func testBarracksModel() throws {
         let model = try StructureModel.named("barracks")
         XCTAssertGreaterThan(model.mesh.triangleCount, 20_000)
