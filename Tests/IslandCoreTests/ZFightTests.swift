@@ -13,7 +13,7 @@ final class ZFightTests: XCTestCase {
     /// Buildings put together from solid parts (the kit's), kept free of it. (Meshy's scanned
     /// meshes aren't closed solids, so the inside test can't judge them and their textured
     /// triangles are left out here; zfight_check.py judges them in Blender.)
-    static let clean = ["control-tower", "shipwreck", "pilot-shack", "barracks"]
+    static let clean = ["control-tower", "shipwreck"] + KitBuildings.names
 
     func testBuildingsHaveNoZFighting() throws {
         for name in Self.clean {

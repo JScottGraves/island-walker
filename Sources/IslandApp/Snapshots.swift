@@ -343,6 +343,14 @@ enum Snapshots {
             views.append(look("cargo", from: (10, -14), at: (2, 0), pitch: 2))
             views.append(look("cargo-close", from: (8.5, -4.5), at: (4.5, 0), pitch: -2))
         }
+        // Every kit building on the island (KitBuildings): `NAME-front` and `NAME-in`.
+        for s in IslandSource.bundle()?.structures() ?? [] where KitBuildings.names.contains(s.kind) {
+            for v in KitBuildings.views {
+                let c = s.look(from: v.from, at: v.at)
+                views.append(("\(s.kind)-\(v.suffix)", GroundView.Camera(x: c.x, y: c.y, z: 0, yaw: c.yaw, pitch: v.pitch * radians),
+                              v.eye))
+            }
+        }
         return views
     }
 

@@ -4,12 +4,12 @@ import IslandCore
 @testable import Walker
 
 /// The checks every building put together from the building kit (models/kit_building.py) has
-/// to pass, whatever its plan: a new kit building only needs its model's name in `buildings`.
+/// to pass, whatever its plan: every model in KitBuildings.names (tools/new_building.py adds
+/// a new one there).
 /// Each is stood at the origin turned so the world's x and y are Blender's (heading 90°), and
 /// walked through with the game's colliders and doors.
 final class KitBuildingTests: XCTestCase {
-    /// The kit buildings' models.
-    static let buildings = ["barracks", "pilot-shack"]
+    static let buildings = KitBuildings.names
     /// The kit's floor: the slab's top over the ground.
     static let floor = 0.3
 

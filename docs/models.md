@@ -210,12 +210,12 @@ timeout (502s, and the timed-out job still holds the queue): start it with
 is a block building two bays deep (the gable spans 6.3 m) and any number of bays long, its
 wall lines (a panel per bay, a pier at every joint; the long walls 1 cm down into the slab, the
 end walls and partitions 5 mm deeper and the piers 1 cm deeper, so no bottoms or tops share a
-plane), partitions, the slab (a kit tile under each bay's half, every other one 10 cm over its
+plane), partitions, the slab (a kit tile under each bay's half, every other one 25 cm over its
 neighbours' chipped edges and 2 mm higher) with a kit step at each outside door, the ring beam
 (kit segments, every other one 2 cm over its neighbours' ends, 1.5 mm proud and 2 mm lower), the
 gables on it (sunk a centimetre: their bottom edges are ragged), the roof bays on each slope
 (every other bay lapped 8 mm over its neighbours: butted edge to edge, the seams let the sun
-through) and the kit's ridge cap on each bay (every other one 6 mm higher, lapped over its
+through) and the kit's ridge cap on each bay (every other one 12 mm higher, lapped over its
 neighbours). The steel door frames are still boxes (thin profiles the generators can't make); hinged doors
 (the kit's leaf) in steel frames that line the generated walls' ragged reveals, each leaf half a
 centimetre clear of its frame; WALL_ colliders with a gap at each doorway. Rooms reach 9 cm into
@@ -243,13 +243,21 @@ rotates the finished building (its doors' origins stay on their hinges).
 
        blender -b models/barracks-kit.blend --python models/kit_sheet.py -- kit.jpg [a,b]
 
-4. The building: a `Plan` (as in `models/pilot_shack.py`, about 30 lines), its furniture, any
-   props. Generated parts aren't cut square (the cut face has no map and bakes black), and
+4. The building: start it with
+
+       python3 tools/new_building.py NAME --bays N [--room ROOM] [--build]
+
+   It writes `models/NAME.py` (a `Plan` N bays long with a front door, windows and one room),
+   adds NAME to `Sources/IslandCore/KitBuildings.swift` (the shared tests and the `NAME-front`
+   and `NAME-in` snapshot views go by that list) and with `--build` builds and exports it. Then
+   change its `PLAN` if it needs other walls, doors or rooms, add its furniture and props, and
+   place it on the island (a rule in `Sources/IslandGen`, like the barracks' in `Airstrip.swift`). Generated parts aren't cut square (the cut face has no map and bakes black), and
    anything that meets flush is staggered or lapped (walls, piers, slab tiles, beam, roof bays):
    `models/zfight_check.py` must pass.
-5. Tests: add its model to `KitBuildingTests.buildings` (walks through every door and back,
-   the walls keep the walker in, furniture inside the walls, doors swing clear, rooms with no
-   problems), plus a model test for its size, lamps and floors like `testPilotShackModel`.
+5. Tests: being in `KitBuildings.names` puts it through `KitBuildingTests` (walks through every
+   door and back, the walls keep the walker in, furniture inside the walls, doors swing clear,
+   rooms with no problems), `ZFightTests` and `RoomPlanTests`; add a model test for its size,
+   lamps and floors like `testPilotShackModel`.
 6. Snapshots from its own coordinates, by day and night, and its frame time at 2560×1440:
 
        IslandApp BUNDLE --snapshot DIR --time 16 --views door --camera door=barracks:0,-6,0,0,4,1.6
