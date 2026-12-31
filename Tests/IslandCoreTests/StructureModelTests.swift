@@ -257,6 +257,22 @@ final class StructureModelTests: XCTestCase {
         XCTAssertGreaterThan(bulb.innerCone, 0.9 * Double.pi)
     }
 
+    /// A camera put by its model's own coordinates (Blender's x, y): standing at one point and
+    /// looking at another, wherever the structure stands and whichever way it's turned.
+    func testLookFromModelPoints() {
+        for heading in [0.0, 90, 137, 270] {
+            let s = Structure(id: "hut", kind: "pilot-shack", x: 500, y: 700, heading: heading, elevation: 0, slope: 0,
+                              zones: [], properties: [:])
+            let cam = s.look(from: (x: 0, y: -4), at: (x: 0, y: 0))
+            // 4 m out of its front (Blender -Y, the model's +v), facing back at its middle.
+            let back = s.world(u: 0, v: 4)
+            XCTAssertEqual(cam.x, back.x, accuracy: 1e-9, "heading \(heading)")
+            XCTAssertEqual(cam.y, back.y, accuracy: 1e-9, "heading \(heading)")
+            XCTAssertEqual(cam.x + 4 * sin(cam.yaw), 500, accuracy: 1e-9, "heading \(heading)")
+            XCTAssertEqual(cam.y + 4 * cos(cam.yaw), 700, accuracy: 1e-9, "heading \(heading)")
+        }
+    }
+
     /// Nodes named SUN_… turn about their own origin so their front faces the equator (south,
     /// on a northern island) whichever way their structure is turned.
     func testSunNodesFaceSouth() throws {

@@ -130,6 +130,14 @@ public struct Structure: Codable, Sendable, Equatable {
         return (x + u * a.x + v * a.y, y + u * a.y - v * a.x)
     }
 
+    /// A camera standing at `from` and looking at `at`, both in its model's own coordinates
+    /// (Blender's x and y: u is x, v is -y): where it stands in the world and its yaw (radians,
+    /// clockwise from north, as GroundView.Camera takes it).
+    public func look(from: (x: Double, y: Double), at: (x: Double, y: Double)) -> (x: Double, y: Double, yaw: Double) {
+        let a = world(u: from.x, v: -from.y), b = world(u: at.x, v: -at.y)
+        return (a.x, a.y, atan2(b.x - a.x, b.y - a.y))
+    }
+
     /// The grade line's height at `u` metres along the axis (clamped to the graded zones' ends).
     public func gradeHeight(u: Double) -> Double {
         let reach = gradedHalfLength

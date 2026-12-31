@@ -226,6 +226,36 @@ in one room is drawn only with it, and from outside that bit of the roof would b
 PORTAL_s are 8 cm bigger than the kit's openings all round (the reveals splay out). `turn`
 rotates the finished building (its doors' origins stay on their hinges).
 
+**Making another kit building** (what the barracks and the pilot shack taught):
+
+1. Settle its footprint (bays), where it stands, its doors and windows, and what has to be
+   generated before starting: a size change half way rebuilds everything after it.
+2. New parts: pictures first, all in one go, then the meshes in one run (the Spark's
+   generators share its GPU, and each switch costs minutes):
+
+       python3 tools/spark_gen.py pictures ~/JScottGraves/meshy/barracks NAME="prompt" ...
+       python3 tools/spark_gen.py meshes ~/JScottGraves/meshy/barracks NAME=ref/new/NAME-1.png ...
+
+   Add each to `PARTS` in `models/barracks_kit.py` and rebuild just its sheet with
+   `--only NAME` (about a minute; the whole kit takes five).
+3. Look at every fitted part before it goes into a building (a part fitted backwards or to
+   the wrong size shows at once):
+
+       blender -b models/barracks-kit.blend --python models/kit_sheet.py -- kit.jpg [a,b]
+
+4. The building: a `Plan` (as in `models/pilot_shack.py`, about 30 lines), its furniture, any
+   props. Generated parts aren't cut square (the cut face has no map and bakes black), and
+   anything that meets flush is staggered or lapped (walls, piers, slab tiles, beam, roof bays):
+   `models/zfight_check.py` must pass.
+5. Tests: add its model to `KitBuildingTests.buildings` (walks through every door and back,
+   the walls keep the walker in, furniture inside the walls, doors swing clear, rooms with no
+   problems), plus a model test for its size, lamps and floors like `testPilotShackModel`.
+6. Snapshots from its own coordinates, by day and night, and its frame time at 2560×1440:
+
+       IslandApp BUNDLE --snapshot DIR --time 16 --views door --camera door=barracks:0,-6,0,0,4,1.6
+
+   (`STRUCTURE:FROMX,FROMY,ATX,ATY,PITCH[,EYE]`: Blender's x and y in its model.)
+
 `models/barracks.py`: the barracks, four bays by two (12 by 6 m). A dormitory (three bays:
 bunks, footlockers, lockers, a stove, one bulb, LAMP_dorm) and the NCO's room through a
 partition (a bunk, the tower's desk and cabinet, a locker); three doors: the front, the west

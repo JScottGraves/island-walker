@@ -3,7 +3,11 @@ DGX Spark, its 1536 cascade model) from reference pictures (Krea 2 in ComfyUI on
 fitted to a 3 m grid and baked down into one library, models/barracks-kit.blend, which
 models/barracks.py assembles into the airfield's barracks.
 
-    blender -b --factory-startup --python models/barracks_kit.py -- [SOURCES] [--out DIR]
+    blender -b --factory-startup --python models/barracks_kit.py -- [SOURCES] [--out DIR] [--only a,b]
+
+`--only` rebuilds those parts and the others on their sheets (a sheet is baked whole), and
+keeps the rest of the kit from the existing models/barracks-kit.blend: about a minute for the
+`base` sheet's four parts, five for the whole kit.
 
 SOURCES (default ~/JScottGraves/meshy/barracks) holds NAME.glb for each of PARTS as TRELLIS.2
 made it (about a million triangles, a 1024² base colour and metal-rough map, no normal map),
@@ -1034,9 +1038,31 @@ def density(lo):
     return math.sqrt(tex * SIZE * SIZE / world) if world else 0.0
 
 
+def with_sheets(only):
+    """The parts to rebuild for `only`: every part on the sheets they're on (a sheet's maps are
+    baked from all its parts at once, so one part can't be re-baked alone)."""
+    sheets = {PARTS[n]["sheet"] for n in only}
+    return [n for n, p in PARTS.items() if p["sheet"] in sheets]
+
+
+def keep_rest(library, rebuilt):
+    """Appends the parts not rebuilt (their game copies, materials and maps) from the existing
+    library, so a partial rebuild still writes the whole kit."""
+    names = [f"meshy_barracks-{n}" for n in PARTS if n not in rebuilt]
+    with bpy.data.libraries.load(library, link=False) as (src, dst):
+        dst.objects = [n for n in src.objects if n in names]
+    for ob in dst.objects:
+        if ob is not None:
+            bpy.context.scene.collection.objects.link(ob)
+            print(f"{ob.name}: kept from {os.path.basename(library)}")
+
+
 def build(sources, only=None):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
+    if only:
+        only = with_sheets(only)
+        print("rebuilding", ", ".join(only))
     parts = {}
     for name, p in PARTS.items():
         if only and name not in only:
@@ -1079,6 +1105,8 @@ def build(sources, only=None):
         for m in mats:
             if m and m.users == 0:
                 bpy.data.materials.remove(m)
+    if only:
+        keep_rest(os.path.join(HERE, "barracks-kit.blend"), only)
     bpy.data.orphans_purge(do_recursive=True)
     for im in bpy.data.images:
         im.filepath = bpy.path.relpath(im.filepath, start=os.path.dirname(TEX))
